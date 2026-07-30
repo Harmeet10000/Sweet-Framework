@@ -6,14 +6,14 @@ This implementation plan builds production-grade HTTP client and structured logg
 
 ## Tasks
 
-- [ ] 1. Set up HTTP client foundation
-  - [ ] 1.1 Create core data models (Request, Response, Connection, HostPort)
+- [x] 1. Set up HTTP client foundation
+  - [x] 1.1 Create core data models (Request, Response, Connection, HostPort)
     - Implement Request struct with builder pattern methods
     - Implement Response struct with status helpers
     - Implement Connection struct with lifecycle tracking
     - _Requirements: 1.1, 1.2, 1.7_
   
-  - [ ] 1.2 Implement ConnectionPool with per-host isolation
+  - [x] 1.2 Implement ConnectionPool with per-host isolation
     - Create HostPool struct for per-host connection management
     - Implement pool acquisition logic with max size enforcement
     - Implement connection release and idle tracking
