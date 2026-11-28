@@ -253,8 +253,10 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 7. Request-scoped values SHALL be allocated in the request arena and SHALL NOT pass through any container (the arena reset is the scope's destructor) — **Amended:** 06-runtime-services DI-A4 / DR-14
 8. WHEN a test constructs an `Env` with mock adapters, THE framework SHALL require no container configuration (handlers are plain functions)
 9. THE admin socket SHALL expose the resolved dependency graph and per-service lifecycle state
+10. The comptime and zero-metaprogramming fallback implementations SHALL present the identical user-facing API shape; the spike outcome swaps the constructor only — user code SHALL NOT change between outcomes (SP-1 constructor-swap invariant) **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28
 
 **Amended:** 06-runtime-services §E.3 DI-A1..A5 / DR-14 — comptime-only on the request path; the `Dict[String, Any]` runtime container is superseded by the drained boot registry (build phase only); spike SP-1 gates `@inject` codegen feasibility with the explicit-`Env` fallback (zero-metaprogramming path) if codegen spikes fail (DR-20).
+**Amended:** stress-test risk-mitigation / owner-approved 2026-11-28 — added criterion 10 (constructor-swap invariant). Proven patterns: Google Wire (build-failing codegen DI, Go) with Go's explicit-`Env` passing as the equally-proven fallback — R6 §E already specifies the fallback; this adds the shape-invariant rule.
 
 ### Requirement 16: OpenAPI Documentation
 

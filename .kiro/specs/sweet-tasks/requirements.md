@@ -59,6 +59,7 @@ Two synthesis resolutions are encoded normatively here: (a) the task-intent payl
 7. Batching SHALL key on a settings tuple (delivery guarantee, compression, ordering mode); incompatible sends SHALL flush before enqueueing (A8b-5.2)
 8. WHEN ordering semantics are enabled per partition, THE broker SHALL serialize in-flight operations per partition via tail-waiter chains with depth-1 in-flight (A8b-5.4)
 9. EACH batch completion SHALL fan out to waiting producers by computing per-task results arithmetically where the protocol allows; per-task completion slots come from the request arena (A8b-5.3)
+10. The V1 at-most-once window (criteria 3–5) SHALL remain unchanged in this contract version (versioned per D6); spike SP-4 — a mini-WAL durability upgrade (ONE pre-allocated, sequentially-appended journal file, bounded segments, single-writer with fencing tokens, replayed on boot; R8b §A8b-6; design.md "Durability upgrade path (V1.5)") — is the planned V1.5 mechanism narrowing the window; SP-4 tightens the async tier's window and SHALL NOT change the two-tier enqueue API **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28
 
 ### Requirement 3: Idempotency
 

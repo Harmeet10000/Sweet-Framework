@@ -16,6 +16,7 @@ The wheel is deliberately a separate spec from consumers: its correctness is loa
 4. **Misfires are policy, not accidents.** Quartz's vocabulary (`FIRE_NOW / DO_NOTHING / coalesce`), apscheduler's knobs (`misfire_grace_time`, `coalesce`, `max_instances`), semantics mirrored exactly
 5. **Multi-node honesty.** V1 is single-node by default; shared-PostgreSQL deployments get exactly-one-firing cron leadership via a single PostgreSQL advisory lock (Requirement 11 **Amended:** stress-test D5 / owner-ratified 2026-11-28), and the V2 lease model quotes ShedLock's own failure modes as documentation. Full lease infrastructure (fencing tokens, dynamic re-election) stays V2
 6. **Measured substrate.** Wheel-vs-heap is decided by E1 measurement, and every consumer sits behind the same library
+7. **Fluent/comptime duality.** Runtime composition (boot-time parse, fluent job registration) feeds the comptime materialization; the constructor-swap invariant holds for every comptime-gated component (SP-2): the spike outcome swaps the constructor only — user code does not change between the comptime and fallback outcomes **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28
 
 ### Target Performance Characteristics
 

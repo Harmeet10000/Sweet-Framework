@@ -33,6 +33,8 @@ This implementation plan breaks sweet-scheduler into 8 phases: the SP-2 comptime
     - **Acceptance (SP-2, criterion 4)**
   - [ ] 1.6 Record the outcome (comptime primary vs boot-time-parse fallback) in a written note; either outcome unblocks the freeze, silence does not
     - _Requirements: NFP Maintainability 1_
+  - [ ] 1.7 Verify the constructor-swap invariant: the comptime and zero-metaprogramming fallback implementations SHALL present the identical user-facing API shape; the spike outcome swaps the constructor only — user code SHALL NOT change between outcomes
+    - **Proven patterns:** croniter/apscheduler boot-time parsing (runtime path production-proven, per-fire cost identical) + Kafka TimingWheel (R6 §B.1) **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28
 
 - [ ] 2. TimerWheel substrate
   - [ ] 2.1 Implement the per-core hashed wheel: tick 1 ms default, 2048 buckets, `cursor_ms` advance, on-demand overflow wheels (resolution ×= wheelSize per level)

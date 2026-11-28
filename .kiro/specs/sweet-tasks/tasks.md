@@ -29,6 +29,8 @@ The implementation follows the ratified ordering (R10 §6): Step 2 spikes gate t
     - **Acceptance (SP-3):** both encodings compile or the failure is documented; dispatch = 0 heap allocations; unknown-task lookup returns `Err(TaskError.UnknownTask)` without allocation; handler signature is `Result[None, TaskError]` with no raises
   - [ ] 1.3 Record the outcome (primary path vs fallback) in a written note; either outcome unblocks the freeze, silence does not
     - _Requirements: NFP Maintainability 1–2_
+  - [ ] 1.4 Verify the constructor-swap invariant: the comptime and zero-metaprogramming fallback implementations SHALL present the identical user-facing API shape; the spike outcome swaps the constructor only — user code SHALL NOT change between outcomes
+    - **Proven pattern:** boot-time registration into a hash map — pre-comptime framework precedent, the Fastify plugin registry (R8a §3.2) **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28
 
 - [ ] 2. Foundation: envelope and intent ring
   - [ ] 2.1 Implement `TaskHeader` (fixed 36-byte layout, magic/version/flags/name_hash/task_id/correlation/attempt/lease_ms/payload_len) with encode/decode round-trip tests
@@ -110,3 +112,11 @@ The implementation follows the ratified ordering (R10 §6): Step 2 spikes gate t
 - [ ]* 10. Final property sweep
   - Re-run the full property suite (Design Properties 1–9) with fault injection: crash between every envelope state transition, clock skew, batch-size boundaries, and the SP-3 allocation assertion on every dispatch path.
   - **Validates: Design Properties 1–9**
+
+- [ ] 11. Spike: SP-4 mini-WAL durability upgrade (V1.5 upgrade path — sequenced after the SP-1..3 gate phases and the V1 phases; no V1 phase depends on it; R8b §A8b-6 journal discipline) **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28
+  - The intent ring writes to ONE pre-allocated, sequentially-appended journal file (bounded segments, single-writer, fencing tokens per A8b-6), replayed on boot; the existing numbering is untouched — this phase is additive
+  - _Requirements: 2.10 (durability-window forward-reference); Design "Durability upgrade path (V1.5)"_
+  - **Acceptance (SP-4, criterion a):** durability window closes to segment-fsync granularity without per-enqueue fsync cost
+  - **Acceptance (SP-4, criterion b):** crash-injection property test — `kill -9` between enqueue and durable-tier ack, then replay recovers every committed segment, or the loss is exactly the documented window (extends Design Property 1)
+  - **Acceptance (SP-4, criterion c):** journal size grows sub-linearly with task count (R8b measured precedent: WAL 4.1× → RSS 1.22×, A8b-6.1)
+  - **Acceptance (SP-4, criterion d):** no regression to the two-tier enqueue contract (`enqueue` async at-most-once / `enqueue_sync` durable) — SP-4 tightens the async tier's window, it does not change the API

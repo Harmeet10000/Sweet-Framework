@@ -16,6 +16,7 @@ The design's two resolved tensions are encoded structurally: **T-2 payload place
 4. **Bounded everything.** Dead set bounded (`max_dead`/`retention`), batches capped (`batch_max_bytes`, in-flight accumulation cap), journal recovery bounded to one segment-page buffer, prefetch bounded by consumer arena capacity
 5. **Every magic is a knob with a metric.** Linger, durability dial, batching caps, and the durability window are named config with attached counters (R8b §4 principle 9)
 6. **Honesty first.** At-least-once is stated in Sidekiq's own words; the failover gap of the durability dial is stated, not hidden; exactly-once is a non-goal
+7. **Fluent/comptime duality.** Runtime composition (fluent registration, boot-time tables) feeds the comptime table; the constructor-swap invariant holds for every comptime-gated component (SP-3): the spike outcome swaps the constructor only — user code does not change between the comptime and fallback outcomes **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28
 
 ### Target Performance Characteristics
 
@@ -149,6 +150,10 @@ V1 impls: MemoryBroker (intent ring + inline executor), PostgresBroker (durable)
 ### Commit Batcher
 
 Per-core batcher committing intent-ring batches to the durable broker. **Named `Commit_Batcher`, not "flusher"** — the logger Flusher (observability spec / INV-L6) is a different component sharing only the concept; the rename prevents implementer confusion (R10 §8 T-5). Settings: `linger_ms` (default 0; 5–10 ms throughput profile), `batch_max_bytes` (default 256 KiB), in-flight accumulation cap; batching keyed on the settings tuple (delivery guarantee, compression, ordering mode); incompatible sends flush before enqueueing (A8b-5.2). Batch completion fans out to parked `enqueue_sync` slots by computing per-task results arithmetically where the protocol allows (A8b-5.3).
+
+### Durability Upgrade Path (V1.5)
+
+**Amended:** stress-test risk-mitigation / owner-approved 2026-11-28. The intent ring's at-most-once window is the V1 contract (X1; Property 1); its planned V1.5 narrowing is spike SP-4 (tasks.md Phase 11): the intent ring's stream mirrors into ONE pre-allocated, sequentially-appended journal file — bounded segments, single-writer with fencing tokens, replayed on boot — closing the durability window to segment-fsync granularity without per-enqueue fsync cost. ScyllaDB's commitlog is the closest full analog (in-memory ring → sequential commitlog segments → replay on boot); the journal discipline (bounded recovery memory, growth-ratio acceptance property, content-hash schema pin, fencing) is R8b §A8b-6, already normative for the durable tier (Requirement 13). The two-tier enqueue contract (`enqueue` async at-most-once / `enqueue_sync` durable) is versioned per D6 and unchanged — SP-4 tightens the async tier's window, it does not change the API.
 
 ### PostgresBroker
 

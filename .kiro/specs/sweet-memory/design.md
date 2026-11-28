@@ -175,6 +175,8 @@ Receive side: provided buffer rings sized `ring_depth = C × expected_concurrenc
 
 Views are produced only by named APIs (`Arena.as_span`, scoped cursors, parse-scoped accessors) so the debug layer intercepts every view access. Debug mode: poison-on-reset (0xA5), per-allocation canaries verified at reset, epoch stamped into long-lived handles and checked by view APIs. Release mode: one bounds compare per allocation; canary on the last allocation only. Precedents: ASAN redzones, slab poisoning, PostgreSQL's optional valgrind instrumentation, Zig's debug arena fill (R2 §2.6). The honest statement: Mojo 1.2.0 cannot prove use-after-reset for `Pointer`-rooted arena views (interior origins experimental); the design therefore (a) prefers origin-tracked views, (b) makes violations fail loudly in debug, (c) narrows the surface to named APIs. Experiment E2 publishes the per-misuse-program honest guarantee table; compile-time claims stay version-dependent until then (R-M7).
 
+Generation stamps (Risk-2 mitigation; **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28): arena-backed views carry `(arena_id, epoch)` stamps in the view type, validated on use in debug builds and compiled out / branchless in release (zero overhead); a stale view fails deterministically with a diagnostic naming the arena and the view's epoch vs the arena's current epoch. The slotmap generational-handle pattern is the canonical proven mechanism (R2 §2.6 debug epoch/canary rules); sqlx's `Decode<'r>` trait is the compile-time ideal; Rust's bumpalo/typed-arena ecosystems are the destination once Mojo interior origins stabilize (Phase-2 roadmap item, verified in docs/research/01 §1 — "Finalizing internal origins" not started at 1.2.0).
+
 ## Data Models
 
 ### Ownership Table (normative)
@@ -271,6 +273,12 @@ Request viewed `(imm)`, context mutated `mut`, body owned `var` — the rough-pl
 
 **Validates:** Requirement 5.2 (INV-M5, INV-M3)
 
+### Property 9: Reset-vs-Use Detection (P-M9, debug)
+
+*For any* randomized schedule of arena resets timed against outstanding views (hammering the reset-vs-use race), every use of a stale view after reset is detected in debug builds — zero false negatives across N randomized runs (generation-stamp validation `(arena_id, epoch)`; extends P-M3 from single instances to the randomized race).
+
+**Validates:** Requirements 5.3, 8.6–8.8 (INV-M5; **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28)
+
 ## Per-Component Guidance
 
 **Reactor (master-spec Components 1–2).** Request runner owns the Request_Arena end-to-end: create (acquire base block) → run pipeline → completion path (success/error/cancel) resets and returns. Provided rings sized from C × per-connection concurrency; buffers never freed at runtime. Registered buffers for SQPOLL steady state. epoll fallback preserves lifetimes by copy (R2 §3.5).
@@ -298,3 +306,4 @@ Request viewed `(imm)`, context mutated `mut`, body owned `var` — the rough-pl
 - **Synthesis decisions:** DR-07 (new spec, SIGN-OFF batch), DR-28 (NUMA V2 + LSA revisit trigger), DR-01 (toolchain pin), R10 §7 risks 1, 2, 9 (this spec is the named mitigation owner), R10 §6 Step 1/Step 5 (implementation ordering: post-migration `@stable` audit and E2 probe feed this spec's freeze).
 - **Consistency obligations:** mojo-orm amendments A1/A2 (hydration/identity-map); observability INV-L1..L6 (rings copy dynamic values); reactor INV-R1 (SQE buffer lifetime — subsumed by INV-M4 here); R10 §8 T-2 (task payload placement — resolved in the sweet-tasks spec, never points here).
 - **Standing gates adopted:** R2 E1 (allocation-counting CI gate), R2 E6 (cross-core-free audit), R2 E2 (honest-guarantee table at freeze; rerun at pin bumps).
+- **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28 — added P-M9 as a standing debug-build property test: randomized reset-vs-use hammering (arena reset timing randomized against outstanding views; every use-after-reset detected; zero false negatives across N randomized runs).

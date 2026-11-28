@@ -134,7 +134,7 @@ The architecture targets a zero-allocation request hot path as an SLO, not a slo
 
 **User Story:** As a framework developer, I want use-after-reset and overflow violations to fail deterministically in test builds, so that memory bugs surface as reproducible faults instead of silent corruption.
 
-**Source:** R2 §2.6 (defense-in-depth table), R2 §3.1 Requirement 5 criterion 3, P-M3/P-M4, R-M7 honesty rule.
+**Source:** R2 §2.6 (defense-in-depth table), R2 §3.1 Requirement 5 criterion 3, P-M3/P-M4, R-M7 honesty rule. **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28 — criteria 6–8 extend the R2 §2.6 debug epoch/canary rules with slotmap-style generation stamps.
 
 #### Acceptance Criteria
 
@@ -143,6 +143,9 @@ The architecture targets a zero-allocation request hot path as an SLO, not a slo
 3. WHEN canary corruption is detected between adjacent allocations at reset, THE Arena SHALL report the fault with both allocation sites
 4. WHEN debug leak-check runs at connection close, THE pool high-water mark SHALL be compared against its steady-state value to detect handler leaks (P-M1)
 5. THE spec's guarantee table SHALL distinguish compile-time-detected misuse from runtime-detected misuse per Experiment E2 results; claims not proven at 1.2.0 SHALL be labeled version-dependent
+6. Arena-backed views SHALL carry generation stamps `(arena_id, epoch)` validated on use in debug builds (slotmap generational-handle pattern) **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28
+7. Stamp validation SHALL be compiled out / branchless in release builds (zero overhead) **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28
+8. IF a stale view is used after reset THEN debug builds SHALL fail deterministically with an actionable diagnostic naming the arena and the view's epoch vs the arena's current epoch **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28
 
 ## Non-Functional Requirements
 
