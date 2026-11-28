@@ -18,6 +18,12 @@ Sync Impact Report:
 - Follow-up TODOs:
   - RESOLVED (PIN-MIGRATION): pixi.toml stable-channel pin `conda.modular.com/max`, mojo `>=1.2.0,<1.3.0` **RATIFIED by the owner 2026-11-28** (DR-01; applied on disk [verified]). Artifacts state the ratified pin as current. The mojoproject.toml stub delete-or-populate (R1 §1.3.4) remains open.
   - RESOLVED (FLARE-VERDICT): Flare Option C verdict (do-not-adopt for V1, design-study reference + re-evaluation trigger at V2 H2/H3/QUIC, docs/research/07 §1) **RATIFIED by the owner 2026-11-28** (DR-02); encoded below as settled policy. Gateway no-go for V1 also RATIFIED (DR-03).
+- Version change: 2.0.0 → 2.1.0 (2026-11-28)
+- Added principles:
+  - XIII (Release & Compatibility Policy) — **Amended:** stress-test D6 / owner-ratified 2026-11-28. 0.x allows breaking changes but mandates per-release changelog + migration notes + upgrade guide; the sweet↔Mojo pin matrix is part of every release (pointer: docs/supported-environments.md §2); the 1.0 contract is pre-declared (SemVer, additive-only public API, deprecation windows before removal).
+- Modified principles: none. Removed principles: none.
+- Templates requiring updates: none (release governance, not artifact-mandated sections; the spec/plan/tasks/checklist overrides are unaffected).
+- Follow-up TODOs: none new.
 -->
 
 # Sweet Constitution
@@ -72,6 +78,9 @@ Tests MUST be written for all critical business logic and new features prior to 
 ### XII. Simplicity, YAGNI & Interface Consistency
 Features MUST start with the simplest solution that meets the requirement; speculative engineering, unnecessary abstractions, and over-architecting are rejected (YAGNI — carried from v1). Interfaces MUST be consistent across the framework surface: handler signatures follow the established convention (`def handler(imm req: Request, mut ctx: Context, body: var Body) -> Result[Response, HttpError]` shape), error taxonomies follow the `Result`/ArenaError model, configuration uses declared defaults with documented constants, and generated surfaces (OpenAPI, JSON schema, validation) derive from one metadata source. User-facing behavior (HTTP semantics, status mapping, error payloads) MUST be tested for consistency across the framework.
 
+### XIII. Release & Compatibility Policy
+**Amended:** stress-test D6 / owner-ratified 2026-11-28. During 0.x, breaking changes are allowed, BUT every release that contains one MUST ship, in the same release: a changelog entry, migration notes, and an upgrade guide covering every breaking change — "we changed it, read the diff" is not a migration note. The **sweet↔Mojo pin matrix** (docs/supported-environments.md §2 — the authoritative coupling table) is part of every release: each release publishes the refreshed coupling row and MUST NOT ship with a stale pin claim (single-source-of-truth rule of the Technology & Dependency Standards applies to the pin itself). The **1.0 contract is pre-declared now**: at 1.0, sweet adopts SemVer with an additive-only public API and deprecation windows before removal — a public API removal is announced in release notes and honored for at least one minor cycle before it ships. Wire-format contracts exposed to adopters (the NDJSON telemetry records, observability spec Requirement T11) follow the same additive-only + release-noted discipline from their introduction. Rationale: releases are the unit of trust for adopters — the reference external user builds ingest pipelines against the NDJSON stream and installs against the published pin matrix, so release discipline is a compatibility interface, not documentation hygiene.
+
 ## Technology & Dependency Standards
 
 - **Language/toolchain:** Mojo on the stable channel, targeting verified 1.2.0 semantics (Principle I). The single-source-of-truth rule for pins: pixi.toml is the conda environment source; pyproject.toml mirrors it; README states it — drift among the three is a defect (docs/research/01 R1.1). The nightly-channel pin migration is RATIFIED (owner, 2026-11-28, DR-01) and applied.
@@ -115,5 +124,6 @@ This constitution supersedes all other process documentation for Spec Kit artifa
 |---|---|---|
 | 1.0.0 | 2026-06-29 | Initial ratification. Five generic principles (Code Quality, Testing Standards, UX Consistency, Performance, Simplicity/YAGNI); generic Technology Standards; Development Workflow; Governance. |
 | 2.0.0 | 2026-11-28 | Sweet-specific rewrite per owner charter (docs/research/00 Part 4) and research program R1–R8b: 12 principles encoding the memory law (INV-M), variance-first measurement (3% stdev gate), observability contracts (INV-L, M/T, CardinalityGuard), verified-toolchain vocabulary, near-zero dependency bar, protocol-first/borrow-behind-traits, evidence-anchored precedence over generic Spec Kit defaults. Added Technology & Dependency Standards, Spec Kit Integration & Artifact Governance (mandated artifact sections), Ratification Status (pin migration, Flare verdict pending). Templates overridden under `sweet/.specify/templates/overrides/`; checklist template edited in place. Generic v1 principles evolved (not discarded) into X–XII. |
+| 2.1.0 | 2026-11-28 | Added principle XIII (Release & Compatibility Policy) per stress-test D6, owner-ratified 2026-11-28: 0.x breaking changes allowed but mandatory per-release changelog + migration notes + upgrade guide; sweet↔Mojo pin matrix part of every release (pointer: docs/supported-environments.md §2); 1.0 contract pre-declared (SemVer, additive-only public API, deprecation windows before removal). MINOR bump per Governance rule (new principle, no principle redefined or removed); no template propagation required. |
 
-**Version**: 2.0.0 | **Ratified**: 2026-06-29 | **Last Amended**: 2026-11-28
+**Version**: 2.1.0 | **Ratified**: 2026-06-29 | **Last Amended**: 2026-11-28

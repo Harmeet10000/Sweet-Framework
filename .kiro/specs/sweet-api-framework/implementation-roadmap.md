@@ -847,6 +847,17 @@ The rules below are **normative gates**, not guidance; a result that violates th
 4. Tag release
 5. Publish documentation
 6. Announce to community
+7. Refresh the sweet↔Mojo pin matrix row and publish changelog + migration notes + upgrade guide per the Release & Compatibility Policy below **Amended:** stress-test D6 / owner-ratified 2026-11-28
+
+### Release & Compatibility Policy
+
+**Amended:** stress-test D6 / owner-ratified 2026-11-28 (owner-ratified). Encodes the Release & Compatibility principle of the sweet constitution (`sweet/.specify/memory/constitution.md`, Principle XIII).
+
+- **0.x (current):** breaking changes are allowed, BUT every release containing one MUST ship, in the same release: a changelog entry, migration notes, and an upgrade guide covering every breaking change. "We changed it, read the diff" is not a migration note.
+- **Pin matrix is part of every release:** the sweet↔Mojo version-coupling matrix lives in **[docs/supported-environments.md](../../../docs/supported-environments.md) §2** (the authoritative coupling table: currently sweet 0.1.x ↔ Mojo `>=1.2.0,<1.3.0` stable channel). Every release publishes the refreshed coupling row and MUST NOT ship with a stale pin claim. `pixi.toml` remains the single source of truth for the pin (pyproject.toml mirrors it; README states it).
+- **1.0 contract (pre-declared now):** at 1.0, sweet adopts SemVer with an additive-only public API and deprecation windows before removal — a public API removal is announced in release notes and honored for at least one minor cycle before it ships.
+- **Wire-format contracts** exposed to adopters (NDJSON telemetry records — sweet-observability spec Requirement T11) follow the same additive-only + release-noted discipline from their introduction.
+- **Rationale:** releases are the unit of trust for adopters — the reference external user builds ingest pipelines against the NDJSON stream and installs against the published pin matrix, so release discipline is a compatibility interface, not documentation hygiene.
 
 ---
 

@@ -14,7 +14,7 @@ The wheel is deliberately a separate spec from consumers: its correctness is loa
 2. **Core-local, shared-nothing.** One wheel per core; cross-core dispatch via owned transfer through the broker (R2 INV-M3). Kafka's thread-safety caveat ("no add calls while advanceClock is executing") is satisfied free by thread-per-core ownership
 3. **Wall clock for cron, monotonic for waits.** Never extrapolate intervals across DST boundaries; recompute `next_fire` after each run (R6 §B.1 finding 2)
 4. **Misfires are policy, not accidents.** Quartz's vocabulary (`FIRE_NOW / DO_NOTHING / coalesce`), apscheduler's knobs (`misfire_grace_time`, `coalesce`, `max_instances`), semantics mirrored exactly
-5. **Multi-node honesty.** V1 is single-node; the V2 lease model quotes ShedLock's own failure modes as documentation
+5. **Multi-node honesty.** V1 is single-node by default; shared-PostgreSQL deployments get exactly-one-firing cron leadership via a single PostgreSQL advisory lock (Requirement 11 **Amended:** stress-test D5 / owner-ratified 2026-11-28), and the V2 lease model quotes ShedLock's own failure modes as documentation. Full lease infrastructure (fencing tokens, dynamic re-election) stays V2
 6. **Measured substrate.** Wheel-vs-heap is decided by E1 measurement, and every consumer sits behind the same library
 
 ### Target Performance Characteristics
@@ -137,6 +137,19 @@ Misfire evaluation: a due run that cannot start (previous run in flight under `m
 
 The job table is code: jobs register via the comptime task-table mechanism (SP-3's shared answer, boot-time fallback). Restart = re-registration; no persistence in V1. Per-job config selects execution mode: `run_inline` (fast jobs on the job core) or `enqueue` (durable task via the broker) — `enqueue` is the default for any job with starvation or blocking risk (Requirement 1.5).
 
+### Cron Leadership (V1, shared-PostgreSQL deployments)
+
+When more than one scheduler-capable instance points at the same PostgreSQL (the durable task queue's store), cron firing is gated on holding **one PostgreSQL advisory lock**:
+
+- The lock is a single session-scoped advisory lock (`pg_advisory_lock` on a fixed, documented sweet-scheduler key id) acquired over the **durable task queue's existing connection pool** — no new pool, no separate lock store, no lease rows (Requirement 11.1).
+- **Leader:** the instance holding the lock; it is the only instance whose wheel dispatches cron jobs.
+- **Non-leaders:** stand by — cron dispatch is suppressed entirely (jobs neither run inline nor enqueue; no misfire counting) — and re-assert the claim when the lock becomes free (Requirement 11.2–11.3).
+- **Leader loss:** the advisory lock is auto-released by PostgreSQL when the leader's connection drops (session-scoped lifetime — no TTL, no heartbeat protocol to implement); one standby acquires it and resumes firing. Property: N instances + 1 PG → exactly 1 firing (Requirement 11.4; Property 7).
+- **Single-node default:** with no PostgreSQL configured, the scheduler fires with no leadership claims (Requirement 11.5) — the V1 single-node posture is unchanged.
+- **Honest limit:** advisory locks are exclusive but not fencing-safe — a stalled former leader cannot re-fire after its tenure without V2 fencing tokens (Non-Goal 1; V2 deferral trigger, requirements.md).
+
+This is an architecture note riding the existing dispatch path: the leadership check sits in front of cron dispatch only (retry parking, timeouts, keep-alives, and rate-limiter refills are per-core runtime timers and are NOT leadership-gated).
+
 ### Consumer Integration Points
 
 | Consumer | Use of the wheel | Where specified |
@@ -177,6 +190,7 @@ Kafka's idle-connection lesson is adopted by consumers: re-arm the idle timer wh
 - **INV-S3 (single-flight default):** with the default `max_instances = 1`, a job never has two in-flight runs; overrides are boot-validated (Requirement 6).
 - **INV-S4 (wall-clock cron):** cron `next_fire` is always recomputed from the wall clock after each run; intervals are never extrapolated across DST boundaries (Requirement 3.3).
 - **INV-S5 (no blocking substrate):** handlers default to `enqueue` (durable task) when blocking or starvation risk exists; inline handlers exceeding the tick budget trip the stall metric (Requirement 1.5–1.6).
+- **INV-S6 (single firing leader):** cron firing is gated on holding the leadership advisory lock; a non-leader never dispatches cron jobs (Requirement 11.2; **Amended:** stress-test D5 / owner-ratified 2026-11-28).
 
 ## Correctness Properties
 
@@ -218,9 +232,15 @@ Kafka's idle-connection lesson is adopted by consumers: re-arm the idle timer wh
 
 **Validates:** Requirements 1.3 (INV-S1; R2 INV-M3)
 
+### Property 7: Exactly-One Firing (Leadership Exclusivity)
+
+*For any* N ≥ 2 scheduler-capable instances sharing one PostgreSQL and any sequence of leader kills and handovers, at every instant exactly one instance fires cron jobs: the advisory lock is held by at most one session (PostgreSQL exclusivity), session-scoped release on connection drop prevents permanent lock loss, and non-leaders dispatch nothing while the lock is held elsewhere. Verified by a property/chaos test with induced leader kills (Requirement 11.4).
+
+**Validates:** Requirements 11.1–11.4 (INV-S6; **Amended:** stress-test D5 / owner-ratified 2026-11-28)
+
 ## Non-Goals
 
-1. **Multi-node scheduling in V1** — single node; the DB lease claim model is V2 with ShedLock's caveats quoted (Requirement 8; DR-28)
+1. **Multi-node lease-claim scheduling in V1** — single-node default; the DB lease claim model (fencing tokens, `lease_until` rows, dynamic re-election) is V2 with ShedLock's caveats quoted (Requirement 8; DR-28). V1 shared-PostgreSQL deployments are covered by the single advisory-lock leadership of Requirement 11 (**Amended:** stress-test D5 / owner-ratified 2026-11-28)
 2. **DB JobStore / persisted catch-up** — V2 (Requirement 9.2)
 3. **Non-UTC timezone matrix** — V2 (documented deferral; UTC default is the mitigation)
 4. **Cron → HTTP dispatch form** — V2 (R6 §B.4)
@@ -232,3 +252,4 @@ Kafka's idle-connection lesson is adopted by consumers: re-arm the idle timer wh
 - **Primary sources:** `docs/research/06-runtime-services.md` §B.1 (evidence: Varghese & Lauck, "Hashed and Hierarchical Timing Wheels," SOSP '87 / IEEE-ACM Trans. Networking 4(6) 1996; Kafka `TimingWheel.java`/`SystemTimer.java` @ 3.9.0; Go `src/runtime/time.go` per-P heaps; Seastar timer-set/lowres; apscheduler 3.x cron docs; Quartz tutorial 6 misfire instructions; ShedLock README), §B.3 (requirements 1–10 + struct sketches), §B.4 (V1 slice), §B.5 (risks), §6 X4, §7 E1/E4.
 - **Synthesis decisions:** DR-11 (new spec; Component 10 superseded by pointer — the pointer edit is MERGE-B), DR-20 (SP-2 gate; SP-3's task-table answer shared by the MemoryJobStore registration path), DR-28 (multi-node/DB JobStore V2), R10 §3.0 N4, R10 §5 SP-2 (acceptance criteria reproduced in tasks.md), R10 §6 Steps 2/9, R10 §7 risk 13.
 - **Cross-references:** sweet-tasks (broker dispatch mode; retry parking), sweet-memory (INV-M3 core-local law; E6 audit pattern), sweet-observability (metric cells; stall/depth gauges), sweet-lifecycle (shutdown step 3 — scheduler stops dispatching before executor drain).
+- **Amended:** stress-test D5 / owner-ratified 2026-11-28 — added the Cron Leadership component note, INV-S6, and Property 7 (V1 cron leadership via a single PostgreSQL advisory lock over the durable task queue's connection pool; N instances + 1 PG → exactly 1 firing; non-leaders stand by and re-assert on leader loss; full lease infrastructure stays V2 with trigger).

@@ -274,6 +274,20 @@ The spec supersedes master-spec Req 24's eight bullets (Req 24 becomes a pointer
 3. THE framework SHALL NOT emit client spans for loopback or admin-socket calls (R8a §3.6.4; Platformatic's `.plt.local` skip precedent)
 4. WHEN no subscriber is attached to a gated tier, attaching and detaching SHALL be possible at runtime without allocation on the request path
 
+### Requirement T11: NDJSON Stream Schema Versioning
+
+**User Story:** As an adopter running an ingest pipeline over sweet's NDJSON output (e.g., an OpenTelemetry Collector receiver), I want every NDJSON record to carry a schema version and format evolution to be additive-only with deprecation windows, so that my ingest pipeline survives sweet upgrades without silent breakage.
+
+**Source:** stress-test D4 / owner-ratified 2026-11-28. Rationale: the NDJSON stream is a **public interface** for adopters' ingest pipelines — the reference external user ingests via OpenTelemetry Collector-standard tooling, and V1 has no OTLP export (T7.2 deferral, DR-28), so the NDJSON records (log events AND sampled span exports, T7.1) are the only machine-readable telemetry contract in V1. Wire-format discipline follows the Release & Compatibility policy (constitution, Release & Compatibility principle; stress-test D6).
+
+#### Acceptance Criteria
+
+1. EVERY NDJSON record emitted through the logging pipeline — log events AND sampled span exports (T7.1) — SHALL carry a `schema_version` field whose value identifies the wire format version of that record
+2. WHEN the NDJSON record format evolves within a schema version, THE change SHALL be additive-only: new fields MAY be added; existing fields SHALL NOT be renamed, repurposed, or removed
+3. WHEN a field is deprecated, THE framework SHALL continue emitting it unchanged for a documented deprecation window (minimum one minor release cycle) before removal; removal of a previously emitted field SHALL require a `schema_version` bump
+4. WHEN the NDJSON wire format changes (including `schema_version` increments and deprecation announcements), THE change SHALL be release-noted per the Release & Compatibility policy: per-release changelog entry, migration notes, and upgrade guide
+5. THE `schema_version` field SHALL be the first field considered by the serializer when rendering a record, so ingest pipelines can dispatch on it before interpreting the rest of the payload
+
 ## Non-Functional Requirements
 
 ### Performance
@@ -310,3 +324,4 @@ The spec supersedes master-spec Req 24's eight bullets (Req 24 becomes a pointer
 - **Refinements merged (mandatory with N2 per R10 §3.0):** R8a §3.6.1–.5 → M4.3, M8.4, M11, T10.3; R8b F-L6 / §4 principle 6 → T10.1–T10.2; R8b A8b-9 → design.md Component P (Profiling); M10.3–M10.4 (DR-22).
 - **Synthesis decisions:** DR-09 (new spec; Req 24 becomes pointer — the pointer edit itself is MERGE-B), DR-22 (profiling surface), DR-23 (benchmark methodology gates referenced by M10), DR-28 (OTLP V2 + trigger; tail sampling out-of-process).
 - **Cross-references:** observability risk R-08 (cardinality) is R10 §7 risk 11 with M8 as mitigation; shutdown flush behavior (rings drained within the `flush` budget) is owned by the sweet-lifecycle spec.
+- **Amended:** stress-test D4 / owner-ratified 2026-11-28 — added Requirement T11 (NDJSON stream schema versioning: `schema_version` on every log and sampled-span record; additive-only evolution with deprecation windows; release-noted wire-format changes per the Release & Compatibility policy, stress-test D6).

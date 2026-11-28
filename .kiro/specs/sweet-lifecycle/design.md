@@ -103,7 +103,7 @@ sequenceDiagram
     participant FLS as Logger/OTLP flush
     participant ADM as Admin UDS
 
-    LST->>LST: (1) stop listeners (nothing accepts after this)
+    LST->>LST: (1) stop listeners (nothing accepts after this; /readyz flips not-ready — LBs stop routing first)
     REQ->>REQ: (2) drain within drain budget (Connection: close / GOAWAY; force-abort stragglers)
     SCH->>SCH: (3) stop dispatching (in-flight finish or fall to lease semantics)
     EXC->>EXC: (4) stop fetch, finish in-flight with lease renewal, ack/flush
@@ -175,6 +175,8 @@ Auth posture (R6 X7): V1 filesystem permissions on the socket; endpoint allowlis
 | SIGTERM / SIGINT | drain path (shutdown steps 1–8, budgets) |
 | SIGHUP | reload: validate → invalid: keep serving + log (nginx rollback) / valid: full shutdown path then boot path in-process from a clean `stopping` state |
 | SIGQUIT | fast abort with documented data-loss semantics: in-flight task leases lapse → durable-tier redelivery |
+
+**Delivery mechanism (io_uring-native):** all signals are delivered via a **signalfd** registered with the reactor loop and consumed as an ordinary read completion (io_uring-native read on the descriptor); signals are never delivered via default async handlers on arbitrary threads. The signal-block mask (`SIGTERM`, `SIGINT`, `SIGHUP`, `SIGQUIT`) is configured — blocked — **before worker threads start**, so every thread inherits the mask and only the signalfd consumes the signals. Rationale: in a thread-per-core runtime, default handlers running on arbitrary threads race the reactor and cannot safely touch per-core state; a signalfd turns signal delivery into an ordered reactor event the lifecycle state machine consumes deterministically. **Amended:** stress-test E7a / owner-ratified 2026-11-28.
 
 ## Data Models
 
@@ -250,7 +252,7 @@ Auth posture (R6 X7): V1 filesystem permissions on the socket; endpoint allowlis
 ## Implementation Sequencing (V1 scope slice — R6 §D.4; no separate tasks.md, not spike-gated)
 
 1. Three-level state machine + comptime dependency waves + reverse-wave shutdown with the 3-budget struct
-2. Signal handling: SIGTERM/SIGINT → drain; SIGHUP → reload; SIGQUIT → fast abort (documented task data-loss semantics)
+2. Signal handling: SIGTERM/SIGINT → drain; SIGHUP → reload; SIGQUIT → fast abort (documented task data-loss semantics) — delivered via signalfd registered with the reactor loop, signal mask blocked before worker threads start (E7a)
 3. Admin UDS with `/healthz /readyz /status /metrics` (metrics per the observability spec)
 4. Supervision struct: budgets present; auto-restart default `false` in V1 (crash = process exit); restart-on-error default on for the DB-pool service only
 5. Service/plugin traits `init/start/stop` + `depends_on` + readiness callback (R8a §3.7 contract minus `build`/`inject`)
@@ -274,3 +276,4 @@ Auth posture (R6 X7): V1 filesystem permissions on the socket; endpoint allowlis
 - **Synthesis decisions:** DR-12 (5th package — R10 §8 T-3 resolution recorded: both sources drafted for a separate spec; the 5th package is the evidence-aligned default), DR-13/DR-14 (adjacent amendments — MERGE-B, referenced not applied), DR-03/DR-28 (non-goals/V2), R10 §6 Step 9, R10 §7 risk 13 adjacency.
 - **Open question resolved during merge (recorded per tasking):** none structural. The one judgment call: R6 §D.3's plugin state subset (`registered→init→started→stopping→stopped`) omits `draining`, while services include it — kept as written (plugins never accept work, so a drain state is meaningless for them; consistent with the middleware/plugins split).
 - **Cross-references:** sweet-tasks (drain step 4; SIGQUIT lease semantics), sweet-scheduler (drain step 3), sweet-observability (metrics endpoint; flush budget), sweet-memory (boot step 2 rings; frozen config page tier), http-client-and-logger-enhancement + sweet-api-framework S5 (drain phases referenced — MERGE-B), config amendments C-A3/C-A4/C-A5 (boot step 1, reload — MERGE-B).
+- **Amended:** stress-test E7a / owner-ratified 2026-11-28 — Signals section now specifies the delivery mechanism: signalfd registered with the reactor loop (io_uring-native read); no default handlers on arbitrary threads; signal block mask configured before worker threads start. Shutdown Sequence step 1 note amended per stress-test E7b (`/readyz` flips not-ready before draining).

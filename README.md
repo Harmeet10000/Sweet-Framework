@@ -52,29 +52,46 @@ pkg-config --modversion libuv
 
 ### Hello World
 
+> **Note:** This is the current V1 surface — the week2-style `HttpServer` slice
+> (`src/sweet/server/http.mojo`) on Mojo 1.2.0. The high-level `Application`
+> builder is specified but not implemented yet; this is the minimal example
+> that actually works today. Handlers return `Result[HttpResponse, Error]`
+> (Railway Oriented Programming), and Mojo 1.2 requires `main()` to delegate
+> framework errors through a `run_*() raises Error` helper.
+
 ```mojo
-from sweet import Application, ServerConfig, HttpMethod, HttpResponse
+from sweet.server.http import HttpServer
+from sweet.http.request import HttpRequest
+from sweet.http.response import HttpResponse
+from sweet.core.result import Result, Ok
+from sweet.core.error import Error
 
-fn main() raises:
-    var config = ServerConfig(
-        host="0.0.0.0",
-        port=8000,
-        num_workers=1  # V1: Single-threaded
-    )
-    
-    var app = Application(config)
-    
-    # Register routes
-    app.route("/", HttpMethod.GET, hello_handler)
-    app.route("/users/:id", HttpMethod.GET, get_user_handler)
-    
-    # Start server
-    app.run()
 
-fn hello_handler(request: HttpRequest, params: RouteParams) raises -> Result[HttpResponse, Error]:
+def hello_handler(request: HttpRequest) raises Error -> Result[HttpResponse, Error]:
     var response = HttpResponse(200)
     response.body = "Hello, Sweet!"
-    return Ok(response)
+    return Ok[HttpResponse, Error](response^)
+
+
+def run_server() raises Error:
+    var server = HttpServer("0.0.0.0", 8000)
+    server.route("/", hello_handler)
+    server.run()  # blocking event loop
+
+
+def main() raises:
+    try:
+        run_server()
+    except e:
+        raise String(e)
+```
+
+Build and run (from the repo root):
+
+```bash
+pixi run mojo build hello.mojo -I src -o hello
+./hello
+# then: curl http://localhost:8000/
 ```
 
 See [Getting Started Guide](docs/getting-started.md) for detailed instructions.
@@ -82,7 +99,7 @@ See [Getting Started Guide](docs/getting-started.md) for detailed instructions.
 ## Core Components
 
 ### 1. Network Reactor
-- io_uring (Linux 5.1+) or epoll for async I/O
+- io_uring (Linux 6.1+) for async I/O; epoll fallback is a dev/VM convenience only (see [Supported Environments](docs/supported-environments.md))
 - SO_REUSEPORT for kernel-level load balancing
 - TCP_NODELAY and TCP_QUICKACK for latency optimization
 
@@ -157,10 +174,12 @@ See [Getting Started Guide](docs/getting-started.md) for detailed instructions.
 ## System Requirements
 
 - **OS**: Linux (primary), macOS (development), Windows (future)
-- **Kernel**: Linux 5.1+ (io_uring), 3.9+ (SO_REUSEPORT)
+- **Kernel**: Linux 6.1+ (io_uring multishot recv, provided buffer rings, DEFER_TASKRUN)
 - **CPU**: x86_64 with AVX2 support
 - **RAM**: 4GB minimum, 16GB+ recommended
-- **Mojo**: 1.2.0+
+- **Mojo**: 1.2.0 stable (pinned `>=1.2.0,<1.3.0`)
+
+See **[Supported Environments](docs/supported-environments.md)** for the supported OS/kernel matrix, the sweet↔Mojo version-coupling matrix, and known packaging/distribution gaps.
 
 ## Optional Dependencies
 

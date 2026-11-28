@@ -122,7 +122,7 @@ The spec supersedes master-spec Component 10 (which becomes a pointer at the ame
 
 #### Acceptance Criteria
 
-1. Multi-node scheduling SHALL NOT be implemented in V1 (single node)
+1. Multi-node **lease-claim** scheduling (ShedLock-style `lease_until` rows, fencing tokens) SHALL NOT be implemented in V1 — V1 leadership for shared-PostgreSQL deployments is the advisory-lock claim of Requirement 11 **Amended:** stress-test D5 / owner-ratified 2026-11-28 (single-instance deployments remain the default V1 shape; 8.2–8.4 lease semantics unchanged for V2)
 2. THE V2 design SHALL claim each fire via `UPDATE jobs SET owner=?, lease_until=? WHERE name=? AND (lease_until < now() OR owner=?)` (ShedLock `lock_until` model) over the durable tier's PostgreSQL
 3. THE V2 documentation SHALL state, verbatim-grade, the duplicate-execution risks on clock skew and lease overrun (ShedLock's own caveats: "more than one process will effectively hold the lock"; "the task can be executed more than once")
 4. Multi-node duplicate protection SHALL ride sweet-tasks idempotency keys (at-least-once contract; R6 §B.5 risk 3)
@@ -150,9 +150,24 @@ The spec supersedes master-spec Component 10 (which becomes a pointer at the ame
 1. THE scheduler SHALL expose `fires_total`, `misfires_total{policy}`, `overrun_total`, `wheel_depth` per core, and catch-up count as metrics per the observability spec (per-core cells)
 2. THE stall-detection metric (Requirement 1.6) SHALL be published on the same cells
 
+### Requirement 11: V1 Cron Leadership (PostgreSQL Advisory Lock)
+
+**User Story:** As an operator running multiple scheduler-capable sweet instances against the same PostgreSQL, I want cron leadership claimed via a single PostgreSQL advisory lock riding the durable task queue's existing connection pool, so that exactly one instance fires cron jobs and standbys take over on leader loss — without any lease infrastructure to operate.
+
+**Source:** stress-test D5 / owner-ratified 2026-11-28. Amends the V1 single-node posture of Requirement 8.1: shared-PostgreSQL deployments (the durable task queue's store) get exactly-one-firing leadership via the advisory lock. Full lease infrastructure (fencing tokens, dynamic re-election sophistication) remains deferred to V2 (Requirement 8; DR-28).
+
+#### Acceptance Criteria
+
+1. WHEN multiple scheduler-capable instances run against the same PostgreSQL, THE scheduler instances SHALL claim leadership via a single PostgreSQL advisory lock acquired through the durable task queue's existing connection pool — no new connection pool, no separate lock store, no extra infrastructure
+2. WHEN an instance holds the leadership advisory lock, THE instance SHALL be the only instance that fires cron jobs; WHEN an instance does not hold the leadership lock, THE instance SHALL stand by (cron dispatch suppressed — jobs neither run inline nor enqueue, and are not counted as misfires)
+3. WHEN the leader's connection drops, THE advisory lock SHALL be auto-released by PostgreSQL (session-scoped lock lifetime), and non-leader instances SHALL re-assert the claim on leader loss; exactly one SHALL acquire leadership and resume firing
+4. THE system SHALL satisfy the property: **N scheduler-capable instances + 1 PostgreSQL → exactly 1 instance firing cron jobs at any instant** (verified by a property/chaos test with N ≥ 2 and induced leader kill; see design.md Property 7)
+5. WHEN an instance runs with no PostgreSQL configured (single-node default), THE scheduler SHALL fire without leadership claims — the V1 single-node posture is unchanged for that deployment shape
+6. Full lease infrastructure — fencing tokens, lease rows (`lease_until`), and dynamic re-election sophistication beyond the advisory-lock handover — SHALL stay deferred to V2 with trigger (Requirement 8; DR-28)
+
 ## Deferred to V2 (with triggers)
 
-1. **DB JobStore + multi-node lease claim** — V2, over the durable tier's PostgreSQL (Requirements 8, 9.2; DR-28)
+1. **DB JobStore + multi-node lease claim (full lease infrastructure: fencing tokens, `lease_until` rows, dynamic re-election sophistication)** — V2, over the durable tier's PostgreSQL (Requirements 8, 9.2, 11.6; DR-28). Trigger: a demonstrated duplicate-fire across an advisory-lock leader transition (advisory locks are exclusive but not fencing-safe against stalled leaders re-firing past their tenure), or an operator requirement for partial-partition safety beyond session-scoped lock semantics. **Amended:** stress-test D5 / owner-ratified 2026-11-28 — V1 leadership itself (single advisory lock) is NOT deferred; see Requirement 11.
 2. **Non-UTC timezone test matrix** — V2 (R6 §B.4)
 3. **Persisted `last_completed` cross-restart catch-up** — V2 (R6 §B.4)
 4. **Cron → HTTP hop** as a special `enqueue` form — V2 (R6 §B.4)
@@ -186,3 +201,4 @@ The spec supersedes master-spec Component 10 (which becomes a pointer at the ame
 - **Primary sources:** `docs/research/06-runtime-services.md` §B.1 (findings: Varghese–Lauck SOSP '87; Kafka TimingWheel.java @ 3.9.0 header comment; Go per-P heaps; apscheduler cron/misfire/max_instances; Quartz misfire vocabulary; ShedLock lease caveats), §B.3 (spec draft requirements 1–10), §B.4 (V1 slice), §B.5 (risks), §6 X4, §7 E1/E4.
 - **Synthesis decisions:** DR-11 (new spec; shared substrate), DR-20 (SP-2 freeze gate), DR-28 (DB JobStore/multi-node V2 deferral), R10 §3.0 N4, R10 §6 Steps 2 and 9 (timer wheel first — tasks/retry/transport consume it), R10 §7 risk 13 (shared single point — this spec carries the mitigation set).
 - **Cross-references:** sweet-tasks (retry parking; `enqueue` mode default for risky handlers), sweet-lifecycle (scheduler stops dispatching early in shutdown order; jobs in flight left to lease semantics), sweet-observability (per-core metric cells), http/reactor specs (connection timeouts and SSE keep-alives consume the wheel — S1/S5 amendments are MERGE-B).
+- **Amended:** stress-test D5 / owner-ratified 2026-11-28 — added Requirement 11 (V1 cron leadership via a single PostgreSQL advisory lock riding the durable task queue's connection pool; N instances + 1 PG → exactly 1 firing; non-leaders stand by and re-assert on leader loss) and amended Requirement 8.1 + the V2 deferral list accordingly (full lease infrastructure stays V2 with trigger).
