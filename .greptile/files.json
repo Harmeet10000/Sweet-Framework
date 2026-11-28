@@ -19,6 +19,18 @@
     {
       "path": "docs/research/02-memory-architecture.md",
       "description": "Memory architecture law: allocation core == free core, four-tier arena model, INV-M1..M8 — the reference for all ownership questions"
+    },
+    {
+      "path": ".kiro/specs/sweet-memory/requirements.md",
+      "description": "Memory spec requirements incl. Req 8 generation-stamped arena views (INV-M5 mitigation) — reference for any arena/view lifetime question"
+    },
+    {
+      "path": ".kiro/specs/sweet-scheduler/requirements.md",
+      "description": "Scheduler spec incl. Req 11 PG advisory-lock cron leadership (V1) — reference for multi-instance firing semantics"
+    },
+    {
+      "path": ".kiro/specs/sweet-tasks/requirements.md",
+      "description": "Task-queue spec incl. two-tier enqueue durability contract and SP-4 mini-WAL upgrade path — reference for task durability questions"
     }
   ]
 }

@@ -1,6 +1,7 @@
 {
   "strictness": 2,
   "commentTypes": ["logic", "syntax"],
+  "effort": "auto",
   "autoReview": ["open", "push"],
   "summarySection": { "included": true, "collapsible": true, "defaultOpen": true },
   "issuesTableSection": { "included": true, "collapsible": false, "defaultOpen": true },
