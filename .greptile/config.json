@@ -1,0 +1,41 @@
+{
+  "strictness": 2,
+  "commentTypes": ["logic", "syntax"],
+  "autoReview": ["open", "push"],
+  "summarySection": { "included": true, "collapsible": true, "defaultOpen": true },
+  "issuesTableSection": { "included": true, "collapsible": false, "defaultOpen": true },
+  "instructions": "sweet is a batteries-included API framework written in Mojo (pixi-managed; verified stable toolchain is Mojo 1.2.0, 2026-10-22). The bulk of this repository is PLANNING MATERIAL, not code: .kiro/specs/* are engineering specifications and docs/research/* are evidence-backed research reports — review them as engineering documents. The owner chose an external production team as the primary user. Ratified decisions you must treat as ground truth: vendored-C foundation (Flare = design-study reference only, per docs/research/07), kernel 6.1+ only (docs/supported-environments.md), per-request/connection arena memory law with allocation-core==free-core ownership (docs/research/02, .kiro/specs/sweet-memory), PG advisory-lock cron leadership in V1 (.kiro/specs/sweet-scheduler Req 11), NDJSON schema_version + additive-only evolution (.kiro/specs/sweet-observability Req T11), Release & Compatibility policy (constitution Principle XIII). Known intentional states — do NOT flag as new issues: llhttp 1-byte opaque allocation segfault, pool idle-expiry >=/> test disagreement, missing yyjson vendor build, and week2 C-ABI callback flaw are pre-existing defects preserved for the DR-19 fix phase; stale 0.26-era Mojo vocabulary in OLD spec prose is a known deferred audit (flag it only in newly added or amended lines).",
+  "rules": [
+    {
+      "id": "spec-evidence-citation",
+      "rule": "Every non-trivial claim in .kiro/specs/** must cite evidence (a docs/research report, a primary source, or an explicit 'unverified/estimate' label). Flag performance or correctness claims that stand without citation.",
+      "scope": [".kiro/specs/**"],
+      "severity": "medium"
+    },
+    {
+      "id": "invariant-id-consistency",
+      "rule": "Invariant, requirement, and property IDs (INV-*, Req N, M*, T*, P-*) referenced anywhere in a spec must be defined somewhere, and IDs defined should be used. Flag defined-but-unused and used-but-undefined IDs.",
+      "scope": [".kiro/**"],
+      "severity": "medium"
+    },
+    {
+      "id": "mojo-120-vocabulary",
+      "rule": "Newly added or amended text must use Mojo 1.2.0 vocabulary: argument conventions (imm)/mut/var/out/deinit/ref, StringSpan, Array, alloc(Layout). Flag 0.26-era spellings (borrowed, inout, the ^ transfer operator, StringSlice, InlineArray) when they appear in new or amended lines.",
+      "scope": [".kiro/**", "src/**"],
+      "severity": "medium"
+    },
+    {
+      "id": "cross-spec-contradictions",
+      "rule": "Flag contradictions between spec packages (sweet-memory, sweet-observability, sweet-tasks, sweet-scheduler, sweet-lifecycle, mojo-orm, http-client-and-logger-enhancement, sweet-api-framework, sweet-validator): conflicting ownership rules, conflicting timeouts or budgets, conflicting performance targets, conflicting lifecycle semantics.",
+      "scope": [".kiro/specs/**"],
+      "severity": "high"
+    },
+    {
+      "id": "research-claims-labeled",
+      "rule": "In docs/research/**, estimated numbers must be labeled as estimates with stated assumptions; claims sourced from the Grok session transcript (.kiro/specs/grok-session-transcript.md) must be marked verified or unverified.",
+      "scope": ["docs/research/**"],
+      "severity": "low"
+    }
+  ],
+  "disabledRules": []
+}
