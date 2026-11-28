@@ -1,6 +1,6 @@
 # HTTP Request struct
 
-from memory import UnsafePointer
+from std.memory import Pointer
 
 struct HttpRequest:
     """
@@ -13,7 +13,7 @@ struct HttpRequest:
     var path: String
     var headers: Dict[String, String]
     var body: String
-    var version: (Int, Int)
+    var version: Tuple[Int, Int]
     
     def __init__(out self):
         """Create empty HTTP request."""
@@ -31,7 +31,7 @@ struct HttpRequest:
         self.body = ""
         self.version = (1, 1)
     
-    def get_header(self, name: String) -> Optional[String]:
+    def get_header(self, name: String) raises -> Optional[String]:
         """Get header value by name."""
         if name in self.headers:
             return self.headers[name]

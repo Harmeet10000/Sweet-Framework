@@ -1,6 +1,6 @@
 # HTTP Response struct
 
-from memory import UnsafePointer
+from std.memory import Pointer
 
 struct HttpResponse:
     """
@@ -47,12 +47,12 @@ struct HttpResponse:
         var result = "HTTP/1.1 " + String(self.status) + " " + self.status_text() + "\r\n"
         
         # Add Content-Length header
-        var content_length = len(self.body)
+        var content_length = self.body.byte_length()
         result += "Content-Length: " + String(content_length) + "\r\n"
         
         # Add other headers
         for item in self.headers.items():
-            result += item[].key + ": " + item[].value + "\r\n"
+            result += item.key + ": " + item.value + "\r\n"
         
         # Empty line before body
         result += "\r\n"
@@ -84,18 +84,18 @@ struct HttpResponse:
         """Create error response."""
         var response = HttpResponse(status)
         response.body = message
-        return response
-    
+        return response^
+
     @staticmethod
     def ok(body: String) -> HttpResponse:
         """Create 200 OK response."""
         var response = HttpResponse(200)
         response.body = body
-        return response
-    
+        return response^
+
     @staticmethod
     def json(data: String) -> HttpResponse:
         """Create JSON response."""
         var response = HttpResponse(200)
         response.set_json(data)
-        return response
+        return response^

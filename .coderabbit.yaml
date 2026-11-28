@@ -1,0 +1,71 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# Per docs/research/13-coderabbit-cli-and-docs-deep-dive.md (V2 layout — V3 moved
+# path instructions into .coderabbit/ markdown files; omitting `version` = V2).
+early_access: false
+
+reviews:
+  profile: chill
+  high_level_summary: true
+  path_filters:
+    - "!**/node_modules/**"
+    - "!**/dist/**"
+  path_instructions:
+    - path: "**/*.md"
+      instructions: |
+        Review prose and technical meaning, not only Markdown syntax.
+        Check headings, lists, tables, fenced code language tags,
+        relative links, anchors, terminology, and executable examples.
+        Identify contradictions with related repository documents.
+        Name the conflicting paths and sections; do not guess which wins.
+        Separate verified facts, assumptions, proposals, and open questions.
+    - path: ".kiro/specs/**/*.md"
+      instructions: |
+        Check API contracts, inputs, outputs, errors, authentication,
+        authorization, versioning, and backward compatibility.
+        Require clear, uniquely identifiable, testable requirements.
+        Check traceability from requirements to design and acceptance tests.
+        Compare related specs for conflicting names, types, and behavior.
+        Cite the exact conflicting document and section in each finding.
+        Flag unresolved decisions presented as settled requirements.
+        Ground truth that must NOT be flagged as issues: ratified decisions
+        DR-01..29 (docs/research/11-synthesis-spec-merge-proposal.md), stress-test
+        decisions D1-D6 + E7a/E7b, Flare = design-study reference only (report 07),
+        kernel 6.1+ only (docs/supported-environments.md), and the preserved
+        pre-existing defects (llhttp 1-byte opaque alloc, pool >=/> test
+        disagreement, missing yyjson vendor build, week2 C-ABI callback flaw).
+    - path: "docs/research/**/*.md"
+      instructions: |
+        Require source URLs beside externally verifiable factual claims.
+        Prefer primary sources; require dates for time-sensitive claims.
+        Check that each citation supports the stated scope and qualifier.
+        Distinguish observations, calculations, inference, and recommendations.
+        Flag unsupported numbers, stale evidence, and contradictory sources.
+        If a source cannot be checked, say so; never invent verification.
+        Compare conclusions against related reports and API specifications.
+  pre_merge_checks:
+    custom_checks:
+      - name: "Documentation evidence and consistency"
+        mode: warning
+        instructions: |
+          For changed research reports, flag factual claims without
+          adjacent source URLs and undated time-sensitive assertions.
+          For changed specs, flag requirements without identifiable,
+          testable acceptance criteria.
+          Report explicit cross-document contradictions with both paths.
+          Report missing evidence; do not claim inaccessible sources passed.
+  tools:
+    markdownlint:
+      enabled: true
+
+chat:
+  auto_reply: true
+
+knowledge_base:
+  opt_out: false
+  learnings:
+    scope: local
+    approval_delay: 0
+  code_guidelines:
+    enabled: true
+  web_search:
+    enabled: true

@@ -3,7 +3,7 @@
 
 from sweet.server.http import create_simple_server
 
-def main() raises:
+def run_example() raises Error:
     print("=== Week 2: HTTP Server Example ===\n")
     
     # Create HTTP server
@@ -16,3 +16,12 @@ def main() raises:
     
     # Run the server (blocking)
     server.run()
+
+
+def main() raises:
+    # Mojo 1.2: main() may only raise the builtin Error, so the sweet
+    # Error raised by the framework is converted to its message here.
+    try:
+        run_example()
+    except e:
+        raise String(e)

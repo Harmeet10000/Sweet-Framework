@@ -1,6 +1,6 @@
 # Shared runtime owner for logger pipeline state.
 
-from std.memory import UnsafePointer, alloc
+from std.memory import Pointer, alloc, Layout
 
 from sweet.logging.config import LogConfig
 from sweet.logging.queue import LogQueue
@@ -20,21 +20,22 @@ struct LoggerCoreState(Movable):
 
 
 struct LoggerCore(Copyable):
-    var state: UnsafePointer[LoggerCoreState, MutExternalOrigin]
+    var state: Pointer[LoggerCoreState, MutUntrackedOrigin]
 
     def __init__(out self, config: LogConfig = LogConfig()):
-        self.state = alloc[LoggerCoreState](1)
-        self.state.init_pointee_move(LoggerCoreState(config))
+        var allocation = alloc(Layout[LoggerCoreState](count=1))
+        self.state = allocation^.unsafe_leak()
+        self.state.unsafe_write(LoggerCoreState(config))
 
     def __init__(out self, *, copy: Self):
         self.state = copy.state
         self.state[].ref_count += 1
 
-    def __del__(deinit self):
+    def __deinit__(deinit self):
         self.state[].ref_count -= 1
         if self.state[].ref_count == 0:
-            self.state.destroy_pointee()
-            self.state.free()
+            self.state.unsafe_deinit_pointee()
+            self.state.unsafe_free()
 
     def add_sink(mut self, sink: LogSink):
         self.state[].worker.add_sink(sink)

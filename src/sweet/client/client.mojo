@@ -123,7 +123,7 @@ struct ClientRequest(Movable):
         self.max_retries = max_retries
 
     def body_payload(self) -> String:
-        if len(self.body) > 0:
+        if self.body.byte_length() > 0:
             return self.body
         return self.streaming_body.to_string()
 
@@ -202,7 +202,7 @@ struct HTTPClient:
     def add_response_interceptor(mut self, interceptor: ResponseInterceptor):
         self.response_interceptors.append(interceptor.copy())
 
-    def apply_request_interceptors(mut self, req: ClientRequest) raises -> ClientRequest:
+    def apply_request_interceptors(mut self, req: ClientRequest) raises Error -> ClientRequest:
         var updated = ClientRequest(req.method, req.url)
         updated.body = req.body
         updated.timeout_ms = req.timeout_ms
@@ -227,7 +227,7 @@ struct HTTPClient:
                 updated.metadata[item.key] = item.value
         return updated^
 
-    def apply_response_interceptors(mut self, response: ClientResponse) raises -> ClientResponse:
+    def apply_response_interceptors(mut self, response: ClientResponse) raises Error -> ClientResponse:
         var updated = ClientResponse(response.status)
         updated.body = response.body
         updated.protocol = response.protocol
@@ -269,7 +269,7 @@ struct HTTPClient:
     def resolve_host(mut self, host: String) -> List[String]:
         return self.dns.resolve(host, self.now_ms())
 
-    def acquire_connection(mut self, host: String, port: Int, protocol: String = "HTTP/1.1") raises -> Connection:
+    def acquire_connection(mut self, host: String, port: Int, protocol: String = "HTTP/1.1") raises Error -> Connection:
         _ = self.dns.resolve(host, self.now_ms())
         var pipeline_depth = 1
         if self.config.enable_pipelining and protocol == "HTTP/1.1":
@@ -314,7 +314,7 @@ struct HTTPClient:
     def post_async(mut self, url: String, body: String) -> Result[ClientResponse, Error]:
         return self.execute_async(self.post(url, body))
 
-    def execute(mut self, req: ClientRequest) raises -> ClientResponse:
+    def execute(mut self, req: ClientRequest) raises Error -> ClientResponse:
         self.tick(1)
         var request = self.apply_request_interceptors(req)
         var protocol = "HTTP/1.1"
@@ -328,12 +328,26 @@ struct HTTPClient:
             if len(url_parts) > 1:
                 host = String(url_parts[1])
         if "/" in host:
-            host = String(host.split("/")[0])
+            var path_parts = host.split("/")
+            var host_no_path = String(path_parts[0])
+            host = host_no_path
         if ":" in host:
+            # The split slices borrow from host, so the pieces are extracted
+            # into new variables and host itself is not reassigned while the
+            # slices are alive (interior-origin diagnostics).
             var host_port = host.split(":")
-            host = String(host_port[0])
+            var host_name = String(host_port[0])
+            var port_text = String("")
             if len(host_port) > 1:
-                port = Int(String(host_port[1]))
+                port_text = String(host_port[1])
+                # Int(String) raises the builtin parse error, which cannot
+                # propagate through this function's sweet Error declaration.
+                try:
+                    port = Int(port_text)
+                except:
+                    raise Error("invalid port in URL: " + port_text)
+            if len(host_port) > 1:
+                host = host_name
 
         var conn = self.acquire_connection(host, port, protocol)
         var handler = self.make_protocol_handler(request)
@@ -346,8 +360,9 @@ struct HTTPClient:
             response.headers["transfer-encoding"] = "chunked"
             response.body = request.body_payload()
             response.finish_stream()
-        if "content-encoding" not in response.headers and "accept-encoding" in request.headers:
-            response.headers["content-encoding"] = request.headers["accept-encoding"]
+        var accept_encoding = request.headers.get("accept-encoding")
+        if "content-encoding" not in response.headers and accept_encoding is not None:
+            response.headers["content-encoding"] = accept_encoding.value()
         self.apply_redirect_and_compression_metadata(request, response)
         response.metadata["retryable"] = String(self.retry_policy.should_retry(request.method, 0, response.status, False))
         response = self.apply_response_interceptors(response)
@@ -358,12 +373,12 @@ struct HTTPClient:
         try:
             return Ok[ClientResponse, Error](self.execute(req))
         except err:
-            return Err[ClientResponse, Error](err)
+            return Err[ClientResponse, Error](err^)
 
-    def get_response(mut self, url: String) raises -> ClientResponse:
+    def get_response(mut self, url: String) raises Error -> ClientResponse:
         var request = self.get(url)
         return self.execute(request)
 
-    def post_response(mut self, url: String, body: String) raises -> ClientResponse:
+    def post_response(mut self, url: String, body: String) raises Error -> ClientResponse:
         var request = self.post(url, body)
         return self.execute(request)

@@ -2,8 +2,14 @@
 
 from sweet.core.error import Error
 from sweet.client.config import PoolConfig
+from sweet.client.types import ConnectionState
 
 struct HostPort(Copyable):
+    """Unique identifier for host-port combination.
+    
+    Used for connection pool isolation per Requirement 1.1.
+    Each unique host-port gets its own HostPool.
+    """
     var host: String
     var port: Int
 
@@ -12,10 +18,19 @@ struct HostPort(Copyable):
         self.port = port
 
     def key(self) -> String:
+        """Generate string key for dictionary lookups."""
         return self.host + ":" + String(self.port)
 
 
 struct ConnectionMetrics(Copyable):
+    """Connection pool metrics tracking.
+    
+    Tracks lifecycle metrics per Requirement 1.7:
+    - created: Total connections created
+    - reused: Times connections were reused from pool
+    - closed: Connections closed (idle timeout or explicit)
+    - errors: Connection errors encountered
+    """
     var created: Int
     var reused: Int
     var closed: Int
@@ -29,6 +44,10 @@ struct ConnectionMetrics(Copyable):
 
 
 struct Connection(Copyable):
+    """Represents a pooled HTTP connection with lifecycle tracking.
+    
+    Validates Requirements: 1.1, 1.2, 1.7
+    """
     var id: Int
     var target: HostPort
     var protocol: String
@@ -39,6 +58,7 @@ struct Connection(Copyable):
     var is_healthy: Bool
     var accepts_pipelining: Bool
     var max_pipelined_requests: Int
+    var state: ConnectionState
 
     def __init__(out self, id: Int, target: HostPort, protocol: String = "HTTP/1.1", now_ms: Int = 0):
         self.id = id
@@ -51,17 +71,24 @@ struct Connection(Copyable):
         self.is_healthy = True
         self.accepts_pipelining = protocol == "HTTP/1.1"
         self.max_pipelined_requests = 1
+        self.state = ConnectionState(0)  # IDLE
 
     def mark_active(mut self):
+        """Mark connection as active for request processing."""
         self.is_active = True
+        self.state = ConnectionState(1)  # ACTIVE
         self.request_count += 1
 
     def mark_idle(mut self, now_ms: Int = 0):
+        """Mark connection as idle and available for reuse."""
         self.is_active = False
+        self.state = ConnectionState(0)  # IDLE
         self.last_used_at_ms = now_ms
 
     def mark_failed(mut self):
+        """Mark connection as unhealthy due to error."""
         self.is_healthy = False
+        self.state = ConnectionState(3)  # CLOSED
 
     def configure_pipelining(mut self, enabled: Bool, max_requests: Int):
         self.accepts_pipelining = enabled
@@ -71,12 +98,21 @@ struct Connection(Copyable):
             self.max_pipelined_requests = 1
 
     def is_idle_expired(self, now_ms: Int, idle_timeout_ms: Int) -> Bool:
+        """Check if connection has been idle longer than timeout.
+        
+        Used for cleanup of stale connections per Requirement 1.5.
+        """
         if self.is_active:
             return False
         return now_ms - self.last_used_at_ms >= idle_timeout_ms
 
 
 struct HostPool(Copyable):
+    """Per-host connection pool with lifecycle management.
+    
+    Implements per-host isolation (Requirement 1.1) and connection reuse (Requirement 1.2).
+    Enforces max connection limit (Requirement 1.3) and queues requests when at capacity (Requirement 1.4).
+    """
     var target: HostPort
     var idle_connections: List[Connection]
     var active_connections: List[Connection]
@@ -99,6 +135,7 @@ struct HostPool(Copyable):
         return self.total_connections() < self.max_connections
 
     def pop_idle(mut self, now_ms: Int = 0) -> Optional[Connection]:
+        """Pop idle connection and mark as active (implements Requirement 1.2: connection reuse)."""
         if len(self.idle_connections) == 0:
             return None
         var conn = self.idle_connections.pop()
@@ -120,6 +157,7 @@ struct HostPool(Copyable):
         return False
 
     def enqueue_request(mut self) -> Bool:
+        """Queue request when pool is at capacity (Requirement 1.4)."""
         if self.pending_requests >= self.max_pending_requests:
             return False
         self.pending_requests += 1
@@ -130,6 +168,7 @@ struct HostPool(Copyable):
             self.pending_requests -= 1
 
     def cleanup_idle(mut self, now_ms: Int, idle_timeout_ms: Int) -> Int:
+        """Remove idle connections exceeding timeout (Requirement 1.5)."""
         var removed = 0
         var kept = List[Connection]()
         for i in range(len(self.idle_connections)):
@@ -137,10 +176,11 @@ struct HostPool(Copyable):
                 removed += 1
             else:
                 kept.append(self.idle_connections[i].copy())
-        self.idle_connections = kept
+        self.idle_connections = kept^
         return removed
 
     def remove_connection(mut self, connection_id: Int) -> Bool:
+        """Remove connection from pool (used for error handling per Requirement 1.6)."""
         for i in range(len(self.active_connections)):
             if self.active_connections[i].id == connection_id:
                 _ = self.active_connections.pop(i)
@@ -153,6 +193,17 @@ struct HostPool(Copyable):
 
 
 struct ConnectionPool:
+    """Protocol-agnostic connection pool with per-host isolation.
+    
+    Implements the connection pooling requirements:
+    - Requirement 1.1: Separate pools per host-port
+    - Requirement 1.2: Connection reuse
+    - Requirement 1.3: Max pool size enforcement
+    - Requirement 1.4: Request queueing when at capacity
+    - Requirement 1.5: Idle connection cleanup
+    - Requirement 1.6: Error-based connection removal
+    - Requirement 1.7: Metrics tracking
+    """
     var pools: List[HostPool]
     var metrics: ConnectionMetrics
     var next_connection_id: Int
@@ -184,7 +235,14 @@ struct ConnectionPool:
         self.metrics.created += 1
         return id
 
-    def acquire(mut self, host: String, port: Int, protocol: String = "HTTP/1.1", now_ms: Int = 0, pipeline_depth: Int = 1) raises -> Connection:
+    def acquire(mut self, host: String, port: Int, protocol: String = "HTTP/1.1", now_ms: Int = 0, pipeline_depth: Int = 1) raises Error -> Connection:
+        """Acquire connection from pool or create new one.
+        
+        Implements:
+        - Requirement 1.2: Reuse idle connection if available
+        - Requirement 1.3: Create new connection up to max size
+        - Requirement 1.4: Queue requests when at capacity
+        """
         var target = HostPort(host, port)
         var key = target.key()
         var pool_index = self.get_or_create_pool_index(host, port)
@@ -215,6 +273,7 @@ struct ConnectionPool:
         return conn^
 
     def release(mut self, conn: Connection, now_ms: Int = 0):
+        """Return connection to pool for reuse (Requirement 1.2)."""
         var pool_index = self.find_pool_index(conn.target.host, conn.target.port)
         if pool_index < 0:
             return
@@ -223,6 +282,7 @@ struct ConnectionPool:
         self.pools[pool_index] = pool.copy()
 
     def remove(mut self, conn: Connection):
+        """Remove connection from pool on error (Requirement 1.6)."""
         var pool_index = self.find_pool_index(conn.target.host, conn.target.port)
         if pool_index < 0:
             return
@@ -234,6 +294,7 @@ struct ConnectionPool:
         self.pools[pool_index] = pool.copy()
 
     def cleanup_idle(mut self, now_ms: Int) -> Int:
+        """Remove idle connections exceeding timeout (Requirement 1.5)."""
         var removed = 0
         for i in range(len(self.pools)):
             var pool = self.pools[i].copy()
@@ -244,4 +305,18 @@ struct ConnectionPool:
         return removed
 
     def stats(self) -> ConnectionMetrics:
+        """Get connection pool metrics (Requirement 1.7)."""
         return self.metrics.copy()
+
+    def shutdown(mut self):
+        """Gracefully close all connections and clear all pools."""
+        for i in range(len(self.pools)):
+            var pool = self.pools[i].copy()
+            # Close all idle connections
+            for j in range(len(pool.idle_connections)):
+                self.metrics.closed += 1
+            # Close all active connections
+            for j in range(len(pool.active_connections)):
+                self.metrics.closed += 1
+        # Clear all pools
+        self.pools = List[HostPool]()
