@@ -45,7 +45,7 @@ struct ResponseInterceptor(Copyable):
         self.force_error_status_at_or_above = status
 
 
-def ensure_required_header(headers: Dict[String, String], name: String, abort_message: String) raises:
+def ensure_required_header(headers: Dict[String, String], name: String, abort_message: String) raises Error:
     if name == "":
         return
     if name not in headers:

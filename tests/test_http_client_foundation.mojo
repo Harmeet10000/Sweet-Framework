@@ -7,7 +7,29 @@ from sweet.client.client import ClientRequest, ClientResponse
 from sweet.core.error import Error
 
 
-def test_host_port_creation():
+# Mojo 1.2 removed the old testing assert module; local equivalents keep the
+# original test bodies unchanged.
+def assert_equal[T: Equatable & Writable](actual: T, expected: T) raises Error:
+    if not (actual == expected):
+        raise Error("assert_equal failed")
+
+
+def assert_not_equal[T: Equatable & Writable](actual: T, expected: T) raises Error:
+    if actual == expected:
+        raise Error("assert_not_equal failed")
+
+
+def assert_true(condition: Bool, message: String = "assert_true failed") raises Error:
+    if not condition:
+        raise Error(message)
+
+
+def assert_false(condition: Bool, message: String = "assert_false failed") raises Error:
+    if condition:
+        raise Error(message)
+
+
+def test_host_port_creation() raises Error:
     """Test HostPort creation and key generation."""
     var hp = HostPort("example.com", 80)
     assert_equal(hp.host, "example.com")
@@ -16,7 +38,7 @@ def test_host_port_creation():
     print("✓ HostPort creation and key generation works")
 
 
-def test_connection_creation():
+def test_connection_creation() raises Error:
     """Test Connection creation and lifecycle tracking."""
     var target = HostPort("example.com", 443)
     var conn = Connection(1, target, "HTTP/1.1", 0)
@@ -45,7 +67,7 @@ def test_connection_creation():
     print("✓ Connection creation and lifecycle tracking works")
 
 
-def test_request_builder_pattern():
+def test_request_builder_pattern() raises Error:
     """Test ClientRequest builder pattern."""
     var req = ClientRequest("GET", "http://example.com/api")
     req.with_header("Authorization", "Bearer token123")
@@ -64,7 +86,7 @@ def test_request_builder_pattern():
     print("✓ Request builder pattern works")
 
 
-def test_response_status_helpers():
+def test_response_status_helpers() raises Error:
     """Test ClientResponse status helper methods."""
     var success = ClientResponse(200)
     assert_true(success.is_success())
@@ -89,7 +111,7 @@ def test_response_status_helpers():
     print("✓ Response status helper methods work")
 
 
-def test_host_pool_isolation():
+def test_host_pool_isolation() raises Error:
     """Test per-host connection pool isolation (Requirement 1.1)."""
     var target1 = HostPort("example.com", 80)
     var target2 = HostPort("example.com", 443)
@@ -103,7 +125,7 @@ def test_host_pool_isolation():
     print("✓ Host pool isolation works (Requirement 1.1)")
 
 
-def test_connection_pool_acquire_and_reuse():
+def test_connection_pool_acquire_and_reuse() raises Error:
     """Test connection pool acquisition and reuse (Requirements 1.2, 1.7)."""
     var config = PoolConfig(8, 30000, 64, 5000)
     var pool = ConnectionPool(config)
@@ -128,10 +150,10 @@ def test_connection_pool_acquire_and_reuse():
         print("✓ Connection pool acquire and reuse works (Requirements 1.2, 1.7)")
     except e:
         print("✗ Connection pool test failed: " + e.message)
-        raise e
+        raise e^
 
 
-def test_connection_pool_max_size_enforcement():
+def test_connection_pool_max_size_enforcement() raises Error:
     """Test connection pool max size enforcement (Requirements 1.3, 1.4)."""
     var config = PoolConfig(2, 30000, 1, 5000)  # Max 2 connections, max 1 pending
     var pool = ConnectionPool(config)
@@ -155,10 +177,10 @@ def test_connection_pool_max_size_enforcement():
         print("✓ Connection pool max size enforcement works (Requirements 1.3, 1.4)")
     except e:
         print("✗ Max size test failed: " + e.message)
-        raise e
+        raise e^
 
 
-def test_idle_connection_cleanup():
+def test_idle_connection_cleanup() raises Error:
     """Test idle connection cleanup (Requirement 1.5)."""
     var config = PoolConfig(8, 30000, 64, 5000)  # 30 second idle timeout
     var pool = ConnectionPool(config)
@@ -180,10 +202,10 @@ def test_idle_connection_cleanup():
         print("✓ Idle connection cleanup works (Requirement 1.5)")
     except e:
         print("✗ Idle cleanup test failed: " + e.message)
-        raise e
+        raise e^
 
 
-def test_error_connection_removal():
+def test_error_connection_removal() raises Error:
     """Test error-based connection removal (Requirement 1.6)."""
     var config = PoolConfig(8, 30000, 64, 5000)
     var pool = ConnectionPool(config)
@@ -200,10 +222,10 @@ def test_error_connection_removal():
         print("✓ Error connection removal works (Requirement 1.6)")
     except e:
         print("✗ Error removal test failed: " + e.message)
-        raise e
+        raise e^
 
 
-def test_connection_pool_shutdown():
+def test_connection_pool_shutdown() raises Error:
     """Test graceful connection pool shutdown."""
     var config = PoolConfig(8, 30000, 64, 5000)
     var pool = ConnectionPool(config)
@@ -217,15 +239,15 @@ def test_connection_pool_shutdown():
         
         # Shutdown should close all connections
         pool.shutdown()
-        assert_equal(pool.pools.size, 0)
+        assert_equal(len(pool.pools), 0)
         
         print("✓ Connection pool shutdown works")
     except e:
         print("✗ Shutdown test failed: " + e.message)
-        raise e
+        raise e^
 
 
-def test_metrics_tracking():
+def test_metrics_tracking() raises Error:
     """Test connection metrics tracking (Requirement 1.7)."""
     var config = PoolConfig(8, 30000, 64, 5000)
     var pool = ConnectionPool(config)
@@ -256,10 +278,10 @@ def test_metrics_tracking():
         print("✓ Metrics tracking works (Requirement 1.7)")
     except e:
         print("✗ Metrics test failed: " + e.message)
-        raise e
+        raise e^
 
 
-def main():
+def run_all_tests() raises Error:
     print("\n=== Testing HTTP Client Foundation (Task 1) ===\n")
     
     # Subtask 1.1: Core data models
@@ -280,3 +302,12 @@ def main():
     test_metrics_tracking()
     
     print("\n=== All Tests Passed! ===\n")
+
+
+def main() raises:
+    # Mojo 1.2: main() may only raise the builtin Error, so the sweet
+    # Error raised by the framework is converted to its message here.
+    try:
+        run_all_tests()
+    except e:
+        raise String(e)

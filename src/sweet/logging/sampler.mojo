@@ -18,7 +18,7 @@ struct LogSampler(Copyable):
             return True
         if self.rate_percent <= 0:
             return False
-        var basis = len(message)
+        var basis = message.byte_length()
         if not self.deterministic:
             basis += level.value * 13
         return (basis % 100) < self.rate_percent

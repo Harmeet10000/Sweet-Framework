@@ -4,67 +4,67 @@ struct Protocol(Copyable):
     """HTTP protocol version."""
     var value: String
     
-    fn __init__(out self, value: String):
+    def __init__(out self, value: String):
         self.value = value
     
-    fn __eq__(self, other: Protocol) -> Bool:
+    def __eq__(self, other: Protocol) -> Bool:
         return self.value == other.value
     
-    fn __ne__(self, other: Protocol) -> Bool:
+    def __ne__(self, other: Protocol) -> Bool:
         return self.value != other.value
     
-    fn __str__(self) -> String:
+    def __str__(self) -> String:
         return self.value
 
 # Protocol constants
-alias HTTP_1_1 = Protocol("HTTP/1.1")
-alias HTTP_2 = Protocol("HTTP/2")
+comptime HTTP_1_1 = Protocol("HTTP/1.1")
+comptime HTTP_2 = Protocol("HTTP/2")
 
 
 struct HTTPMethod(Copyable):
     """HTTP request methods."""
     var value: String
     
-    fn __init__(out self, value: String):
+    def __init__(out self, value: String):
         self.value = value
     
-    fn __eq__(self, other: HTTPMethod) -> Bool:
+    def __eq__(self, other: HTTPMethod) -> Bool:
         return self.value == other.value
     
-    fn __ne__(self, other: HTTPMethod) -> Bool:
+    def __ne__(self, other: HTTPMethod) -> Bool:
         return self.value != other.value
     
-    fn __str__(self) -> String:
+    def __str__(self) -> String:
         return self.value
     
-    fn is_idempotent(self) -> Bool:
+    def is_idempotent(self) -> Bool:
         """Check if this HTTP method is idempotent."""
         return self.value == "GET" or self.value == "PUT" or self.value == "DELETE" or self.value == "HEAD" or self.value == "OPTIONS"
 
 # HTTP Method constants
-alias GET = HTTPMethod("GET")
-alias POST = HTTPMethod("POST")
-alias PUT = HTTPMethod("PUT")
-alias DELETE = HTTPMethod("DELETE")
-alias PATCH = HTTPMethod("PATCH")
-alias HEAD = HTTPMethod("HEAD")
-alias OPTIONS = HTTPMethod("OPTIONS")
+comptime GET = HTTPMethod("GET")
+comptime POST = HTTPMethod("POST")
+comptime PUT = HTTPMethod("PUT")
+comptime DELETE = HTTPMethod("DELETE")
+comptime PATCH = HTTPMethod("PATCH")
+comptime HEAD = HTTPMethod("HEAD")
+comptime OPTIONS = HTTPMethod("OPTIONS")
 
 
 struct ConnectionState(Copyable):
     """Connection lifecycle state."""
     var value: Int
     
-    fn __init__(out self, value: Int):
+    def __init__(out self, value: Int):
         self.value = value
     
-    fn __eq__(self, other: ConnectionState) -> Bool:
+    def __eq__(self, other: ConnectionState) -> Bool:
         return self.value == other.value
     
-    fn __ne__(self, other: ConnectionState) -> Bool:
+    def __ne__(self, other: ConnectionState) -> Bool:
         return self.value != other.value
     
-    fn __str__(self) -> String:
+    def __str__(self) -> String:
         if self.value == 0:
             return "IDLE"
         elif self.value == 1:
@@ -75,7 +75,7 @@ struct ConnectionState(Copyable):
             return "CLOSED"
 
 # Constants for ConnectionState
-alias IDLE_STATE = ConnectionState(0)
-alias ACTIVE_STATE = ConnectionState(1)
-alias CLOSING_STATE = ConnectionState(2)
-alias CLOSED_STATE = ConnectionState(3)
+comptime IDLE_STATE = ConnectionState(0)
+comptime ACTIVE_STATE = ConnectionState(1)
+comptime CLOSING_STATE = ConnectionState(2)
+comptime CLOSED_STATE = ConnectionState(3)

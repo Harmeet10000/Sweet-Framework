@@ -235,7 +235,7 @@ struct ConnectionPool:
         self.metrics.created += 1
         return id
 
-    def acquire(mut self, host: String, port: Int, protocol: String = "HTTP/1.1", now_ms: Int = 0, pipeline_depth: Int = 1) raises -> Connection:
+    def acquire(mut self, host: String, port: Int, protocol: String = "HTTP/1.1", now_ms: Int = 0, pipeline_depth: Int = 1) raises Error -> Connection:
         """Acquire connection from pool or create new one.
         
         Implements:

@@ -3,7 +3,7 @@
 
 from sweet.server.tcp import create_echo_server
 
-def main() raises:
+def run_example() raises Error:
     print("=== Week 2: TCP Server Example ===\n")
     print("Creating TCP server on 0.0.0.0:8000...")
     var server = create_echo_server("0.0.0.0", 8000)
@@ -13,3 +13,12 @@ def main() raises:
     print("Press Ctrl+C to stop\n")
 
     server.run()
+
+
+def main() raises:
+    # Mojo 1.2: main() may only raise the builtin Error, so the sweet
+    # Error raised by the framework is converted to its message here.
+    try:
+        run_example()
+    except e:
+        raise String(e)

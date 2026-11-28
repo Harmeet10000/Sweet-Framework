@@ -2,7 +2,7 @@
 
 from sweet.core.error import Error
 from std.ffi import external_call
-from std.memory import UnsafePointer, alloc
+from std.memory import Pointer, alloc, Layout
 from std.pathlib import Path
 
 
@@ -29,7 +29,7 @@ struct SockAddrIn:
     var sin_zero_7: UInt8
 
 
-def send_udp_payload(host: String, port: Int, payload: String) raises:
+def send_udp_payload(host: String, port: Int, payload: String) raises Error:
     var AF_INET = 2
     var SOCK_DGRAM = 2
     var SOCKADDR_IN_LEN = 16
@@ -43,12 +43,13 @@ def send_udp_payload(host: String, port: Int, payload: String) raises:
         resolved_host = "127.0.0.1"
 
     var host_cstr = String(resolved_host + "\0")
-    var addr = alloc[SockAddrIn](1)
+    var addr_allocation = alloc(Layout[SockAddrIn](count=1))
+    var addr = addr_allocation^.unsafe_leak()
     addr[].sin_family = UInt16(AF_INET)
     addr[].sin_port = external_call["htons", UInt16](UInt16(port))
     addr[].sin_addr = external_call["inet_addr", UInt32](host_cstr.unsafe_ptr())
     if addr[].sin_addr == UInt32(0xFFFFFFFF):
-        addr.free()
+        addr.unsafe_free()
         raise Error("failed to parse udp host")
     addr[].sin_zero_0 = 0
     addr[].sin_zero_1 = 0
@@ -59,10 +60,10 @@ def send_udp_payload(host: String, port: Int, payload: String) raises:
     addr[].sin_zero_6 = 0
     addr[].sin_zero_7 = 0
 
-    var sent = external_call["sendto", Int](socket_fd, payload.unsafe_ptr(), len(payload), 0, addr, SOCKADDR_IN_LEN)
-    addr.free()
+    var sent = external_call["sendto", Int](socket_fd, payload.unsafe_ptr(), payload.byte_length(), 0, addr, SOCKADDR_IN_LEN)
+    addr.unsafe_free()
 
-    if sent < 0 or sent != len(payload):
+    if sent < 0 or sent != payload.byte_length():
         raise Error("failed to send udp payload")
 
 
@@ -77,7 +78,7 @@ def parse_udp_destination(destination: String) -> Optional[UdpDestination]:
         return None
 
     var remainder = String(url_parts[1])
-    if len(remainder) == 0 or ":" not in remainder:
+    if remainder.byte_length() == 0 or ":" not in remainder:
         return None
 
     var host_port = remainder.split(":")
@@ -86,7 +87,7 @@ def parse_udp_destination(destination: String) -> Optional[UdpDestination]:
 
     var host = String(host_port[0])
     var port_text = String(host_port[1])
-    if len(host) == 0 or len(port_text) == 0:
+    if host.byte_length() == 0 or port_text.byte_length() == 0:
         return None
 
     try:
@@ -121,7 +122,7 @@ struct LogSink(Copyable):
         if not self.is_available:
             self.error_count += 1
             return
-        if self.sink_type == "network" and len(self.destination) > 0:
+        if self.sink_type == "network" and self.destination.byte_length() > 0:
             var parsed = parse_udp_destination(self.destination)
             if parsed is None:
                 self.error_count += 1
@@ -131,13 +132,13 @@ struct LogSink(Copyable):
             except:
                 self.error_count += 1
                 return
-        if self.sink_type == "file" and len(self.destination) > 0:
+        if self.sink_type == "file" and self.destination.byte_length() > 0:
             try:
                 var path = Path(self.destination)
                 var existing = ""
                 if path.exists():
                     existing = path.read_text()
-                if self.rotation_enabled and self.max_file_size_bytes > 0 and len(existing) + len(entry) + 1 > self.max_file_size_bytes:
+                if self.rotation_enabled and self.max_file_size_bytes > 0 and existing.byte_length() + entry.byte_length() + 1 > self.max_file_size_bytes:
                     existing = ""
                 path.write_text(existing + entry + "\n")
             except:
