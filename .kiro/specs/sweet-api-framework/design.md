@@ -81,6 +81,14 @@ sequenceDiagram
 
 **Purpose**: Manages async I/O operations using io_uring (Linux) or epoll (fallback) for socket events
 
+> **AMENDED (04-http-transport S1 / DR-04+DR-29; docs/research/11 §8 T-1):**
+> **S1.1 Feature probe at startup** (liburing `io_uring_get_probe`): multishot accept (kernel 5.19+), multishot recv (6.0+), provided buffer rings (5.19+), SUBMIT_ALL (5.18+), COOP_TASKRUN (5.19+), DEFER_TASKRUN (6.1+), unprivileged SQPOLL (5.13+). Missing features degrade to plain accept/recv; epoll remains the final fallback.
+> **S1.2 Default read path:** multishot accept on the listener + multishot recv with provided buffer rings (`IOSQE_BUFFER_SELECT`, per-core `bgid`) when available; provided buffers allocated from the per-core arena and recycled on completion.
+> **S1.3 INV-R1 (buffer lifetime):** any pointer submitted to io_uring for READ/WRITE SHALL remain valid until the CQE fires; it SHALL be owned by the connection arena segment or the provided-buffer ring — never a request-scoped stack frame or a temporary, and never the request arena. (Same rule binds the logger Flusher batch buffer.)
+> **S1.4 SQPOLL is opt-in config, default OFF** (it busy-polls a core per ring); DEFER_TASKRUN (6.1+) is the recommended default when available.
+> **S1.5 Accept strategy — MEASURED A/B REQUIRED (T-1 / DR-29, deferred-until-measured):** the roadmap keeps SO_REUSEPORT (one listener socket per core) as the **initial** multi-core accept mechanism (LWN 542629; docs/research/04 F9), with optional `SO_INCOMING_CPU` pinning and `SO_ATTACH_REUSEPORT_EBPF` steering behind config flags. However, Flare's *measured* evidence shows SO_REUSEPORT collapsing p99 to ≈1.7 s under bursty arrival, which is why Flare deliberately redesigned to a shared listener with EPOLLEXCLUSIVE (docs/research/07 §2.1 #8 header-docstring benchmark evidence, §4.3). **Encoding:** during V1.3 the reactor SHALL run an A/B measurement of SO_REUSEPORT vs shared-listener EPOLLEXCLUSIVE on sweet's own workloads (R4 E5 drill; R7 open question), cite the results in the roadmap, and **freeze EPOLLEXCLUSIVE (shared listener) as the post-measurement default unless sweet's measurements disagree**. Trigger recorded: V1.3 accept-strategy freeze (DR-29). The A/B result and freeze decision MUST be recorded in the roadmap before V1.3 closes.
+> **S1.6 Mojo 1.2.0 vocabulary:** spec wording `StringRef` → `StringSpan` (immutable in 1.2.0; parser views are read-only by nature); parser mutation (chunked decode, buffer compaction) uses `Span[UInt8]` over owned/arena buffers; `fn` → `def`; `alloc(count)` → `alloc(Layout[T](count=…))`; `DTypePointer` sketches below predate the unified `Pointer`. The code sketch below is the pre-merge shape; new implementation text uses 1.2.0 spellings.
+
 **Interface**:
 
 ```mojo
@@ -122,6 +130,18 @@ struct IoUringReactor(Reactor):
 ### Component 2: HTTP Parser
 
 **Purpose**: Zero-copy HTTP/1.1 parsing using SIMD instructions and StringRef for header/body access
+
+> **AMENDED (04-http-transport S2 / DR-04+DR-27):**
+> **S2.1 V1 = `LlhttpParser`** (vendored llhttp) conforming to `trait HttpParser`; the roadmap's "Don't Build from Scratch: HTTP parser (use llhttp)" remains **normative for V1**. The `SimdHttpParser` section below is re-labeled the **V2 target** behind the same trait.
+> **S2.2 V2 native parser ships only after gate G-PARSE:** (a) differential fuzzing against llhttp over ≥10M inputs, (b) property suite extended with smuggling properties P-S1..S4 (below), (c) end-to-end benchmark on sweet workloads showing ≥10% p50 improvement vs the llhttp path (not a microbench), (d) zero known crashes over the fuzz corpus. llhttp stays as the fallback implementation behind the trait.
+> **S2.3 Parser contract additions (both implementations):** chunked transfer-encoding decoding (incremental), Content-Length framing, trailer handling, obs-fold policy (reject by default; RFC 9112 §7.1), header count/size limits, strict method/target grammar, case-insensitive header names, and the smuggling defenses of RFC 9112 §11.2 (reject requests with both Content-Length and Transfer-Encoding; reject CL-variants/CL-TE confusions; uniform whitespace-delimiter handling).
+> **S2.4 New correctness properties:**
+> - **P-S1:** any request with both CL and TE is rejected 400.
+> - **P-S2:** any duplicate/differing Content-Length values are rejected 400.
+> - **P-S3:** header parsing is total (no panic/no OOB) for arbitrary input (fuzz-asserted).
+> - **P-S4:** obs-fold rejected unless configured; bare CR/LF violations rejected.
+> **S2.5 FFI-crossing budget:** llhttp is callback-based; batch header retrieval (retrieve once per message from the user-provided buffer) to keep FFI crossings per request ≤ ~5 [est.]; measured in E1.
+> Vocabulary: `StringRef` → `StringSpan` in 1.2.0 (S1.6).
 
 **Interface**:
 
@@ -335,6 +355,8 @@ fn parse_number_simd(buffer: StringRef) raises -> Result[Float64, JsonError]:
 
 **Purpose**: Railway Oriented Programming middleware chain with lifecycle hooks
 
+> **AMENDED (08a §3.2 MP-2 / DR-13):** this component is the request pipeline ONLY — ordered, comptime-registered, per-route or global, signature `fn(*mut RequestContext) -> Result[void, Response]` (or a short-circuit directive). No lifecycle (init/start/stop belongs to plugins, Component 7), no registration side effects, compile-time ordering. The on_request/pre_handler/on_response/on_error hook phases below remain the request-pipeline phases. Fastify-style runtime encapsulation contexts are not ported (Component 7 amendment).
+
 **Interface**:
 
 ```mojo
@@ -384,6 +406,8 @@ struct MiddlewareChain:
 
 **Purpose**: Compile-time trait composition for encapsulated, reusable plugins
 
+> **AMENDED (08a §3.2 MP-2 / DR-13):** plugins are **build/init-phase composition units**. They may: add routes via comptime registration; register middleware into named slots (Component 6); provide services through DI (Component 8); declare comptime `depends_on`; and receive lifecycle hooks (`init/start/stop`). A plugin never runs code inside the request path except through middleware it registered — a plugin's request-path behavior is fully described by (and compile-time auditable from) its registered middleware. Encapsulation: do NOT port Fastify's runtime-encapsulation contexts — namespacing is compile-time via the module system. The one Fastify encapsulation behavior kept: root-level error-handler inheritance with per-plugin override, expressed as a global error mapper at pipeline end + a plugin-installable scoped error mapper for the comptime-known route subtree it registered. **Capability = service-shaped plugin** (08a §3.7 contract): one `Service` trait (lifecycle) + one `Plugin` trait (composition) + DI wiring; a `Capability` is `Service` + metadata for the admin surface — no `inject` parameter, no subprocess build.
+
 **Interface**:
 
 ```mojo
@@ -431,6 +455,32 @@ struct CorsPlugin(Plugin):
 ### Component 8: Dependency Injection
 
 **Purpose**: Both functional DI and decorator-based DI for flexible dependency management
+
+> **AMENDED (06-runtime-services §E.3 DI-8 / DR-14): the runtime `DIContainer` below is replaced.** The `DIContainer`/`Dict[String, Any]`/`resolve[T](name)` runtime container is superseded by:
+>
+> ```mojo
+> # --- The frozen environment (one per core; built during init waves) ---
+> @config(struct)
+> struct RuntimeContext:            # 08a T3 shape; mechanism = comptime field set
+>     var config: *const AppConfig        # C-A4 frozen page pointer (Req 17.11)
+>     var db: DatabasePort                # trait-provided adapter (frozen instance)
+>     var tasks: TaskBroker               # sweet-tasks broker handle
+>     var scheduler: SchedulerHandle      # sweet-scheduler handle
+>     var logger: Logger                  # Component 11
+>     # plugin fields are comptime-aggregated
+>
+> # --- @inject: comptime codegen, not a runtime wrapper ---
+> @inject(db=DatabasePort)
+> def close_account(req: Request, mut ctx: RequestContext, db: DatabasePort) -> Result[Response, HttpError]:
+>     ...   # codegen generates the curried handler referencing ctx.db; missing port = compile error
+> ```
+>
+> - **Lifecycles (R6 §E.1.3):** singleton → per-core frozen `RuntimeContext` member (constructed once per core during init waves; NOT a process-global — INV-M3); factory → init-phase creation, frozen at the same time (no factory executes on the request path); request-scoped → request arena, no container involvement at all.
+> - **Comptime dependency waves:** services are composed in topological waves from comptime `depends_on`; cycles fail compilation with the cycle path named (waves incomputable).
+> - **Boot registry (the one dynamic piece):** plugins may register factories by name during the build phase into a `Dict[String, FactorySlot]`, consulted only during init waves, **drained + asserted empty at `started`**; string-keyed resolution never survives onto the request path.
+> - **`@inject` is build-failing codegen** (SP-1 gates feasibility on Mojo 1.2.0; fallback = explicit `Env` parameter only — zero-metaprogramming path carries V1 alone if the spike fails, DR-20).
+> - **Test ergonomics:** construct `Env` with mock adapters in one expression; no container configuration (Req 15.8).
+> - **Admin:** the admin socket exposes the resolved dependency graph + per-service lifecycle state (Req 15.9).
 
 **Interface**:
 
@@ -600,6 +650,13 @@ struct CronScheduler:
 
 **Purpose**: Zero-allocation structured logging with Pino performance and Loguru DX
 
+> **AMENDED (05-observability §3.1 L-7 / DR-18): the `LogRecord`/`Logger.log` model below is replaced by the wire-slot + CallsiteTable model.** The binding design (LogSlot struct, INV-L1..L6 ownership/handoff invariants, CallsiteTable, coarse cached timestamps, `(core_id, seq)` ordering, two-tier compile-time stripping with the argument-purity contract + E2 binary-diff verification, sink policies, callsite source location) is specified in full in `.kiro/specs/http-client-and-logger-enhancement/design.md` — "Logger Components" amendment block (R5 §3.1.1 §11.1–11.6). Summary of what changes:
+> - The hot path never constructs `Dict`/`LogRecord`/`String`; it pre-serializes NDJSON bytes into fixed per-core SPSC ring slots; dynamic values are **copied** into slots; only process-lifetime comptime-static callsite bytes are borrowed (INV-L1/L2). Pointer-based `.bind()` context chains are superseded.
+> - The dedicated Flusher (multi-core) / Phase-3 flush (single-core) owns drain batches (INV-L6; INV-R1 extends to the batch buffer).
+> - Six levels incl. TRACE; compile-time floor via `comptime if` + purity contract; drop mode default with self-metrics (new enhancement Reqs 27/28).
+> - Defects D1–D12 in the current implementation are fixed in the sequenced defect-fix phase AFTER the toolchain migration (DR-19).
+> The sketch below is retained as the pre-merge shape for traceability.
+
 **Interface**:
 
 ```mojo
@@ -673,6 +730,12 @@ struct Logger:
 ### Component 12: HTTP Client
 
 **Purpose**: Native async HTTP client with httpx DX and undici performance
+
+> **AMENDED (04-http-transport S3 / DR-17):**
+> - The `DnsResolver` below (thread_pool + single-IP `Dict[String, String]` cache) is **superseded by a pointer** to the client spec's resolver: c-ares backend + TTL/LRU/negative-cache (5-min cap)/stale-while-revalidate + full ordered multi-address list with RFC 8305 Happy Eyeballs (`.kiro/specs/http-client-and-logger-enhancement/` Req 6 as amended by A5).
+> - The `ConnectionPool` gains the **origin key** (scheme, host, port, proxy) and the global `max_connections` ceiling (client-spec Req 1.1/1.5, A1), plus least-outstanding dispatch and dial-join (A8b-3).
+> - The sync-API story is upgraded to the **completion-slot mechanism** (park waiter, reactor signals completion; never block a reactor core; `block_in_place`-style shim forbidden) — client-spec Req 9 as amended by A8.
+> - Request/response models defer to the enhancement spec's richer Request/Response (builder, streaming).
 
 **Interface**:
 
@@ -1275,6 +1338,27 @@ struct ErrorKind:
 - Convert errors to HTTP responses
 - Maintain error context and stack traces
 
+### Component 17: Layered Config Engine
+
+**Amended (added): 06-runtime-services §C.3 C-7 / DR-08** — new component implementing Req 17 as amended (C-A1..A6).
+
+**Purpose**: Parse-once, validate, freeze, and share configuration by pointer; no runtime mutation after boot.
+
+**Design** (per R6 §C.3 draft):
+
+1. **AOT struct + cascade.** The developer declares a `@config struct`; the engine resolves the verified cascade `comptime defaults < .env < OS env < CLI` exactly once at boot (Viper/pydantic-settings/k8s-env-as-deployment-intent rationale; documentation-clarity re-statement of the owner's written order — docs/research/11 §4), with the `env_precedence` escape hatch (default `env_wins`, loud boot warning in `dotenv_wins` mode). Parsing writes values directly into the struct's memory: mmap'd `.env` with SIMD key split; prefix-matched OS env (`SWEET_` prefix, `__` nested delimiter); unknown `.env` keys warn; unknown OS env keys ignored.
+2. **Fail-fast.** Validation failures return `Err(ConfigError{domain, hint})`; the entrypoint prints the miette-style diagnostic and `exit(1)` before binding any socket (nginx rollback ordering, ASGI startup.failed precedent).
+3. **Freeze.** On cascade completion the struct is relocated to a page-aligned buffer and `mprotect(PROT_READ)`'d; every core receives a pointer into it (process-lifetime, never freed — a Tier-4 process-static table per the sweet-memory ownership table; consistent with INV-M6, R6 E6 verifies the mprotect semantics on Mojo 1.2.0). Mutation against the frozen view is a compile-time error (no `mut` accessor exists).
+4. **No hot reload (drain-and-restart).** `SIGHUP`/admin-socket `reload` runs the lifecycle reload path: validate new config → if invalid, keep serving (nginx rollback rule) → if valid, drain via Req 23.6 phases → rebuild the frozen page → re-init services in waves. The no-hot-reload list is normative documentation (num_workers, arena/block-pool sizes, io_uring_entries, pool sizes, TLS paths, scheduler job table, metric label schemas).
+5. **`@secret` redaction.** `@secret` fields are redacted at the config+logger+admin boundaries: `/config` admin output, validation diagnostics (name only), logger slot-writes, OpenAPI/debug dumps; `.env` 0600 guidance documented.
+
+**Responsibilities**:
+
+- Boot-time parse/validate/freeze of the layered cascade
+- Per-core pointer sharing of the frozen config page
+- Reload via drain-and-restart only (no in-place mutation)
+- Secret redaction at all emission boundaries
+
 ## Data Models
 
 ### Model 1: Request Context
@@ -1287,13 +1371,14 @@ struct RequestContext:
     var state: Dict[String, Any]  # Shared state across middleware
     var arena: Arena  # Memory arena for request-scoped allocations
     var start_time: Int64
-    
+    var trace_context: TraceContext  # 16+8+1 bytes: trace_id(16) + span_id(8) + flags(1); R5 T1 — parsed zero-alloc from W3C traceparent
+
     fn get_header(self, name: String) -> Optional[String]:
         return self.request.headers.get(name)
-    
+
     fn set_state(inout self, key: String, value: Any) raises -> None:
         self.state[key] = value
-    
+
     fn get_state[T: AnyType](self, key: String) -> Optional[T]:
         return self.state.get(key)
 ```
@@ -1303,6 +1388,8 @@ struct RequestContext:
 - request must be valid HTTP request
 - arena must be initialized before use
 - start_time must be set on context creation
+
+**Amended (TC-1: 05-observability T1 / DR-09):** explicit `TraceContext` field added — the carrier for tracing in `RequestContext`, no ambient state (thread-per-core: no AsyncLocalStorage-equivalent; constitution Principle VI). Trace context is parsed zero-alloc per sweet-observability T1–T4; request-path log lines carry `trace_id`/`span_id` automatically from this field (T8).
 
 ### Model 2: Application Configuration
 
@@ -1349,36 +1436,18 @@ struct Application:
 
 ### Model 3: Memory Arena
 
-```mojo
-struct Arena:
-    var buffer: DTypePointer[DType.uint8]
-    var capacity: Int
-    var offset: Int
-    
-    fn __init__(inout self, capacity: Int):
-        self.buffer = DTypePointer[DType.uint8].alloc(capacity)
-        self.capacity = capacity
-        self.offset = 0
-    
-    fn allocate(inout self, size: Int) raises -> DTypePointer[DType.uint8]:
-        if self.offset + size > self.capacity:
-            raise Error("Arena out of memory")
-        var ptr = self.buffer.offset(self.offset)
-        self.offset += size
-        return ptr
-    
-    fn reset(inout self):
-        self.offset = 0  # O(1) deallocation
-    
-    fn __del__(owned self):
-        self.buffer.free()
-```
+**Amended (MEM-2: 02-memory-architecture §3 / DR-07): superseded by the sweet-memory spec.** The `Arena` primitive is now defined by **`.kiro/specs/sweet-memory/`** (one block-list Arena, four allocation tiers, INV-M1..M8, per-core Block/Slot pools with per-request arenas carved from them, cleanup-handler `deinit` story). Changes relative to the sketch below (retained for traceability):
+
+- The sketch's `DTypePointer`/count-`alloc`/`__del__` spelling is pre-1.0 vocabulary; the sweet-memory contract uses `Pointer`, `alloc(Layout[T](count=…)) -> Allocation[T]` with `dealloc(allocation^)`, and returns `Result[Span, ArenaError]` instead of raising on the request hot path (ROP error model).
+- **Owner-per-arena invariant:** each request arena has exactly one registered owner — the reactor's request runner — which resets it via one shared completion path covering success, error, and cancellation identically (INV-M2/M7); the arena is never reset by handlers or middleware.
+- Arena budgets: request arena defaults 8KB soft / 64KB hard (Req 7.6 as amended); worst-case RSS derives from the budget formula (INV-M8).
+- Cross-core: per-core pools are never freed cross-core (INV-M1/M3); view discipline per INV-M5 (copy-out at tier boundaries).
 
 **Validation Rules**:
 
 - capacity must be positive
 - offset must never exceed capacity
-- reset() called after each request completes
+- reset() called only by the registered owner, after each request completes (single completion path)
 
 ### Model 4: Connection State
 

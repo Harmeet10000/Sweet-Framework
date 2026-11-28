@@ -27,13 +27,15 @@ This document specifies requirements for enhancing the Sweet web framework with 
 
 #### Acceptance Criteria
 
-1. THE Connection_Pool SHALL maintain separate pools per host-port combination
+1. THE Connection_Pool SHALL maintain separate pools per **origin** = (scheme, host, port, proxy), not host-port; connections SHALL NOT be reused across origins (prevents cleartext/TLS confusion and proxy bleed) — **Amended:** 04-http-transport A1 / DR-17
 2. WHEN a request is made, THE Connection_Pool SHALL reuse an idle connection if available
 3. WHEN no idle connection exists, THE Connection_Pool SHALL create a new connection up to the maximum pool size
 4. WHEN the maximum pool size is reached, THE Connection_Pool SHALL queue requests until a connection becomes available
-5. THE Connection_Pool SHALL remove connections that have been idle longer than the configured timeout
+5. THE Connection_Pool SHALL enforce a **global** `max_connections` ceiling in addition to per-origin limits (httpx defaults: 100 total, 20 keepalive) — **Amended:** 04-http-transport A1 / DR-17
 6. WHEN a connection error occurs, THE Connection_Pool SHALL remove the connection from the pool
 7. THE Connection_Pool SHALL track connection lifecycle metrics (created, reused, closed, errors)
+8. THE Connection_Pool SHALL record `scheme` and the negotiated protocol on each `Connection` and SHALL route via the ProtocolHandler
+9. WHEN a pool has multiple connections per origin, THE Connection_Pool SHALL dispatch to the connection with the fewest outstanding requests (least-outstanding, memcached precedent); WHEN a connection is CONNECTING and a second request targets the same origin, THE client SHALL join the pending dial rather than opening a duplicate — **Amended:** 08b §3.1 A8b-3 / DR-17
 
 ### Requirement 2: HTTP/1.1 Pipelining
 
@@ -41,11 +43,13 @@ This document specifies requirements for enhancing the Sweet web framework with 
 
 #### Acceptance Criteria
 
-1. WHEN pipelining is enabled, THE HTTP_Client SHALL send multiple requests on a single connection without waiting for responses
-2. THE Request_Pipeline SHALL maintain request order for response matching
-3. WHEN a pipelined request fails, THE HTTP_Client SHALL retry remaining requests on a new connection
-4. THE HTTP_Client SHALL limit the maximum number of pipelined requests per connection
+1. HTTP/1.1 pipelining SHALL be a configurable feature that is **disabled by default** (`ClientConfig.enable_pipelining = false`) and deferred until after the basic client works — **Amended:** 04-http-transport A2 / DR-05
+2. WHERE pipelining is enabled, THE HTTP_Client SHALL only pipeline over connections whose remote is trusted (config-level trust attestation, mirroring Undici's warning) — **Amended:** 04-http-transport A2 / DR-05
+3. THE HTTP_Client SHALL NOT pipeline requests after a non-idempotent request until its final response status is received (RFC 9112 §9.3.2) — **Amended:** 04-http-transport A2 / DR-05
+4. THE HTTP_Client SHALL NOT pipeline immediately after re-establishing a failed pipelined connection (RFC 9112 §9.3.2 TCP-reset-replay guard) — **Amended:** 04-http-transport A2 / DR-05
 5. WHEN the server sends Connection close header, THE HTTP_Client SHALL not pipeline additional requests on that connection
+6. WHERE pipelining is enabled, THE HTTP_Client SHALL use a bounded-in-flight queue (`max_inflight`, default 5, Kafka precedent) with per-request completion slots and out-of-order response matching by position-or-ID; on any response-ordering desync, THE client SHALL destroy-and-rekey the connection, failing already-sent requests (server may have processed them) and retrying not-yet-written requests on a new connection only if idempotent — **Amended:** 08b §3.1 A8b-2 / DR-17
+7. THE HTTP_Client SHALL coalesce consecutive request writes per connection and submit them as one reactor write operation (linked SQE chains or a single staged buffer); THE flush point SHALL be configurable (`flush_mode: 'immediate' | 'loop_tick'`, default `'immediate'`), and THE client SHALL export writes/flushes counters whose ratio is the coalescing factor — **Amended:** 08b §3.1 A8b-1 / DR-17
 
 ### Requirement 3: HTTP/2 Support
 
@@ -53,12 +57,13 @@ This document specifies requirements for enhancing the Sweet web framework with 
 
 #### Acceptance Criteria
 
-1. THE HTTP_Client SHALL negotiate HTTP/2 via ALPN during TLS handshake
+1. THE HTTP_Client SHALL negotiate HTTP/2 via ALPN during TLS handshake (offering `["h2","http/1.1"]` and selecting handlers by the negotiated protocol)
 2. WHEN HTTP/2 is negotiated, THE Connection_Multiplexer SHALL send multiple concurrent requests on a single connection
 3. THE Connection_Multiplexer SHALL respect server SETTINGS_MAX_CONCURRENT_STREAMS limit
-4. THE Connection_Multiplexer SHALL handle server push frames
-5. THE Connection_Multiplexer SHALL implement flow control per stream and per connection
-6. WHEN a GOAWAY frame is received, THE Connection_Multiplexer SHALL not create new streams on that connection
+4. WHEN a PUSH_PROMISE frame is received, THE HTTP_Client SHALL reset the stream (RST_STREAM) and count it in metrics — it SHALL NOT surface pushed responses (industry behavior: Chrome 106/Firefox 132 removed push) — **Amended:** 04-http-transport A3 / DR-06
+5. THE Connection_Multiplexer SHALL implement flow control per stream and per connection, with default per-stream and connection receive windows of ≥ 4 MB (Go `transportDefaultStreamFlow`), configurable — **Amended:** 04-http-transport A3 / DR-06
+6. WHEN a GOAWAY frame is received, THE Connection_Multiplexer SHALL retry non-started streams on another connection (GOAWAY `last_stream_id` semantics), not merely stop creating streams — **Amended:** 04-http-transport A3 / DR-06
+7. THE h2 implementation SHALL be **borrowed (nghttp2, MIT)** for its V1 unless the native-Mojo path passes gate G-H2 (differential fuzz vs nghttp2 + property suite); HPACK dynamic-table + Huffman correctness is the specific risk — **Amended:** 04-http-transport A3 / DR-06
 
 ### Requirement 4: Request and Response Streaming
 
@@ -78,11 +83,10 @@ This document specifies requirements for enhancing the Sweet web framework with 
 
 #### Acceptance Criteria
 
-1. THE HTTP_Client SHALL support connection timeout configuration
-2. THE HTTP_Client SHALL support request timeout configuration (total time)
-3. THE HTTP_Client SHALL support idle timeout configuration (time between data chunks)
-4. THE HTTP_Client SHALL support DNS resolution timeout configuration
-5. WHEN any timeout is exceeded, THE HTTP_Client SHALL cancel the operation and return a timeout error
+1. THE HTTP_Client SHALL support the full timeout ladder, per request and per client: `connect_timeout`, `tls_handshake_timeout`, `response_header_timeout`, `dns_timeout`, `read_timeout` (stall: time between data chunks), `pool_acquire_timeout` (queue time for a pooled slot), and `total_timeout` — **Amended:** 04-http-transport A4 / DR-17
+2. THE `total_timeout` SHALL cover connection establishment, all redirects, TLS, and reading the response body (Go `Client.Timeout` semantics) — **Amended:** 04-http-transport A4 / DR-17
+3. THE client SHALL implement the ladder as a single absolute deadline created at request start and propagated through redirects/retries; each layer checks `now < deadline` — **Amended:** 04-http-transport A4 / DR-17
+4. WHEN any timeout fires, THE HTTP_Client SHALL cancel the underlying operation and close the connection (except pool-acquire, which cancels the queue wait only) — **Amended:** 04-http-transport A4 / DR-17
 
 ### Requirement 6: DNS Caching
 
@@ -96,6 +100,10 @@ This document specifies requirements for enhancing the Sweet web framework with 
 4. THE DNS_Resolver SHALL support configurable maximum cache size
 5. WHEN the cache is full, THE DNS_Resolver SHALL evict the least recently used entry
 6. THE DNS_Resolver SHALL cache both successful and failed lookups (negative caching)
+7. THE DNS_Resolver SHALL return the full ordered address list and the client SHALL race address families per RFC 8305 Happy Eyeballs (Resolution Delay 50 ms; Connection Attempt Delay 250 ms default; MUST NOT start a subsequent attempt within 10 ms; minimum delay 100 ms; maximum 2 s) — **Amended:** 04-http-transport A5 / DR-17
+8. THE negative cache TTL SHALL be capped at 5 minutes regardless of SOA minimum (RFC 2308 semantics, bounded blast radius) — **Amended:** 04-http-transport A5 / DR-17
+9. THE resolver SHALL support stale-while-revalidate: on TTL expiry, serve the stale entry and refresh in the background — **Amended:** 04-http-transport A5 / DR-17
+10. THE V1 resolver backend SHALL be c-ares (async, socket-driven, fds integrated with the reactor) with a threadpool getaddrinfo fallback; the documentation SHALL state the c-ares limitation (no nsswitch NSS-module lookup beyond hosts/dns) explicitly — **Amended:** 04-http-transport A5 / DR-17
 
 ### Requirement 7: Retry Logic with Backoff
 
@@ -106,9 +114,12 @@ This document specifies requirements for enhancing the Sweet web framework with 
 1. THE HTTP_Client SHALL support configurable maximum retry attempts
 2. THE HTTP_Client SHALL retry on connection errors and configurable HTTP status codes
 3. WHEN retrying, THE HTTP_Client SHALL use exponential backoff with configurable base delay and maximum delay
-4. THE HTTP_Client SHALL add jitter to backoff delays to prevent thundering herd
+4. WHEN jitter is enabled, THE RetryPolicy SHALL use **full jitter**: `delay = random_between(0, min(max_delay, base_delay · 2^attempt))` (AWS Brooker); the current deterministic `attempt % (jitter+1)` offset is a bug — it is request-correlated and does not decorrelate a herd — **Amended:** 04-http-transport A6 / DR-17
 5. THE HTTP_Client SHALL not retry non-idempotent requests (POST, PATCH) by default
 6. WHERE retry is enabled for non-idempotent requests, THE HTTP_Client SHALL only retry if explicitly configured
+7. THE client SHALL enforce a **retry budget** per origin: concurrent or in-window retries ≤ 20% of requests (Finagle/Envoy precedent) with a minimum floor of 3 retries and per-origin reset; retried requests SHALL count against the budget of the new attempt too — **Amended:** 04-http-transport A6 / DR-17
+8. THE client SHALL retry idempotent methods (GET/HEAD/OPTIONS/TRACE/PUT/DELETE) on connection failure **before any response bytes are received**; it SHALL NOT retry after partial response receipt unless the app opts in (RFC 9110 §9.2.2) — **Amended:** 04-http-transport A6 / DR-17
+9. WHERE an `Idempotency-Key` header is present on POST/PATCH, THE client MAY retry that request per the idempotency contract — **Amended:** 04-http-transport A6 / DR-17
 
 ### Requirement 8: Request and Response Interceptors
 
@@ -117,12 +128,13 @@ This document specifies requirements for enhancing the Sweet web framework with 
 #### Acceptance Criteria
 
 1. THE HTTP_Client SHALL support registering multiple request interceptors
-2. THE HTTP_Client SHALL execute request interceptors in registration order before sending requests
-3. THE HTTP_Client SHALL support registering multiple response interceptors
-4. THE HTTP_Client SHALL execute response interceptors in registration order after receiving responses
-5. THE Interceptor SHALL modify request or response objects
-6. THE Interceptor SHALL abort the request and return an error
-7. WHEN an interceptor returns an error, THE HTTP_Client SHALL not execute subsequent interceptors
+2. THE interceptor chain SHALL run per request with a request-scoped context (metadata) so interceptors can attach tracing fields without mutating the Request body — **Amended:** 04-http-transport A7 / DR-17
+3. THE HTTP_Client SHALL execute request interceptors in registration order before sending requests
+4. THE HTTP_Client SHALL support registering multiple response interceptors
+5. THE HTTP_Client SHALL execute response interceptors in registration order after receiving responses
+6. THE Interceptor SHALL modify request or response objects
+7. THE Interceptor SHALL abort the request and return an error
+8. WHEN an interceptor returns an error, THE HTTP_Client SHALL not execute subsequent interceptors
 
 ### Requirement 9: Synchronous and Asynchronous APIs
 
@@ -130,10 +142,11 @@ This document specifies requirements for enhancing the Sweet web framework with 
 
 #### Acceptance Criteria
 
-1. THE HTTP_Client SHALL provide synchronous methods that block until completion
-2. THE HTTP_Client SHALL provide asynchronous methods that return immediately with a future or callback
-3. THE HTTP_Client SHALL use the same underlying connection pool for both sync and async requests
+1. THE HTTP_Client SHALL provide synchronous methods that block until completion; the sync API SHALL NOT block a reactor core — it SHALL submit work to the reactor and park the calling thread on a completion slot (futex/condvar) that the reactor signals on completion (Seastar alien-threads pattern) — **Amended:** 04-http-transport A8 / DR-17
+2. THE HTTP_Client SHALL provide asynchronous methods that return immediately with a future or callback wired to reactor completions (no thread parks)
+3. THE HTTP_Client SHALL use the same underlying connection pool for both sync and async requests; both APIs SHALL acquire from the same per-core-sharded pool — a sync call from thread T uses the pool shard of T's core, with no cross-core pool locking — **Amended:** 04-http-transport A8 / DR-17
 4. WHEN using async API, THE HTTP_Client SHALL integrate with Sweet framework async runtime
+5. WHEN the caller runs on a non-reactor thread (library usage), THE sync API SHALL use the shared pool via its shard's completion ring; a `block_in_place`-style in-core blocking shim is **forbidden** (tokio evidence: panics on current-thread runtimes; sweet cores are exactly current-thread runtimes) — **Amended:** 04-http-transport A8 / DR-17
 
 ### Requirement 10: High-Performance Structured Logging
 
@@ -141,12 +154,14 @@ This document specifies requirements for enhancing the Sweet web framework with 
 
 #### Acceptance Criteria
 
-1. THE Logger SHALL use Arena_Allocator for zero-allocation logging in the hot path
-2. THE Logger SHALL format log messages as structured JSON
-3. THE Logger SHALL support multiple log levels (Debug, Info, Warn, Error, Fatal)
-4. THE Logger SHALL filter messages below the configured minimum log level
-5. THE Logger SHALL include timestamp, level, message, and structured fields in each log entry
+1. THE Logger SHALL write log messages as NDJSON bytes directly into fixed wire slots (master design Component 11 §11.1) and SHALL NOT construct Dict, LogEntry, or intermediate String objects on the hot path
+2. THE Logger SHALL measure allocations per log call in committed benchmarks; THE target SHALL be 0 heap allocations per call for enabled levels (Req 26.1 becomes an assertion, not a study)
+3. THE Logger SHALL support six levels (TRACE, DEBUG, INFO, WARN, ERROR, FATAL) matching master design Component 11
+4. WHEN compile-time stripping is enabled, THE Logger SHALL eliminate the formatting body of stripped calls (`comptime if`), and arguments SHALL be pure per the documented purity contract (no side effects, no raising; verified by the E2 binary-diff experiment, not assumed)
+5. THE Logger SHALL include timestamp (coarse cached clock), level, message, structured fields, and source location (via callsite metadata) in each entry
 6. THE Logger SHALL not block the calling thread when writing logs
+
+**Amended:** 05-observability L-1 / DR-18 — pointer-based `.bind()` context is superseded: dynamic values are copied into wire slots (INV-L1/L2); only process-lifetime comptime-static callsite bytes may be borrowed.
 
 ### Requirement 11: Asynchronous Logging
 
@@ -154,11 +169,14 @@ This document specifies requirements for enhancing the Sweet web framework with 
 
 #### Acceptance Criteria
 
-1. THE Logger SHALL enqueue log messages to a lock-free queue
-2. THE Log_Worker SHALL process log messages from the queue in a background thread
-3. THE Logger SHALL provide a flush method to wait for all queued messages to be written
-4. WHEN the log queue is full, THE Logger SHALL either drop messages or block based on configuration
-5. THE Logger SHALL track dropped message count when operating in drop mode
+1. THE Log_Queue SHALL be a fixed-slot SPSC ring buffer per producer core; slots SHALL be pre-allocated at startup and reused (Disruptor model)
+2. THE Log_Worker SHALL be a dedicated Flusher thread pinned to a flusher core in multi-core mode, draining per-core rings and writing batched blocks via io_uring; in single-core mode it SHALL be the event loop's Phase-3 flush
+3. WHEN the ring is full, THE Logger SHALL drop the record and increment a per-core `dropped` counter (drop mode, default) or apply bounded backpressure (block mode, opt-in per app)
+4. THE Logger SHALL expose dropped counts and queue depth as self-metrics (sweet-observability M9) in addition to the existing accessor
+5. THE framework SHALL provide a shutdown drain: on exit, the flusher drains rings within a bounded deadline; any residual records are counted as dropped; a shutdown guard SHALL be held for program lifetime (WorkerGuard precedent, tracing-appender issue #1120)
+6. WHEN flushing, `flush()` on parent or child SHALL drain the same shared pipeline and SHALL be best-effort, never raising
+
+**Amended:** 05-observability L-2 / DR-18 — fixed-slot SPSC ring per producer core; dedicated Flusher; drop mode default + counters; shutdown drain with deadline + guard.
 
 ### Requirement 12: Child Loggers with Context Inheritance
 
@@ -182,6 +200,11 @@ This document specifies requirements for enhancing the Sweet web framework with 
 2. WHEN a field has a custom serializer, THE Logger SHALL use it instead of default serialization
 3. THE Logger SHALL provide built-in serializers for common sensitive data (passwords, tokens, credit cards)
 4. THE Logger SHALL support serializer chaining for complex transformations
+5. THE serializer chain SHALL match on field keys via the static callsite table (no per-call string compares against registered names where comptime matching suffices)
+6. THE built-in serializers SHALL honor `preserve_suffix` (the current implementation returns the replacement prefix unconditionally — defect D7 fix)
+7. THE serializer SHALL operate on slot bytes in place (masking during serialization), not on copies
+
+**Amended:** 05-observability L-3 / DR-18 — callsite-table matching, `preserve_suffix` honored (D7), in-place slot-byte masking.
 
 ### Requirement 14: Multiple Log Sinks
 
@@ -203,7 +226,7 @@ This document specifies requirements for enhancing the Sweet web framework with 
 
 1. WHERE sampling is enabled, THE Log_Sampler SHALL sample log messages based on configured rate
 2. THE Log_Sampler SHALL always log messages at Error and Fatal levels regardless of sampling rate
-3. THE Log_Sampler SHALL use deterministic sampling based on message content or random sampling based on configuration
+3. THE deterministic sampler SHALL derive its basis from a stable hash of the callsite id (template identity), not message length; the random sampler SHALL use the per-core CSPRNG, not level arithmetic — **Amended:** 05-observability L-4 / DR-18 (defect D8 fix)
 4. THE Log_Sampler SHALL include sampling metadata in sampled messages
 
 ### Requirement 16: HTTP Client Performance Benchmarking
@@ -217,6 +240,9 @@ This document specifies requirements for enhancing the Sweet web framework with 
 3. THE HTTP_Client SHALL include benchmarks comparing connection pooling vs no pooling
 4. THE HTTP_Client SHALL include benchmarks comparing HTTP/1.1 vs HTTP/2
 5. THE HTTP_Client SHALL include memory allocation profiling benchmarks
+6. THE benchmark suite SHALL include reqwest and Go `net/http` as reference client targets — **Amended:** 04-http-transport A9 / DR-17
+7. THE benchmark suite SHALL include an llhttp-vs-native parser microbenchmark (feeds experiment E1) — **Amended:** 04-http-transport A9 / DR-17
+8. THE benchmark suite SHALL include a per-request allocation-count assertion (0 allocations on the warm path), per the A8b-8 methodology (docs/research/08b §3.4) — **Amended:** 04-http-transport A9 / DR-17
 
 ### Requirement 17: Logger Performance Benchmarking
 
@@ -330,3 +356,28 @@ This document specifies requirements for enhancing the Sweet web framework with 
 2. THE Logger SHALL include memory profiling tests verifying arena allocator reuse
 3. THE Logger SHALL include memory profiling tests measuring queue memory overhead
 4. THE Logger SHALL include memory profiling tests measuring peak memory usage under load
+
+### Requirement 27: Sink Transport Correctness
+
+**User Story:** As an operator, I want log sinks to behave correctly under load and rotation, so that log data is not lost or leaked.
+
+#### Acceptance Criteria
+
+1. THE file sink SHALL append via a persistent fd; it SHALL NOT re-read the file to write (defect D4 fix — O(n²) I/O, data loss)
+2. THE network sink SHALL hold one persistent UDP socket for its lifetime and SHALL close it at core teardown (defect D5 fix — fd leak); datagrams SHALL be capped at 2048 bytes (RFC 5426) with oversized lines dropped and counted
+3. WHEN rotation is in-process, rotation SHALL rename and reopen; it SHALL never truncate the active file in place (defect D6 fix — data loss)
+4. THE memory-accounting sink SHALL be test-only and SHALL NOT retain entries in production configurations (defect D10 fix — unbounded memory)
+
+**Amended:** 05-observability L-5 / DR-18 (new requirement; fixes D4/D5/D6/D10 from the R5 §3.1.3 defect ledger).
+
+### Requirement 28: Logger Self-Observability
+
+**User Story:** As an operator, I want the logger to expose its own health metrics, so that log dropage and sink failures are visible.
+
+#### Acceptance Criteria
+
+1. THE Logger SHALL expose: `dropped_total` (per core and sum), `queue_depth`, `sink_error_total{sink}`, `dropped_oversized_total`, and `flush_lag_ms` (last drain age) — as metrics per the sweet-observability spec M9
+2. WHEN a request context carries trace context, THE Logger SHALL attach `trace_id` and `span_id` to every request-path log line automatically (sweet-observability T8)
+3. A failing sink SHALL be tripped to `unavailable` (fail-fast, skip writes, periodic health probe) and SHALL never propagate an error to the logging caller or panic
+
+**Amended:** 05-observability L-6 / DR-18 (new requirement).

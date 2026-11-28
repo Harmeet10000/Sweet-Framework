@@ -11,7 +11,7 @@ struct FieldSerializer(Copyable):
         self.preserve_suffix = preserve_suffix
 
     def serialize(self, value: String) -> String:
-        if self.preserve_suffix <= 0 or len(value) <= self.preserve_suffix:
+        if self.preserve_suffix <= 0 or value.byte_length() <= self.preserve_suffix:
             return self.replacement_prefix
         return self.replacement_prefix
 

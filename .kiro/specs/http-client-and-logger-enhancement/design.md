@@ -303,6 +303,42 @@ trait Interceptor:
 
 ### Logger Components
 
+> **AMENDED (05-observability §3.1.1 L-7 / DR-18): Wire-slot + CallsiteTable model replaces `LogEntry`/`Logger.log`.**
+> The `LogEntry`/Dict/`LogSerializer.serialize() -> String` sketches below are superseded (each allocates on the hot path and violates INV-L1/L2). Pointer-based `.bind()` context is superseded: the hot path pre-serializes NDJSON bytes into fixed ring slots; dynamic string *values* are **copied** into the slot; only process-lifetime comptime-static callsite bytes are borrowed. The binding design:
+>
+> **1. Log wire slot and callsite metadata (replaces LogEntry).** A log statement is identified at compile time by a **callsite id**: a row in a process-static, comptime-built `CallsiteTable` holding the message template bytes, the static field keys, the level, and the source location string (`file:line:col`; if the compiler does not yet expose them, capture via comptime constants — version-dependent, verify). The runtime hot path never constructs a `Dict`, `LogEntry`, or `String`; it writes one fixed-layout wire slot into the per-core SPSC ring:
+>
+> ```mojo
+> struct LogSlot:              # fixed size, e.g. 256 B default
+>     var len: UInt16          # bytes used
+>     var level: UInt8
+>     var callsite_id: UInt32  # index into CallsiteTable
+>     var ts_ms: Int64         # from per-core cached_timestamp (coarse clock)
+>     var core_id: UInt8
+>     var seq: UInt64          # per-core monotonic sequence
+>     var payload: [N]UInt8    # pre-serialized NDJSON field values / msg bytes
+> ```
+>
+> Serialization is direct byte writing into `payload` with comptime-known key bytes; integers use itoa-style conversion into a stack scratch buffer; floats use Ryū-style shortest-round-trip (native Mojo, no FFI).
+>
+> **2. Ownership and handoff invariants (INV-L1..L6, normative):**
+> - **INV-L1 (static borrow only):** the ring payload may borrow only process-lifetime static bytes (callsite table, level labels). Every dynamic value is **copied** into the slot.
+> - **INV-L2 (no arena escape):** no pointer into a request arena, stack frame, or child-logger field dict may be stored in a slot. The request arena is freed before the Flusher drains.
+> - **INV-L3 (slot ownership):** a slot is owned by the ring from publish until the Flusher consumes it; during sink `write()` it is owned by the sink call; the slot is reusable immediately after consume.
+> - **INV-L4 (callsite table):** process-lifetime, read-only after startup, never freed.
+> - **INV-L5 (child loggers):** a child logger holds pointers **only** to static context bytes and copies any dynamic bound values at slot-write time; adding a sink on the parent affects the child (shared `LoggerCore`); `flush()` on parent or child drains the same queue.
+> - **INV-L6 (flusher ownership):** the Flusher thread owns the drain batch buffer per batch; freed per batch (INV-R1 extends to this batch buffer). Sinks own their transport state for the core's lifetime.
+>
+> **3. Timestamps.** Each core refreshes `cached_timestamp_ms` once per event loop tick using `CLOCK_REALTIME_COARSE` (vDSO). Log lines never read the clock directly. Cross-core ordering is defined by `(core_id, seq)`, not timestamps; sub-millisecond cross-core ordering is explicitly not guaranteed. Span durations use a monotonic source (TSC-derived request timer).
+>
+> **4. Compile-time level stripping (two-tier).** (a) runtime threshold per logger (one branch); (b) compile-time `LOG_LEVEL` floor — hot-path methods are `@inline` and begin with `comptime if CALLSITE_LEVEL < COMPILE_TIME_FLOOR: return`. Because Mojo has no call-site macros, argument expressions passed to a stripped call may still be evaluated unless the optimizer eliminates the empty inlined callee and arguments are pure — hence the **purity contract**: arguments to `logger.trace/debug` must be pure (no side effects, no raising); documented, enforced by review, cheaply `comptime assert`-able in tests. Stripping is verified by experiment E2 (binary diff), not assumed. The compile-time floor keyword is version-dependent (`comptime if` vs `@parameter if`) — gate on a comptime feature check or pin the toolchain.
+>
+> **5. Sink policies.** stdout: buffered NDJSON to fd 1 (NDJSON only; pretty-printing out-of-process). file: long-lived append-mode fd; rotation = external tool + reopen preferred; built-in rotation = rename + reopen, never truncate. network: UDP datagram per line, persistent socket, 2048-byte cap, `dropped_oversized` counter, loss expected and documented; TCP/TLS/OTLP non-goals with documented escalation trigger. isolation: per-sink `error_count`; a failing sink trips to `unavailable` and never propagates to the logging caller.
+>
+> **6. Source location** is captured per callsite in `CallsiteTable` (zero runtime cost), not per record.
+>
+> Sequencing: the D1–D12 defect fixes that implement this model are sequenced AFTER the toolchain migration, behavior-preserving first (DR-19; see tasks.md).
+
 #### Logger
 
 ```mojo

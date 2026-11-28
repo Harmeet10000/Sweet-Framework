@@ -100,6 +100,9 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 6. WHEN middleware returns an error, THE Middleware_Chain SHALL short-circuit and skip remaining middleware
 7. THE Middleware_Chain SHALL allow middleware to transform requests and responses
 8. THE Middleware_Chain SHALL allow middleware to share state via the request context
+9. Middleware SHALL be the request pipeline ONLY: signature `fn(*mut RequestContext) -> Result[void, Response]` (or a short-circuit directive), ordered and comptime-registered; middleware SHALL carry no lifecycle (no init/start/stop) and SHALL cause no registration side effects — **Amended:** 08a §3.2 MP-1 / DR-13 (middleware vs plugins split; middleware never runs outside the request pipeline)
+
+**Amended:** 08a §3.2 MP-1 / DR-13 — lifecycle moved to Req 14 (plugins); per-route/global attach retained; compile-time auditable ordering.
 
 ### Requirement 6: Error Handling
 
@@ -130,7 +133,7 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 3. WHEN request processing completes, THE Arena SHALL reset in O(1) time
 4. THE Arena SHALL prevent buffer overflows by bounds-checking all allocations
 5. WHEN the arena is reset, THE Arena SHALL set its offset to zero
-6. THE Sweet SHALL allocate less than 1KB of memory per typical request
+6. THE Sweet SHALL allocate ≤1KB of **non-arena heap** per typical request (target 0); the request arena SHALL default to an 8KB soft budget / 64KB hard cap — **Amended:** 02-memory-architecture §3.6 MEM-1 / DR-07 (restated budget; cross-link: `.kiro/specs/sweet-memory/`)
 
 ### Requirement 8: Async I/O Operations
 
@@ -146,7 +149,7 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 6. THE Reactor SHALL submit multiple I/O operations in batches to reduce syscall overhead
 7. THE Reactor SHALL configure sockets with TCP_NODELAY to minimize latency
 8. THE Reactor SHALL configure sockets with TCP_QUICKACK to minimize latency
-9. THE Reactor SHALL use SO_REUSEPORT to distribute connections across worker cores
+9. THE Reactor's multi-core accept strategy: SO_REUSEPORT is the initial V1.3 mechanism (one listener socket per core), and the accept strategy SHALL be decided by a measured A/B on sweet's own workloads (SO_REUSEPORT vs shared-listener EPOLLEXCLUSIVE) during V1.3, with **EPOLLEXCLUSIVE as the post-measurement default** (R7's measured evidence: Flare measured SO_REUSEPORT p99 collapse to ≈1.7 s under bursty arrival and deliberately redesigned to shared-listener EPOLLEXCLUSIVE — docs/research/07 §2.1 #8, §4.3; docs/research/04 F9) — **DEFERRED-UNTIL-MEASURED, DR-29; trigger: V1.3 accept-strategy freeze (docs/research/11 §8 T-1)** — **Amended:** 07-flare-evaluation / DR-29
 
 ### Requirement 9: Thread-Per-Core Architecture
 
@@ -155,11 +158,11 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 #### Acceptance Criteria
 
 1. WHEN the server starts, THE Sweet SHALL create one worker thread per configured core
-2. WHEN a connection arrives, THE Kernel SHALL distribute it to a worker core via SO_REUSEPORT
+2. WHEN a connection arrives, THE Kernel SHALL distribute it to a worker core via the configured accept strategy (initially SO_REUSEPORT; measured A/B decides the frozen default — Req 8.9 / DR-29)
 3. WHILE processing a request, THE Worker SHALL use only its own memory and resources
 4. THE Sweet SHALL ensure no cross-core synchronization is required for request processing
 5. WHEN multiple cores are active, THE Sweet SHALL scale linearly with core count
-6. THE Sweet SHALL maintain separate memory arenas per core
+6. THE Sweet SHALL maintain per-core Block/Slot pools with per-request arenas carved from them (allocation core == free core; INV-M1..M8 of the memory law bind — `.kiro/specs/sweet-memory/`) — **Amended:** 02-memory-architecture §3.6 MEM-1 / DR-07
 7. THE Sweet SHALL maintain separate connection pools per core
 
 ### Requirement 10: Background Task Processing
@@ -168,14 +171,10 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 
 #### Acceptance Criteria
 
-1. WHEN a task is enqueued, THE Task_Queue SHALL accept it without blocking the request
-2. WHERE the system has one core, THE Task_Queue SHALL use a local deque for task storage
-3. WHERE the system has multiple cores, THE Task_Queue SHALL use SPSC buffers with Redis fallback
-4. WHEN a task is dequeued, THE Task_Executor SHALL invoke the registered handler for that task type
-5. WHEN a task fails, THE Task_Executor SHALL retry it up to max_retries times
-6. WHEN a task exceeds max_retries, THE Task_Executor SHALL move it to the dead letter queue
-7. WHEN retrying a task, THE Task_Executor SHALL apply exponential backoff
-8. THE Task_Queue SHALL guarantee at-least-once delivery of tasks
+1. WHEN a task is enqueued from a request, the enqueue SHALL be non-blocking for the request path
+2. Task storage, delivery semantics, retries, dead-lettering, and durability are specified by the dedicated package spec: **`.kiro/specs/sweet-tasks/`** (two-tier durability: in-process intent ring at-most-once + PG-backed lease/ack queue at-least-once; Broker trait; no result backend in V1)
+
+**Amended:** 06-runtime-services §A.3 TQ-1 / DR-10 — this requirement's former inline criteria (local deque, SPSC+Redis fallback, max_retries, dead letter queue, exponential backoff, at-least-once guarantee) are superseded by the sweet-tasks spec (which also absorbs former Req 20.7's retry-with-backoff wording: full jitter, cap 600 s, max_attempts 5). The in-process intent ring is **at-most-once** until the flusher commit — that caveat is normative in sweet-tasks.
 
 ### Requirement 11: Scheduled Job Execution
 
@@ -183,14 +182,10 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 
 #### Acceptance Criteria
 
-1. WHEN a cron job is registered, THE Cron_Scheduler SHALL parse and validate the cron expression
-2. WHEN a cron job is registered, THE Cron_Scheduler SHALL calculate the next execution time
-3. WHEN a cron job's execution time arrives, THE Cron_Scheduler SHALL invoke the job handler
-4. WHEN a cron job completes, THE Cron_Scheduler SHALL calculate the next execution time and reschedule it
-5. THE Cron_Scheduler SHALL use a min-heap to efficiently determine the next job to execute
-6. WHEN a cron job fails, THE Cron_Scheduler SHALL log the error and continue with the schedule
-7. THE Cron_Scheduler SHALL persist job state to the configured job store
-8. THE Cron_Scheduler SHALL support standard cron expression fields (minute, hour, day, month, weekday)
+1. Cron parsing, scheduling, persistence, and job-store behavior are specified by the dedicated package spec: **`.kiro/specs/sweet-scheduler/`** (per-core hashed timing wheel as shared substrate; comptime cron with Vixie numbering, 0=Sunday; misfire enum; `max_instances=1`; MemoryJobStore V1)
+2. The timer wheel substrate SHALL be shared: request timeouts, SSE keep-alives, and retry timers dispatch through the same wheel (no per-component timers)
+
+**Amended:** 06-runtime-services §B.3 SJ-1 / DR-11 — the former inline criteria (min-heap, cron parse/reschedule, job-store persistence) are superseded by the sweet-scheduler spec.
 
 ### Requirement 12: HTTP Client
 
@@ -232,10 +227,16 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 1. WHEN a plugin is registered, THE Plugin_Registry SHALL invoke its register method
 2. WHEN the server starts, THE Plugin_Registry SHALL invoke on_startup for all plugins
 3. WHEN the server stops, THE Plugin_Registry SHALL invoke on_shutdown for all plugins
-4. THE Plugin SHALL be able to register routes during registration
-5. THE Plugin SHALL be able to register middleware during registration
-6. THE Plugin SHALL be able to register lifecycle hooks during registration
+4. THE Plugin SHALL be able to register routes during registration (via comptime registration into route tables)
+5. THE Plugin SHALL be able to register middleware into named middleware slots (Req 5) during registration
+6. THE Plugin SHALL be able to provide services through the DI layer (Req 15) and declare comptime `depends_on` dependencies
 7. THE Sweet SHALL provide built-in plugins for CORS, JWT authentication, and rate limiting
+8. Plugins SHALL be **build/init-phase composition units**: a plugin SHALL NOT run code inside the request path except through middleware it registered; a plugin's request-path behavior SHALL be fully described by (and auditable at compile time from) its registered middleware — **Amended:** 08a §3.2 MP-1 / DR-13
+9. Fastify-style runtime encapsulation contexts SHALL **not** be ported: a plugin's routes/middleware/services are namespaced at compile time (module system isolation) — **Amended:** 08a §3.2 MP-1 / DR-13
+10. Error-mapper inheritance: a global error mapper SHALL run at pipeline end; a plugin MAY install a scoped error mapper for the comptime-known route subtree it registered (Fastify's root-error-handler inheritance behavior, expressed as comptime route-subtree scoping instead of runtime encapsulation) — **Amended:** 08a §3.2 MP-1 / DR-13
+11. A long-lived resource-providing plugin (pool, cache, scheduler) SHALL conform to the service-shaped capability contract: one `Service` trait (lifecycle: init/start/stop) + one `Plugin` trait (composition) + DI wiring between them, with metadata for the admin surface; no `inject` parameter, no subprocess build — **Amended:** 08a §3.7 / DR-13
+
+**Amended:** 08a §3.2 MP-1 / DR-13 — the middleware/plugins split: middleware = request pipeline (Req 5, no lifecycle); plugins = init/build-phase composition (routes, middleware slots, services, `depends_on`, init/start/stop).
 
 ### Requirement 15: Dependency Injection
 
@@ -243,12 +244,19 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 
 #### Acceptance Criteria
 
-1. WHEN a dependency is registered as a singleton, THE DI_Container SHALL create it once and reuse it
-2. WHEN a dependency is registered as a factory, THE DI_Container SHALL create a new instance on each resolution
-3. WHEN a handler requests a dependency, THE DI_Container SHALL resolve it at compile time where possible
-4. THE Sweet SHALL support functional dependency injection via Dependencies parameter
-5. THE Sweet SHALL support decorator-based dependency injection via @inject annotation
-6. WHEN a dependency cannot be resolved, THE DI_Container SHALL return a descriptive error
+1. WHEN a service is registered, THE framework SHALL materialize it once per core during the init waves and freeze it into the per-core `RuntimeContext` (singleton lifecycle; Seastar `sharded` shape — not a process-global) — **Amended:** 06-runtime-services DI-A1 / DR-14
+2. WHEN a dependency declares a factory, THE factory SHALL execute during `init()` of the providing service, and its result SHALL be frozen like a singleton; no factory SHALL execute on the request path — **Amended:** 06-runtime-services DI-A2 / DR-14
+3. WHEN a handler declares a port (directly or via `@inject`), THE compiler SHALL resolve it against the composed `RuntimeContext`; THE build SHALL fail naming the missing port (criterion upgraded: **always**, not "where possible"; Google Wire/shaku precedent) — **Amended:** 06-runtime-services DI-A3 / DR-14
+4. THE framework SHALL support functional composition (`Dependencies` struct / explicit `Env` parameter) and decorator codegen (`@inject`) producing the same call graph; `@inject` SHALL be build-failing codegen (comptime currying over `RuntimeContext` fields), not a runtime wrapper
+5. WHEN a dependency graph contains a cycle, THE compiler SHALL fail naming the cycle path (comptime dependency waves are incomputable for cycles) — **Amended:** 06-runtime-services DI-A5 / DR-14
+6. WHEN resolution would otherwise be dynamic (plugin-registered factories), THE boot registry SHALL be consulted only during init waves and SHALL be drained and asserted empty at `started`; any post-boot dynamic (string-keyed) resolution SHALL be a framework error — **Amended:** 06-runtime-services DI-A1 / DR-14
+7. Request-scoped values SHALL be allocated in the request arena and SHALL NOT pass through any container (the arena reset is the scope's destructor) — **Amended:** 06-runtime-services DI-A4 / DR-14
+8. WHEN a test constructs an `Env` with mock adapters, THE framework SHALL require no container configuration (handlers are plain functions)
+9. THE admin socket SHALL expose the resolved dependency graph and per-service lifecycle state
+10. The comptime and zero-metaprogramming fallback implementations SHALL present the identical user-facing API shape; the spike outcome swaps the constructor only — user code SHALL NOT change between outcomes (SP-1 constructor-swap invariant) **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28
+
+**Amended:** 06-runtime-services §E.3 DI-A1..A5 / DR-14 — comptime-only on the request path; the `Dict[String, Any]` runtime container is superseded by the drained boot registry (build phase only); spike SP-1 gates `@inject` codegen feasibility with the explicit-`Env` fallback (zero-metaprogramming path) if codegen spikes fail (DR-20).
+**Amended:** stress-test risk-mitigation / owner-approved 2026-11-28 — added criterion 10 (constructor-swap invariant). Proven patterns: Google Wire (build-failing codegen DI, Go) with Go's explicit-`Env` passing as the equally-proven fallback — R6 §E already specifies the fallback; this adds the shape-invariant rule.
 
 ### Requirement 16: OpenAPI Documentation
 
@@ -263,6 +271,7 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 5. WHEN generating OpenAPI spec, THE OpenAPI_Generator SHALL include response schemas
 6. THE Sweet SHALL serve the OpenAPI specification at /openapi.json
 7. THE OpenAPI_Generator SHALL produce valid OpenAPI 3.0 JSON
+8. THE OpenAPI generator, JSON-Schema generator, and validator SHALL derive from **ONE comptime metadata source** (route tables + ORM field metadata); a gateway/composition feature is a no-go for V1 (an optional V2 reverse-proxy capability must fail fast on path collisions, naming both owners) — **Amended:** 08a §3.4 / DR-03 (owner-ratified gateway verdict)
 
 ### Requirement 17: Configuration Management
 
@@ -277,6 +286,15 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 5. THE Sweet SHALL support configuration of host, port, and num_workers
 6. THE Sweet SHALL support configuration of io_uring_entries, tcp_nodelay, tcp_quickack, so_reuseport, and backlog
 7. THE Sweet SHALL support configuration of TLS certificate and key paths
+8. THE configuration cascade SHALL resolve `comptime defaults < .env file < OS environment < CLI args`, merged exactly once at boot; an `env_precedence = "env_wins" | "dotenv_wins"` escape hatch SHALL exist (default `env_wins`) with a loud boot warning in `dotenv_wins` mode — **Amended:** 06-runtime-services C-A1 / DR-08 (verified re-statement of the owner's written cascade — documentation clarity, zero behavior change; docs/research/11 §4)
+9. THE developer SHALL declare a `@config` struct whose fields are the schema; parsing SHALL write values directly into the struct's memory (SIMD `.env` key split; prefix-matched OS env with `SWEET_` prefix and nested `__` delimiter); unknown `.env` keys SHALL produce a boot warning; unknown OS env keys SHALL be ignored (namespaced by prefix) — **Amended:** 06-runtime-services C-A2 / DR-08
+10. WHEN validation fails (type mismatch, range, missing `@required`, criteria 2-4), THE engine SHALL return `Err(ConfigError{domain, hint})` and the entrypoint SHALL print the diagnostic and `exit(1)` **before binding any socket** — **Amended:** 06-runtime-services C-A3 / DR-08
+11. WHEN the cascade completes, THE engine SHALL relocate the struct to a page-aligned buffer and `mprotect(PROT_READ)` it; every core SHALL receive a pointer into the frozen page (process-lifetime, never freed); mutation SHALL be a compile-time error against the frozen view — **Amended:** 06-runtime-services C-A4 / DR-08
+12. THE engine SHALL NOT mutate the frozen page after boot; reload (`SIGHUP`/admin `reload`) SHALL run the drain-and-restart path (validate → rollback-or-drain → rebuild) — hot reload by in-place mutation SHALL NOT exist; the no-hot-reload list SHALL be normative documentation (`num_workers`/core count, arena/block-pool sizes, `io_uring_entries`, connection-pool sizes, TLS cert/key paths, scheduler job table, metric label schemas) — **Amended:** 06-runtime-services C-A5 / DR-08
+13. Fields marked `@secret` SHALL be redacted in: `/config` admin output, validation diagnostics (name only), logger slot-writes (logger sensitive-field serializer), and OpenAPI/debug dumps; `.env` permission guidance (0600) SHALL be documented — **Amended:** 06-runtime-services C-A6 / DR-08
+14. Validation knobs SHALL extend criteria 1-7 with: `io_uring_entries` power-of-two check, arena budgets within sweet-memory limits, task/scheduler table consistency — **Amended:** 06-runtime-services C-A7 / DR-08
+
+**Amended:** 06-runtime-services §C.3 C-A1..A6 / DR-08 — layered config engine design in master design.md "Component 17"; config cross-links to sweet-validator Req 33 (V-4).
 
 ### Requirement 18: Performance Targets
 
@@ -321,7 +339,7 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 4. WHEN a handler raises an error, THE Sweet SHALL return HTTP 500 and log the error
 5. WHEN an I/O error occurs, THE Sweet SHALL close the connection and clean up resources
 6. WHEN arena exhaustion occurs, THE Sweet SHALL return HTTP 500 and reset the arena
-7. WHEN a background task fails, THE Sweet SHALL retry it with exponential backoff
+7. WHEN a background task fails, THE Sweet SHALL retry it with exponential backoff — superseded by the sweet-tasks retry policy (full jitter, cap 600 s, max_attempts 5; `.kiro/specs/sweet-tasks/` req 4) — **Amended:** 06-runtime-services §A.3 TQ-1 / DR-10
 8. WHEN a cron job fails, THE Sweet SHALL log the error and continue with the schedule
 9. WHEN any error occurs, THE Sweet SHALL reset the memory arena to prevent leaks
 
@@ -364,7 +382,7 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 3. THE Sweet SHALL support containerized deployment with Docker
 4. THE Sweet SHALL support orchestration with Kubernetes
 5. THE Sweet SHALL provide health check endpoints for load balancers
-6. THE Sweet SHALL support graceful shutdown to drain in-flight requests
+6. THE Sweet SHALL support graceful shutdown as a **three-phase drain**: Phase 1 stop accepting (all listeners closed, multishot accept disarmed) → Phase 2 drain (in-flight requests complete with normal responses; h1 responses carry `Connection: close`; h2 sends graceful GOAWAY) → Phase 3 deadline (`drain_deadline`, default 30 s [est., Envoy-class]; remaining connections force-aborted; hijacked/WS/SSE connections receive a notification frame/message then force-close after their own shorter grace); after Phase 3 the shutdown sequence SHALL wait for the logger Flusher drain before process exit — **Amended:** 04-http-transport S5 / DR-12 (full state machine, budgets, supervision, and admin health endpoints specified in `.kiro/specs/sweet-lifecycle/`)
 7. THE Sweet SHALL support configuration via environment variables
 
 ### Requirement 24: Monitoring and Observability
@@ -373,14 +391,10 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 
 #### Acceptance Criteria
 
-1. THE Sweet SHALL expose request latency histograms (p50, p95, p99, p999)
-2. THE Sweet SHALL expose requests per second metrics per core
-3. THE Sweet SHALL expose memory arena utilization metrics
-4. THE Sweet SHALL expose connection pool statistics
-5. THE Sweet SHALL expose background task queue depth metrics
-6. THE Sweet SHALL expose error rates by error type
-7. THE Sweet SHALL support exporting metrics to Prometheus
-8. THE Sweet SHALL support distributed tracing with trace IDs
+1. Metrics and tracing are specified by the dedicated package spec: **`.kiro/specs/sweet-observability/`** — metrics M1–M10 (per-core metric cells written only by the owning core, merged at scrape with declared aggregation; CardinalityGuard; admin `/metrics`) and tracing T1–T9 (W3C traceparent parsed zero-alloc into the explicit `RequestContext`; span rings; head sampling; NDJSON V1 export). Sweet-observability refinements also apply: sampler-name enum with fail-loud on unknown; OPTIONS/HEAD excluded from noise filters by default; instance/core identity at scrape-merge keys, never hot-path labels; label-schema changes require restart; no client spans for loopback/admin calls; heavy tracing tiers are subscriber-gated.
+2. Every "always-on" observability feature SHALL have a measured per-operation cost at or near zero allocations (constitution Principle V).
+
+**Amended:** 05-observability §3.2 OBS-1 / DR-09 — this requirement's former eight inline bullets are superseded by the sweet-observability spec (M1–M10 + T1–T9 + INV-M/T sets + CardinalityGuard).
 
 ### Requirement 25: Cross-Platform Support
 
@@ -393,4 +407,4 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 3. THE Sweet SHALL require x86_64 CPU with AVX2 support for SIMD operations
 4. THE Sweet SHALL require Linux kernel 5.1+ for io_uring support
 5. THE Sweet SHALL fall back to epoll on kernels without io_uring
-6. THE Sweet SHALL require Mojo compiler version 0.26.3 or later
+6. THE Sweet SHALL require the verified Mojo toolchain, 1.2.0+ (stable channel; pixi pin `>=1.2.0,<1.3.0`) — **Amended:** owner-ratified toolchain pin DR-01 / docs/research/01 §1.3 (was "0.26.3 or later", stale pre-1.0 nightly-era wording)

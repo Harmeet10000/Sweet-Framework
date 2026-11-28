@@ -2,7 +2,7 @@ from sweet.client import HTTPClient, ClientConfig, RequestInterceptor
 from sweet.logging import Logger, LogConfig, InfoLevel, create_stdout_sink
 
 
-def main() raises:
+def run_example() raises Error:
     var client = HTTPClient(ClientConfig(enable_pipelining=True, max_pipelined_requests=2))
     var auth = RequestInterceptor("auth")
     auth.add_header("authorization", "Bearer demo")
@@ -20,3 +20,12 @@ def main() raises:
     fields["protocol"] = response.protocol
     logger.log(InfoLevel(), "client execution finished", fields)
     logger.flush()
+
+
+def main() raises:
+    # Mojo 1.2: main() may only raise the builtin Error, so the sweet
+    # Error raised by the framework is converted to its message here.
+    try:
+        run_example()
+    except e:
+        raise String(e)

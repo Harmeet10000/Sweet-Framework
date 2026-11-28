@@ -215,7 +215,7 @@ Build a stable, usable HTTP framework with core features. Focus on correctness o
 #### Deliverables
 
 **1. Thread-Per-Core Architecture**
-- [ ] SO_REUSEPORT for kernel load balancing
+- [ ] SO_REUSEPORT for kernel load balancing — **initial mechanism only; Amended (DR-29 / docs/research/11 §8 T-1):** accept strategy SHALL be decided by a measured A/B on sweet's workloads (SO_REUSEPORT vs shared-listener EPOLLEXCLUSIVE) during V1.3; **EPOLLEXCLUSIVE is the post-measurement default** (Flare's measured SO_REUSEPORT p99 ≈1.7 s fairness collapse under bursty arrival — docs/research/07 §2.1 #8, §4.3); deferred-until-measured, trigger = V1.3 accept-strategy freeze; result MUST be recorded here before V1.3 closes
 - [ ] Per-core worker threads
 - [ ] Per-core memory arenas
 - [ ] Per-core event loops (libuv)
@@ -628,6 +628,14 @@ Add WebSockets, SSE, background tasks, plugins, and production features.
 | **Seastar** | High-perf framework | Shared-nothing, proven | 22.11+ |
 | **simdjson** | JSON parsing | Fastest JSON parser | 3.6+ |
 | **uWebSockets** | WebSockets | High-performance | 20.0+ |
+| **nghttp2** | HTTP/2 (client + server) | **Added (04-http-transport S4.1 / DR-06):** the designated V2 borrow for h2 — MIT, audited; HPACK/Huffman correctness is the risk the borrow removes. V1 of h2 = nghttp2; native behind gate G-H2 | 1.60+ |
+| **zstd / lz4** | Batch compression (vendored-C candidates) | **Added (08b A8b-5.5 / DR-17):** batch-level compression for broker/queue produce paths behind one codec trait | zstd 1.5+ / lz4 1.9+ |
+
+### Design-Study Reference (NOT a dependency)
+
+| Source | Status | Why |
+|--------|--------|-----|
+| **Flare (Mojo, MIT)** | **Design-study reference only — NOT a dependency (owner-ratified Option C, DR-02; docs/research/07 §1)** | Flare's memory model is structurally opposed to sweet's arena law (R7 §2.2 F-A1..A4). Port ideas only, behind the §4.3 annex whitelist with provenance docstrings + INV-M conformance check per port. **Re-evaluation trigger (DR-26):** re-run the R7 §3 decision matrix at the V2 H2/H3/QUIC tier planning gate if ≥3 of 4 trigger conditions hold (Flare 1.0 with ≤1 breaking-release window; allocator hooks/view-based requests; second maintainer; sweet's tier scheduled + make/adopt estimate favors adoption). Re-score, don't re-research. |
 
 ### Optional (V3)
 
@@ -636,6 +644,7 @@ Add WebSockets, SSE, background tasks, plugins, and production features.
 | **libsodium** | Crypto | Modern, easy API | 1.0.18+ |
 | **hiredis** | Redis client | Official client | 1.2+ |
 | **libpq** | PostgreSQL | Official client | 15+ |
+| **ngtcp2 + nghttp3 / MsQuic** | HTTP/3 (QUIC) | **Added (04-http-transport S4.2 / DR-06+DR-28):** h3 stays V3 behind the G-QUIC spike; quiche (BSD-2 + BoringSSL, foreign event loop) is the least ergonomic fit | ngtcp2 1.x+ |
 
 ---
 
@@ -649,7 +658,7 @@ Add WebSockets, SSE, background tasks, plugins, and production features.
 - tokio (Rust, not needed)
 
 ### ❌ Don't Build from Scratch
-- HTTP parser (use llhttp)
+- HTTP parser (use llhttp) — **normative for V1 (DR-04):** behind `trait HttpParser`; a native SIMD parser is a V2 candidate gated on G-PARSE (differential fuzz ≥10M inputs vs llhttp, smuggling properties P-S1..S4, ≥10% p50 end-to-end win, zero fuzz crashes — DR-27), with llhttp retained as the fallback implementation behind the trait
 - JSON parser (use yyjson)
 - Event loop (use libuv)
 - io_uring wrapper (use liburing)
@@ -699,7 +708,7 @@ Add WebSockets, SSE, background tasks, plugins, and production features.
 **Mitigation**:
 - Start single-threaded (V1.0-V1.2)
 - Add multi-core in V1.3 after single-core is stable
-- Use SO_REUSEPORT (kernel handles distribution)
+- Accept strategy: SO_REUSEPORT initially, decided by measured A/B (SO_REUSEPORT vs shared-listener EPOLLEXCLUSIVE) at the V1.3 freeze — default EPOLLEXCLUSIVE post-measurement (DR-29; docs/research/07 §4.3, docs/research/11 §8 T-1)
 - No shared state between cores
 
 ### 5. Seastar Integration (HIGH RISK)
@@ -790,6 +799,18 @@ Add WebSockets, SSE, background tasks, plugins, and production features.
 - **Sweet V2**: 80-120K RPS (target)
 - **Sweet V3**: 100K+ RPS (target)
 
+### Benchmark Methodology — Normative Gates (Amended: DR-22 + DR-23, docs/research/08b §3.4 A8b-8/A8b-9; docs/research/07 §2.4)
+
+The rules below are **normative gates**, not guidance; a result that violates them MUST NOT be published or used for decisions (constitution Principle IV carries the same rules):
+
+1. Time **per operation** with full delivery/ack semantics — never wall-clock sampling.
+2. ≥10^5 timed operations per point, or a calibrated-peak wrk2 round (settle → probe → binary-search peak → five 30 s rounds at 90% of peak).
+3. Report median AND variance (stdev %) AND tails to p99.999; **3% stdev publication gate**.
+4. Isolate one variable per comparison; provenance dirs per run; **no cross-machine ratio claims**.
+5. At least one realistic mixed workload; hello-world/pure-micro results are labeled non-decisional (measured: naive hello-world showed misleading 56% overhead).
+6. Publish per component: allocations/op (exact counting harness), coalescing ratio (writes/flushes), queue depths, and the two-point memory-growth ratio for streaming paths.
+7. **Dev-mode profiling surface (DR-22):** zero-config allocation counting; CPU/alloc sampling profiles via `sweet profile start` + SIGUSR2 toggle; pprof-protobuf output (design detail: sweet-observability "Profiling" component); the exact allocation counter is the CI regression gate (0 new allocations on the reference workload).
+
 
 ---
 
@@ -826,6 +847,17 @@ Add WebSockets, SSE, background tasks, plugins, and production features.
 4. Tag release
 5. Publish documentation
 6. Announce to community
+7. Refresh the sweet↔Mojo pin matrix row and publish changelog + migration notes + upgrade guide per the Release & Compatibility Policy below **Amended:** stress-test D6 / owner-ratified 2026-11-28
+
+### Release & Compatibility Policy
+
+**Amended:** stress-test D6 / owner-ratified 2026-11-28 (owner-ratified). Encodes the Release & Compatibility principle of the sweet constitution (`sweet/.specify/memory/constitution.md`, Principle XIII).
+
+- **0.x (current):** breaking changes are allowed, BUT every release containing one MUST ship, in the same release: a changelog entry, migration notes, and an upgrade guide covering every breaking change. "We changed it, read the diff" is not a migration note.
+- **Pin matrix is part of every release:** the sweet↔Mojo version-coupling matrix lives in **[docs/supported-environments.md](../../../docs/supported-environments.md) §2** (the authoritative coupling table: currently sweet 0.1.x ↔ Mojo `>=1.2.0,<1.3.0` stable channel). Every release publishes the refreshed coupling row and MUST NOT ship with a stale pin claim. `pixi.toml` remains the single source of truth for the pin (pyproject.toml mirrors it; README states it).
+- **1.0 contract (pre-declared now):** at 1.0, sweet adopts SemVer with an additive-only public API and deprecation windows before removal — a public API removal is announced in release notes and honored for at least one minor cycle before it ships.
+- **Wire-format contracts** exposed to adopters (NDJSON telemetry records — sweet-observability spec Requirement T11) follow the same additive-only + release-noted discipline from their introduction.
+- **Rationale:** releases are the unit of trust for adopters — the reference external user builds ingest pipelines against the NDJSON stream and installs against the published pin matrix, so release discipline is a compatibility interface, not documentation hygiene.
 
 ---
 
@@ -1030,3 +1062,50 @@ This roadmap provides a clear path from proof-of-concept to production-ready fra
 The strategy balances **pragmatism** (use proven C libraries) with **ambition** (MLIR, Seastar, SIMD). By deferring complexity to V2/V3, you can ship a usable V1 in 6-9 months.
 
 **Next Step**: Start Week 1 (Environment Setup) and build the FFI proof-of-concept!
+
+---
+
+## Implementation Ordering Overlay (Amended: docs/research/11 §6 / DR-05, DR-19, DR-20)
+
+This overlay is the ratified constraint ordering the merge pass encodes. **Hard rule: later items must not invalidate earlier ratified decisions** (memory law before NUMA; behavior-preserving migration before defect fixes; spikes before spec freeze). The V1.0→V1.3→V2.x phases above stay structurally valid; where this overlay and the phase text disagree, the overlay wins.
+
+```
+Step 0  M1 toolchain migration COMPLETES (report 10 lands; DR-01/DR-25)
+        - pixi.toml pin already applied [verified]; pyproject/README aligned [verified]
+        - outstanding: mojoproject.toml stub delete-or-populate (R1 §1.3.4);
+          `pixi lock && pixi run mojo --version` resolution proof
+        - gate: all subsequent steps
+Step 1  Post-migration verification (no spec changes): @stable audit of std.memory;
+        R2 E2 misuse probe (recommended) -> sweet-memory honest-guarantee table
+Step 2  Spikes SP-1..SP-3 (docs/research/11 §5) -> gate sweet-tasks / sweet-scheduler /
+        Req 15 (DI) spec freeze (DR-20); every draft keeps its zero-metaprogramming fallback
+Step 3  SPEC-MERGE PASS (new packages + amendments applied to .kiro/)
+Step 4  Logger defect fixes — sequenced AFTER migration, behavior-preserving first (DR-19):
+        4a. D4 (O(n²) file sink) + D5 (UDP fd leak)
+        4b. D1–D3 + D9–D12 (slot model, queue, worker, clock, levels, source location)
+        4c. D6–D8 (rotation, serializer, sampler)
+        - gate: R5 E1 allocation harness (0 allocs/call on enabled levels)
+Step 5  sweet-memory implementation (Block/Slot pools -> Arena -> INV-M3 audit tooling as
+        standing regression gate; request-runner completion path)
+Step 6  Parser trait V1 (S2): trait HttpParser + LlhttpParser + P-S1..S4
+        - vendor audit: llhttp version/CVEs + both modes + static-link build
+Step 7  io_uring reactor (S1): feature probe, multishot accept/recv, provided buffer rings,
+        INV-R1, DEFER_TASKRUN default, SQPOLL opt-in; write coalescing A8b-1
+Step 8  ORM implementation wave: transports (A5) -> hydration (A1) -> identity map (A2)
+        -> pool (A8/A10) -> statement cache (A3) -> RLS (A4); PG pipelining behind G-PG-PIPE
+Step 9  sweet-tasks + sweet-scheduler + sweet-lifecycle implementation (post-Step-2 freeze)
+Step 10 sweet-observability implementation (per-core cells M1–M7, CardinalityGuard,
+        traceparent parse T1–T4, span rings + NDJSON export T5–T8); CI gates live here
+Step 11 Client completion: origin pools (A1), timeout ladder (A4), DNS c-ares (A5),
+        retry budget (A6), sync completion slots (A8)
+Step 12 V1.3 multi-core: accept-strategy A/B (SO_REUSEPORT vs EPOLLEXCLUSIVE, DR-29)
+        -> freeze accept default; SO_INCOMING_CPU / eBPF flags per S1.5
+V2      Native parser G-PARSE (DR-27); nghttp2 h2 (DR-06); NUMA binding (after INV-M3
+        proven); OTLP export; MySQL dialect; Redis/NATS adapters (only if the R6 E2
+        PG-throughput gate fails -> promote to V1); DB JobStore + leases; result backend;
+        reverse-proxy capability (DR-03);
+        FLARE RE-EVALUATION TRIGGER fires at the H2/H3/QUIC tier planning gate (DR-26)
+V3      h3/QUIC behind G-QUIC (DR-28); Temporal durable-execution study item
+```
+
+Sequencing rationale (traceability): migration-before-defect-fixes = tasking item (e) + R5 §1 F2 ("spec-faithful skeleton"); spikes-before-freeze = R6 X3; arena-before-parser = R2 §3.5 + R7 §4.1; parser-trait-V1 before io_uring depth = R4 §6 I6/I7; observability implementation late but specs early = R5 §3.2.
