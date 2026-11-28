@@ -160,7 +160,7 @@ See [Getting Started Guide](docs/getting-started.md) for detailed instructions.
 - **Kernel**: Linux 5.1+ (io_uring), 3.9+ (SO_REUSEPORT)
 - **CPU**: x86_64 with AVX2 support
 - **RAM**: 4GB minimum, 16GB+ recommended
-- **Mojo**: 0.26.3+
+- **Mojo**: 1.2.0+
 
 ## Optional Dependencies
 
@@ -172,9 +172,9 @@ See [Getting Started Guide](docs/getting-started.md) for detailed instructions.
 
 - **[Getting Started](docs/getting-started.md)** - Installation and first steps
 - **[Week 1-4 Tasks](docs/week-1-4-tasks.md)** - Detailed development plan
-- **[Implementation Roadmap](.kiro/specs/axiom-api-framework/implementation-roadmap.md)** - V1-V3 roadmap
-- **[Design Document](.kiro/specs/axiom-api-framework/design.md)** - Architecture details
-- **[Requirements](.kiro/specs/axiom-api-framework/requirements.md)** - Functional requirements
+- **[Implementation Roadmap](.kiro/specs/sweet-api-framework/implementation-roadmap.md)** - V1-V3 roadmap
+- **[Design Document](.kiro/specs/sweet-api-framework/design.md)** - Architecture details
+- **[Requirements](.kiro/specs/sweet-api-framework/requirements.md)** - Functional requirements
 
 ## Current Status (V1.0 - Week 1)
 
