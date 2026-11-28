@@ -238,10 +238,11 @@ The implementation follows a bottom-up approach: infrastructure → core layer �
     - _Requirements: 2.1, 2.2, 2.3, 3.1_
   
   - [ ] 9.2 Build change tracking and dirty detection
-    - Implement `__setattr__` interception for automatic dirty tracking
+    - Implement diff-at-write dirty tracking via generated setters or `session.modify(entity, .field, value)` (write barrier); `__setattr__` interception is **removed** by amendment (Mojo value semantics — no interception possible)
     - Track field-level changes (old value → new value)
     - Support manual dirty state control: `mark_dirty()`, `mark_clean()`
-    - _Requirements: 3.2_
+    - _Requirements: 12.7, 4.14_
+    - **Amended:** 03-orm-deep-dive A2 / DR-15
   
   - [ ] 9.3 Create Unit of Work pattern for flush logic
     - Write `UnitOfWork` to accumulate changes during a session
@@ -649,3 +650,15 @@ The implementation follows a bottom-up approach: infrastructure → core layer �
   ]
 }
 ```
+
+---
+
+## Traceability Regeneration Directive (Amended: 03-orm-deep-dive A13 / DR-15)
+
+The amendment set (A1–A18) renumbered and added requirements (Req 5/6/52 expanded; Reqs 61–66 added; Req 2/4/8/12/18/27/30/31/37/47/51/53/54/55/57 amended). Before implementation begins:
+
+1. Regenerate every task's `_Requirements: x.y_` reference against the amended requirements.md. Known remappings from the research: task 5.x → reqs 5/6/52; task 8.x → reqs 2/10/55. Property-test tags regenerate against design.md Properties 1–49 (Property 49 added by A1).
+2. Add implementation/verification tasks covering the new requirements: Req 61 (SCRAM auth), Req 62 (reset-on-return), Req 63 (migration safety), Req 64 (unknown-OID policy), Req 65 (read-your-writes), Req 66 (single-round-trip upsert).
+3. Add a CI check that every grep-able `_Requirements: …` reference in this file resolves to an existing requirement/criterion in requirements.md.
+
+This directive is normative; the mechanical re-reference pass happens at task-execution time, not at merge time.

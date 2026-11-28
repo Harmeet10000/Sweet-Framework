@@ -2,7 +2,7 @@
 
 ## Introduction
 
-This document specifies the functional and non-functional requirements for a high-performance Object-Relational Mapper (ORM) for Mojo 0.26, designed to integrate with the Sweet web framework. The ORM follows a SQLAlchemy-inspired architecture with a low-level Core layer and high-level ORM layer, leveraging Mojo's systems programming capabilities for zero-allocation query generation, SIMD-accelerated wire parsing, and compile-time type safety.
+This document specifies the functional and non-functional requirements for a high-performance Object-Relational Mapper (ORM) for Mojo 1.2.0+, designed to integrate with the Sweet web framework. **Amended:** 03-orm-deep-dive A7 / DR-15 (Mojo 1.2.0+ toolchain basis; vocabulary discipline per constitution Principle I). The ORM follows a SQLAlchemy-inspired architecture with a low-level Core layer and high-level ORM layer, leveraging Mojo's systems programming capabilities for zero-allocation query generation, SIMD-accelerated wire parsing, and compile-time type safety.
 
 The ORM targets C10K-C1M concurrent operations through lock-free connection pooling, arena memory allocation, and binary protocol optimization, while maintaining developer ergonomics through compile-time query safety, automatic migration generation, and explicit state tracking.
 
@@ -76,6 +76,10 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 7. THE Hydration_Engine SHALL handle NULL values by setting optional fields to None
 8. THE Hydration_Engine SHALL validate wire buffer bounds before reading to prevent buffer overruns
 9. FOR ALL result sets, hydration time SHALL scale linearly with row count
+10. THE wire buffer SHALL be owned by the connection and recycled only when the result cursor is closed; WHEN an entity is stored in the Identity_Map, all variable-size field values (TEXT, VARCHAR, JSONB, BYTEA) SHALL be copied into the Session arena; zero-copy `StringSpan` views SHALL be available only through a scoped row-cursor API whose values are invalid after the next fetch, cursor close, or arena reset; WHEN a single field exceeds a configurable threshold (default 1 MiB), THE Hydration_Engine SHALL copy it out-of-band to avoid pinning the wire buffer
+11. THE Hydration_Engine SHALL handle values larger than the current receive buffer (detoasted values are delivered in full by the server; partial socket reads) by accumulating before parse, and SHALL reject parse on buffer overrun with a BufferOverrunError (criterion 8) including row/field index context
+
+**Amended:** 03-orm-deep-dive A1 / DR-15 — two-tier hydration: copy-on-retain is the identity-map default; zero-copy views are scoped-cursor-only. Wire buffer owned by the connection.
 
 ### Requirement 3: Live Migration Engine
 
@@ -116,6 +120,9 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 11. THE ORM_Layer SHALL support lazy loading, eager loading, and explicit loading strategies
 12. WHEN using Core_Layer, developers SHALL have explicit control over all SQL generation
 13. WHEN using ORM_Layer, developers SHALL interact with entities without writing SQL
+14. THE Identity_Map SHALL own entity storage as arena-allocated mutable slots; entity access SHALL return a mediated handle; mutation SHALL occur through accessors that record field diffs (write barrier); WHEN a struct entity is returned by value, THE Session SHALL document that it is a snapshot and SHALL NOT participate in dirty tracking unless re-attached via `apply_changes()`
+
+**Amended:** 03-orm-deep-dive A2 / DR-15 — identity map with value semantics: arena-owned mutable slots, mediated handles, write-barrier mutation, snapshots documented as non-tracked. The write barrier exposes an optional event-sink callback slot (single interception point for dirty tracking and future change events) — 08a §3.5 / DR-16.
 
 ### Requirement 5: Production-Grade Connection Pool
 
@@ -130,12 +137,18 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 5. THE Connection_Pool SHALL remove idle connections after a configurable timeout
 6. WHEN a connection experiences an error, THE Connection_Pool SHALL remove it from the pool
 7. THE Connection_Pool SHALL track connection lifecycle metrics (created, reused, closed, errors)
-8. THE Connection_Pool SHALL perform periodic health checks on idle connections
+8. THE Connection_Pool SHALL validate idle connections via a configurable background sweep (interval-based) or after an idle threshold; per-checkout liveness validation SHALL NOT execute on the checkout fast path *(per-checkout `SELECT 1` is opt-in strict mode only)* — **Amended:** 03-orm-deep-dive A8 / DR-15
 9. THE Connection_Pool SHALL detect connection leaks by tracking checkout duration
 10. WHEN checkout duration exceeds a threshold, THE Connection_Pool SHALL log a warning with stack trace
-11. THE Connection_Pool SHALL dynamically adjust pool size based on wait queue depth
+11. THE Connection_Pool SHALL dynamically adjust pool size based on wait queue depth, with growth bounded, hysteresis-damped, and never exceeding the hard `max_pool_size` cap — **Amended:** 03-orm-deep-dive A10 / DR-15
 12. THE Connection_Pool SHALL support graceful shutdown with connection draining
 13. THE Connection_Pool SHALL integrate with Prometheus for metrics export
+14. THE ORM SHALL expose proven pool/config knobs: `pool_size` (default 10), `idle_timeout_ms`, `queue_timeout_ms`, `acquire_lock_timeout_ms` (08a §3.5.6 / @databases pool semantics, aligned with A8/A10)
+15. THE ORM SHALL expose `auto_timestamp` field-name mapping (`{created_at, updated_at}` column mapping, default `{createdAt: 'created_at', updatedAt: 'updated_at'}`)
+16. THE ORM SHALL enforce row-limit caps `limit {default: 10, max: 100}` on list operations
+17. THE ORM SHALL support table `include`/`ignore` filters with did-you-mean warnings on near-miss table names
+
+**Amended:** 08a §3.5.6 A18 / DR-16 — configuration knobs copied from the sql-mapper/@databases evidence base.
 
 ### Requirement 6: Prepared Statement Cache
 
@@ -151,6 +164,11 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 6. THE Statement_Cache SHALL track cache hit rate and eviction count
 7. WHEN a connection is released, THE Statement_Cache SHALL preserve prepared statements
 8. WHEN a connection is removed due to error, THE Statement_Cache SHALL invalidate associated statements
+9. THE Core_Layer SHALL maintain (a) a **per-connection** prepared-statement cache (LRU, default 512 entries, unique statement names `st_<conn>_<n>`, DEALLOCATE on eviction/connection error/close) and (b) a **pool-wide compiled-SQL cache** keyed by query AST identity, dialect, and server-version class
+10. THE per-connection prepared-statement cache SHALL be bypassable via an execution mode (unnamed-statement describe/exec) for compatibility with transaction-pooling proxies
+11. Prepared-statement cache capacity SHALL be documented as per-connection (memory ≈ capacity × pool size × per-statement cost; pgx 512/conn and asyncpg 100/conn defaults cited)
+
+**Amended:** 03-orm-deep-dive A3 / DR-15 — statement cache split: a shared pool-wide LRU of server prepared statements cannot work; isolation level is removed from the prepared-statement key (PG plans are independent of client isolation level) and retained only in the compiled-SQL cache key (Req 52.3 amended accordingly).
 
 ### Requirement 7: Two-Phase Commit for Distributed Transactions
 
@@ -165,6 +183,9 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 5. THE Session SHALL log 2PC transaction identifiers for recovery
 6. THE Session SHALL support timeout-based transaction abortion
 7. WHEN a 2PC transaction is in doubt, THE Session SHALL provide manual recovery operations
+8. THE Connection_Pool SHALL detect `max_prepared_transactions` at connect time; WHEN it is 0, two-phase commit SHALL fail fast with an actionable error (stock PostgreSQL ships with it disabled); two-phase commit SHALL be opt-in per session factory; THE Session SHALL expose diagnostics for in-doubt transactions (`pg_prepared_xacts`) and SHALL document recovery via `COMMIT PREPARED`/`ROLLBACK PREPARED` with the logged identifiers (criterion 5)
+
+**Amended:** 03-orm-deep-dive A6 / DR-15 — 2PC operability on stock PostgreSQL.
 
 ### Requirement 8: Multi-Tenant Row Level Security
 
@@ -178,6 +199,11 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 4. THE Query_Engine SHALL validate INSERT statements include the correct tenant_id
 5. WHEN a query manually specifies a different tenant_id, THE Query_Engine SHALL raise an error
 6. THE Session SHALL prevent raw SQL execution in multi-tenant mode unless explicitly allowed
+7. WHEN multi-tenant mode is enabled, THE Session SHALL open each transaction with `SELECT set_config('app.tenant_id', $1, true)` (transaction-local), SHALL require connections to authenticate as a **non-owner role** (so RLS is DB-enforced), and SHALL verify at connect time that RLS policies exist on tenant tables (warn if absent) — defense-in-depth layer 1
+8. THE connection pool SHALL reset session state on return (DISCARD ALL or targeted RESET/UNLISTEN/DEALLOCATE) — defense-in-depth layer 2
+9. THE provenance guard (user-input→tenant_id type validation, Req 48/49 machinery) SHALL remain enforcement layer 3
+
+**Amended:** 03-orm-deep-dive A4 / DR-15 — defense-in-depth multi-tenancy: criteria 2–5 remain the query-engine DX layer; the DB-enforced RLS layer (7–8) is the security boundary.
 
 ### Requirement 9: Arena Memory Allocator for Query Lifecycle
 
@@ -230,6 +256,9 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 4. THE Session SHALL provide a method to inspect pending INSERT, UPDATE, DELETE operations
 5. THE Session SHALL allow developers to manually mark entities as clean or dirty
 6. WHEN an entity field is modified, THE Session SHALL automatically mark it as dirty
+7. Dirty tracking SHALL be diff-at-write (record the old value at first write per field per flush cycle), not diff-at-read (full scan against originals)
+
+**Amended:** 03-orm-deep-dive A2 / DR-15 — diff-at-write via the write barrier (criterion 6 / Req 4.14).
 
 ### Requirement 13: Query Budget for Development and Staging
 
@@ -318,6 +347,8 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 4. WHEN a query is executing, THE ORM SHALL yield control to the event loop
 5. THE ORM SHALL support async context managers for transaction management
 6. THE ORM SHALL propagate cancellation signals to abort in-flight queries
+
+**Amended:** 03-orm-deep-dive A7 / DR-15 — first-class Mojo async is roadmap-in-progress on the verified toolchain; this requirement binds to Sweet's event-loop abstraction (the `.kiro/specs/sweet-api-framework/` reactor, Component 1) rather than naming libuv directly, and a port plan to native Mojo async follows the toolchain async roadmap.
 
 ### Requirement 20: Connection Leak Detection and Prevention
 
@@ -415,6 +446,10 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 3. THE Query_Engine SHALL handle dialect-specific syntax (LIMIT/OFFSET vs FETCH/OFFSET, CONCAT operator)
 4. THE Query_Engine SHALL map Mojo types to dialect-specific SQL types
 5. THE Query_Engine SHALL handle dialect-specific date/time functions
+6. THE WHERE-clause operator set SHALL be a **closed operator enum** validated at comptime (sql-mapper `whereMap` set); the array/non-array operator distinction SHALL be a compile-time field-type check
+7. THE Dialect SHALL carry capability flags (e.g., ILIKE availability) that the planner consults at comptime
+
+**Amended:** 08a §3.5.3 A16 / DR-16 — closed operator enum with comptime validation.
 
 ### Requirement 28: Relationship Loading Strategy Configuration
 
@@ -451,6 +486,9 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 3. THE Session SHALL hold a database cursor open during streaming
 4. WHEN iteration is abandoned, THE Session SHALL close the cursor and release the connection
 5. THE Session SHALL support async iteration for streaming queries
+6. Keyset pagination with `(sort_keys, pk)` composite cursors SHALL be the **default** list API (`Query.list`), including backward-page reversal; offset pagination SHALL be available only behind an explicit opt-in
+
+**Amended:** 08a §3.5.4 A17 / DR-16 — keyset pagination as default list API (sql-mapper `buildCursorCondition` precedent).
 
 ### Requirement 31: Pluggable Dialect System Architecture
 
@@ -460,7 +498,7 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 
 1. THE ORM SHALL define a Dialect interface specifying type mapping, SQL compilation, and feature capabilities
 2. THE ORM SHALL provide built-in dialects for PostgreSQL, MySQL, and SQLite
-3. THE Dialect_Registry SHALL discover and register dialects at compile-time
+3. THE Dialect_Registry SHALL select dialects at compile-time (trait implementations + `@parameter if` on capabilities); third-party dialects SHALL extend via comptime trait conformance in their own package plus explicit registration at engine build time (Mojo has no runtime dynamic loading) — **Amended:** 03-orm-deep-dive A14 / DR-15
 4. WHEN connecting to a database, THE Connection_Pool SHALL select the appropriate dialect based on connection string scheme
 5. THE Dialect SHALL expose a capabilities object indicating supported features (RETURNING, CTEs, window functions, JSON operators)
 6. THE Dialect SHALL provide server version detection methods to enable/disable version-specific features
@@ -591,14 +629,14 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 1. THE Connection_Pool SHALL parse postgresql:// and postgres:// schemes for PostgreSQL connections
 2. THE Connection_Pool SHALL parse mysql:// schemes for MySQL connections
 3. THE Connection_Pool SHALL parse sqlite:// and file: schemes for SQLite connections
-4. THE PostgreSQL_Dialect SHALL support psycopg3 and asyncpg driver backends
-5. THE MySQL_Dialect SHALL support mysqlclient and aiomysql driver backends
-6. THE SQLite_Dialect SHALL support sqlite3 (synchronous) and aiosqlite (asynchronous) driver backends
+4. THE PostgreSQL_Dialect SHALL use a **native Mojo transport**: PostgreSQL Extended Query protocol, SCRAM-SHA-256 authentication, TLS, and CancelRequest on a separate connection (replaces the Python DBAPI driver list — psycopg3/asyncpg are not available to Mojo) — **Amended:** 03-orm-deep-dive A5 / DR-15
+5. THE SQLite transport SHALL bind libsqlite3 via C FFI (pragmatic exception to the no-FFI preference; embedded, stable ABI) — **Amended:** 03-orm-deep-dive A5 / DR-15
+6. MySQL support SHALL be deferred to V2; the Dialect trait SHALL be designed so MySQL's text/binary protocol fits without Core changes — **Amended:** 03-orm-deep-dive A5 / DR-15
 7. THE Connection_Pool SHALL validate connection parameters specific to each dialect
 8. THE PostgreSQL_Dialect SHALL support SSL/TLS configuration parameters (sslmode, sslcert, sslkey, sslrootcert)
 9. THE MySQL_Dialect SHALL support SSL configuration parameters (ssl-ca, ssl-cert, ssl-key)
 10. THE Connection_Pool SHALL configure connection character set/encoding per dialect requirements
-11. THE Connection_Pool SHALL detect server version during connection establishment
+11. THE Connection_Pool SHALL detect server version during connection establishment (implemented as `SELECT version()` + parsing, plus PostgreSQL startup-parameter reporting) — **Amended:** 03-orm-deep-dive A5 / DR-15
 12. THE Connection_Pool SHALL enable dialect-specific connection options (application_name for PostgreSQL, init_command for MySQL)
 
 ### Requirement 38: Migration Dialect Support
@@ -743,7 +781,7 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 2. THE Dialect SHALL provide compilation visitor methods for each SQL construct (SELECT, INSERT, UPDATE, DELETE, JOIN, WHERE, etc.)
 3. THE Dialect SHALL allow custom visitors to override default compilation behavior
 4. THE ORM SHALL invoke dialect-specific visitors during SQL generation
-5. THE ORM SHALL provide extension points for third-party dialects to register custom compilation logic
+5. THE ORM SHALL provide extension points for third-party dialects to register custom compilation logic, via comptime trait conformance + explicit registration at engine build time (same mechanism as Req 31.3) — **Amended:** 03-orm-deep-dive A14 / DR-15
 
 ### Requirement 48: Operator Injection Prevention
 
@@ -814,11 +852,11 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 2. THE Connection_Pool SHALL enforce a maximum checkout duration (default 30 seconds) and forcibly terminate connections exceeding this threshold
 3. WHEN checkout duration exceeds 80% of max threshold, THE Connection_Pool SHALL log a warning with stack trace capturing checkout location
 4. THE Connection_Pool SHALL implement per-tenant connection limits in multi-tenant mode to prevent cross-tenant denial of service
-5. THE Connection_Pool SHALL provide dynamic pool sizing using the formula: `min(Tn * (Cm - 1) + 1, max_pool_size)` where Tn = thread count, Cm = concurrent multiplier
+5. THE Connection_Pool SHALL provide dynamic pool sizing using the single reconciled algorithm of Req 57.1 (HikariCP `connections = (db_core_count * 2) + effective_spindle_count` on the **database server's** core count), bounded by hard `max_pool_size`; the `min(Tn * (Cm - 1) + 1, max_pool_size)` variant is retired in favor of the one cited formula — **Amended:** 03-orm-deep-dive A10 / DR-15
 6. THE Connection_Pool SHALL implement connection eviction policy: remove idle connections after 10 minutes, never evict below min_pool_size
 7. THE Connection_Pool SHALL execute health checks (`SELECT 1`) on idle connections before reuse to detect stale connections
 8. WHEN wait queue depth exceeds 2x active connections, THE Connection_Pool SHALL emit high-severity alert for pool exhaustion
-9. THE Connection_Pool SHALL provide graceful degradation: queue connection requests up to configured timeout, then reject with informative error
+9. THE Connection_Pool SHALL provide graceful degradation: queue connection requests up to configured timeout, then reject with informative error; THE wait queue SHALL document its fairness policy (FIFO recommended — MPMC ring buffers are not inherently fair) with per-waiter deadline accounting — **Amended:** 03-orm-deep-dive A8 / DR-15
 10. THE Connection_Pool SHALL track connection state transitions (created→active→idle→leaked→errored→closed) with timestamps for forensic analysis
 11. FOR ALL connection checkouts exceeding max_checkout_duration, forceful reclamation SHALL be executed automatically
 
@@ -832,7 +870,7 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 
 1. THE Statement_Cache SHALL enforce a configurable maximum cache size (default 10,000 statements)
 2. THE Statement_Cache SHALL implement LRU eviction when cache reaches capacity
-3. THE Statement_Cache SHALL include query isolation level in cache key to prevent plan reuse across incompatible isolation levels
+3. THE compiled-SQL cache key SHALL include query isolation level where session state matters; the isolation level SHALL NOT be part of the per-connection **prepared-statement** key (PostgreSQL plans are independent of client isolation level) — **Amended:** 03-orm-deep-dive A3 / DR-15
 4. WHEN a connection experiences an error, THE Statement_Cache SHALL invalidate all prepared statements associated with that connection
 5. THE Statement_Cache SHALL provide a disable_cache flag for one-off adhoc queries to prevent cache pollution
 6. THE PostgreSQL_Dialect SHALL detect generic plan usage and invalidate cached plans that include excessive partitions
@@ -853,14 +891,15 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 1. THE Session SHALL track queries per request context and detect repeated similar queries with different parameters
 2. WHEN more than 10 queries with identical SQL text but different parameters are executed within a single request, THE Session SHALL log an N+1 warning
 3. THE Session SHALL provide runtime N+1 detection by analyzing query patterns: "query A followed by N instances of query B with parameters from A's results"
-4. THE ORM_Layer SHALL provide static analysis API that detects lazy relationship access within loops at compile-time where possible
+4. THE ORM_Layer SHALL provide static analysis API that detects lazy relationship access within loops as a **best-effort lint** (comptime validation of fully-static query paths) — not a compiler guarantee — **Amended:** 03-orm-deep-dive A9 / DR-15
 5. THE Session SHALL enforce query count budget in development/staging environments (default 50 queries per request)
 6. WHEN query budget is exceeded, THE Session SHALL raise an error with full query log and stack traces
-7. THE ORM_Layer SHALL provide automatic join hints: when accessing a relationship multiple times, auto-upgrade to joinedload() after second access
+7. THE ORM_Layer SHALL provide automatic join hints: when accessing a relationship multiple times, auto-upgrade to joinedload() after second access **as an opt-in** (default behavior is warn-only, because joinedload changes result shape via row fan-out; aligns with criterion 11) — **Amended:** 03-orm-deep-dive A9 / DR-15
 8. THE Session SHALL implement query result prefetching: after detecting N+1 pattern, batch-load remaining related entities automatically
 9. THE Session SHALL log N+1 detections with severity levels: INFO (< 10 queries), WARN (10-50 queries), ERROR (> 50 queries)
 10. THE Session SHALL provide developer-facing API to inspect detected N+1 patterns with query text, execution times, and relationship paths
 11. FOR ALL N+1 patterns detected in staging, automatic batch loading optimization SHALL be available as opt-in fix
+12. THE N+1 detection structure SHALL be a fixed-capacity open-addressed map of query-text-hash → count per request (arena-allocated) with thresholds per criterion 9; zero allocation on the hot path when budgets are disabled (production default) — **Amended:** 03-orm-deep-dive A9 / DR-15
 
 ### Requirement 54: Query Timeout Enforcement and Slow Query Termination
 
@@ -875,14 +914,18 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 3. WHEN a query exceeds statement timeout, THE Session SHALL send query cancellation to database and raise TimeoutError
 4. THE Session SHALL provide separate timeout thresholds: slow_query_log_threshold (500ms), slow_query_kill_threshold (5s)
 5. THE Session SHALL log slow queries exceeding log threshold with query text, parameters (redacted), execution time, and stack trace
-6. THE Session SHALL automatically cancel queries exceeding kill threshold using dialect-specific cancellation (pg_cancel_backend for PostgreSQL)
+6. THE Session SHALL automatically cancel queries exceeding kill threshold using the PostgreSQL CancelRequest protocol on a **separate connection** with the backend PID + cancel key captured at startup; `pg_cancel_backend` fallback requires superuser/`pg_signal_backend` and SHALL be documented as such — **Amended:** 03-orm-deep-dive A11 / DR-15
 7. THE Session SHALL configure lock timeout to prevent indefinite lock waits (default 5 seconds, dialect-permitting)
 8. THE Session SHALL propagate HTTP request cancellation to database: when request is aborted, cancel in-flight queries immediately
 9. THE PostgreSQL_Dialect SHALL use statement_timeout and lock_timeout settings
-10. THE MySQL_Dialect SHALL use max_execution_time query hint for timeout enforcement
+10. THE MySQL_Dialect SHALL use max_execution_time for timeout enforcement, with its scope corrected: it applies to top-level SELECT statements only — **Amended:** 03-orm-deep-dive A11 / DR-15
 11. THE SQLite_Dialect SHALL use interrupt mechanism for query cancellation
 12. THE Session SHALL track slow query distribution: p50, p95, p99 execution times per query type
 13. FOR ALL queries exceeding slow_query_kill_threshold, automatic cancellation SHALL be executed without manual intervention
+14. THE Session SHALL set server-side `SET LOCAL statement_timeout`, `lock_timeout`, and `idle_in_transaction_session_timeout` per transaction (PostgreSQL), so enforcement holds even if the client dies; client-side cancellation (criterion 3) remains the fast path
+15. WHERE PG pipelining is enabled (gate G-PG-PIPE), pipelined-error semantics SHALL be per-statement: each pipelined unit is a Sync-terminated extended-protocol sequence with per-unit Result (see 08b §3.2 A8b-4.2; docs/research/08b-platformatic-perf-engineering.md)
+
+**Amended:** 03-orm-deep-dive A11 / DR-15 — server-side timeout composition + cancellation plumbing (also closes the missing-requirements gaps of R3 F11).
 
 ### Requirement 55: Binary Protocol Optimization
 
@@ -898,7 +941,7 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 4. THE Query_Engine SHALL send parameters in binary format for INTEGER, BIGINT, REAL, DOUBLE, BOOLEAN, DATE, TIMESTAMP types
 5. THE MySQL_Dialect SHALL use binary protocol (COM_STMT_PREPARE, COM_STMT_EXECUTE) for prepared statements
 6. THE SQLite_Dialect SHALL use native C API without text conversion for numeric types
-7. THE Hydration_Engine SHALL achieve 15x performance improvement for numeric-heavy queries compared to text protocol
+7. THE Hydration_Engine's SIMD numeric parser SHALL achieve a 15x speedup **for the parse stage** versus the scalar parse stage on the design's own figures (10M scalar → 150M/s AVX2); the 15x figure is a parse-stage SIMD speedup, NOT an end-to-end binary-vs-text protocol claim (end-to-end "binary vs text" factors are workload-specific and contested) — **Amended:** 03-orm-deep-dive Axis 8 / DR-15+DR-23
 8. THE Connection_Pool SHALL negotiate binary protocol support during connection establishment
 9. THE Hydration_Engine SHALL fall back to text protocol only when binary format is unavailable or data type is unsupported
 10. FOR ALL supported numeric types, binary protocol SHALL be used by default without developer configuration
@@ -931,13 +974,13 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 
 #### Acceptance Criteria
 
-1. THE Connection_Pool SHALL implement auto-tuning using formula: `pool_size = min((cpu_cores * 2) + disk_count, max_pool_size)`
+1. THE Connection_Pool SHALL implement auto-tuning using the HikariCP formula computed on the **database server's** core count: `pool_size = min((db_core_count * 2) + disk_count, max_pool_size)`, defaulting to a small pool with a hard cap — **Amended:** 03-orm-deep-dive A10 / DR-15
 2. THE Connection_Pool SHALL detect CPU core count at runtime using system introspection
 3. THE Connection_Pool SHALL provide disk_count configuration for storage backend parallelism (default 1 for network databases)
-4. THE Connection_Pool SHALL achieve sub-500 nanosecond connection checkout latency for idle connections (HikariCP benchmark target)
+4. THE Connection_Pool SHALL achieve sub-500 nanosecond connection checkout latency for idle connections **on the uncontended try-pop path only, with validation off the fast path** (HikariCP benchmark target; the spec's own checkout flow otherwise contradicts this budget — R3 F5) — **Amended:** 03-orm-deep-dive A8 / DR-15
 5. THE Connection_Pool SHALL pre-warm connections at startup: create min_pool_size connections before accepting requests
 6. THE Connection_Pool SHALL validate pre-warmed connections to avoid 10-300ms establishment cost on first request
-7. THE Connection_Pool SHALL execute 1-3ms health checks on idle connections before reuse vs 50-200ms for new connection creation
+7. THE Connection_Pool SHALL validate idle connections via the background sweep (Req 5.8, interval configurable) and recycle connections by age (`pool_recycle` precedent); per-checkout `SELECT 1` health checks are opt-in strict mode — **Amended:** 03-orm-deep-dive A8 / DR-15
 8. THE Connection_Pool SHALL monitor average wait queue depth and increase pool size dynamically when wait time exceeds 10ms
 9. THE Connection_Pool SHALL monitor connection utilization and decrease pool size when idle connection ratio exceeds 50% for 5 minutes
 10. THE Connection_Pool SHALL expose tuning metrics: checkout_latency_p99, wait_queue_depth_avg, connection_utilization_pct, pool_size_current
@@ -1006,15 +1049,92 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 12. THE Session SHALL store query plan history with timestamps to track query performance degradation over time
 13. FOR ALL slow queries, automatic EXPLAIN analysis SHALL provide actionable optimization recommendations
 
+### Requirement 61: Wire-Level Authentication (SCRAM)
+
+**User Story:** As an operator, I want the native PostgreSQL transport to authenticate with modern mechanisms, so that connections are secure without external drivers.
+
+#### Acceptance Criteria
+
+1. THE PostgreSQL transport SHALL implement SCRAM-SHA-256 authentication
+2. THE PostgreSQL transport SHALL support SCRAM-SHA-256-PLUS channel binding over TLS
+3. THE PostgreSQL transport SHALL permit cleartext password exchange only over TLS
+4. THE PostgreSQL transport SHALL provide MD5 as a legacy fallback with a documented deprecation path
+5. WHEN MySQL support lands (V2), THE MySQL transport SHALL support caching_sha2_password
+
+**Amended:** 03-orm-deep-dive A12 / DR-15 (new requirement; closes missing-requirements gap R3 F11).
+
+### Requirement 62: Connection Reset-on-Return Hygiene
+
+**User Story:** As a developer, I want pooled connections reset to a clean state, so that session state never leaks across tenants or requests.
+
+#### Acceptance Criteria
+
+1. WHEN a connection is returned to the pool, THE Connection_Pool SHALL reset connection state: open transactions rolled back, temp tables dropped, session GUCs reset, LISTEN registrations removed, orphaned prepared statements DEALLOCATEd
+2. THE reset SHALL follow the SQLAlchemy PostgreSQL-dialect DISCARD pattern (targeted RESET/UNLISTEN/DEALLOCATE or DISCARD ALL)
+3. WHEN multi-tenant mode is enabled, reset-on-return SHALL be mandatory (Req 8.8)
+
+**Amended:** 03-orm-deep-dive A12 / DR-15 (new requirement).
+
+### Requirement 63: Migration Safety
+
+**User Story:** As an operator, I want migrations to be safe under concurrency and auditable, so that schema changes cannot corrupt or diverge environments.
+
+#### Acceptance Criteria
+
+1. THE Migration_Engine SHALL take an advisory lock around migration runs to prevent concurrent migrations
+2. THE Migration_Engine SHALL provide a drift-detection command (code-schema vs live database diff, no writes)
+3. THE Migration_Engine SHALL provide a `--dry-run` mode that prints DDL without executing it
+4. THE Migration_Engine SHALL maintain a checksummed migration history with tamper detection
+
+**Amended:** 03-orm-deep-dive A12 / DR-15 (new requirement).
+
+### Requirement 64: Unknown Type/OID Policy
+
+**User Story:** As a developer, I want predictable behavior when the database returns types the ORM does not know, so that unknown columns degrade gracefully instead of crashing.
+
+#### Acceptance Criteria
+
+1. THE ORM SHALL maintain a type-OID registry for the PostgreSQL transport
+2. WHEN a `SELECT *` returns a column with an unknown OID, THE Hydration_Engine SHALL ignore the column with a warning (fail-soft)
+3. THE ORM SHALL provide a custom enum/domain registration API that extends the type-OID registry
+
+**Amended:** 03-orm-deep-dive A12 / DR-15 (new requirement; shared with the sweet-validator unknown-type policy, V-3).
+
+### Requirement 65: Read-Your-Writes Consistency
+
+**User Story:** As a developer, I want read-replica routing to respect write recency, so that users never read stale data after a write.
+
+#### Acceptance Criteria
+
+1. THE Session SHALL implement a sticky-primary window after a write (default N seconds, configurable) during which all reads route to the primary
+2. THE Session SHALL support optional LSN fencing: capture the write's WAL position and require the replica's replay LSN (`pg_last_wal_replay_lsn`) to have caught up before replica reads
+3. WHEN LSN fencing times out, THE Session SHALL fail the read or fall back to the primary per configuration
+
+**Amended:** 03-orm-deep-dive A12 / DR-15 (new requirement).
+
+### Requirement 66: Single-Round-Trip Upsert
+
+**User Story:** As a developer, I want upserts to complete in one round trip, so that high-frequency write paths do not double their latency.
+
+#### Acceptance Criteria
+
+1. THE Session SHALL implement `Session.upsert` as a single round trip: `INSERT … ON CONFLICT (pk) DO UPDATE … RETURNING` over the native wire transport (Req 37.4)
+2. THE two-query save() pattern (SELECT-then-INSERT/UPDATE) SHALL be forbidden for upsert paths
+
+**Amended:** 08a §3.5.2 A15 / DR-16 (new requirement; the entity.js two-query save() pattern is the anti-pattern).
+
 ## Non-Functional Requirements
 
 ### Performance
 
-1. THE ORM SHALL achieve sub-millisecond query generation latency (p99 < 1ms)
-2. THE ORM SHALL achieve sub-100μs identity map lookup latency
-3. THE ORM SHALL support 10K concurrent database connections across connection pools
-4. THE ORM SHALL achieve 100K+ queries per second per core for simple SELECT operations
-5. THE Hydration_Engine SHALL parse result rows at 1M+ rows per second for numeric-heavy queries
+**Amended:** 03-orm-deep-dive Axis 8 / DR-15 + DR-23 — targets restated with falsifiable shapes, defined row shapes, a loopback/remote split, and a measurement method (docs/research/08b §3.4 A8b-8 rules: per-op timing, ≥10^5 ops, 3% stdev publication gate). Unlabeled numbers below are [est.] pending measurement on the verified toolchain.
+
+1. THE ORM SHALL achieve query-generation p99 < 50μs [est.] (restated from "p99 < 1ms" — string assembly is μs-scale in Mojo; the 1 ms figure signalled a missing measurement culture)
+2. THE ORM SHALL achieve identity-map lookup < 1μs [est.] (restated from "sub-100μs" — per-session hash lookup, hardware-dependent)
+3. THE ORM SHALL support 10K concurrent connection *requests* across connection pools; the pool itself stays small per Req 57.1 (HikariCP sizing on DB-server cores)
+4. THROUGHPUT TARGET IS ASPIRATIONAL: THE ORM SHALL achieve ≥100K queries/second/core **aggregate, with pipelining enabled, on loopback only** (single-connection non-pipelined is ~10–20K qps [est.]; remote-DB throughput is network-bound and NOT covered by this target). Evidence: localhost TCP RTT ~30–60μs + server time; pipelining band 1.5–2.4× [measured, node-postgres: 2.22–2.35× simple/named, 1.50× parameterized] — docs/research/03 §2 Axis 8; docs/research/08b §2.4
+5. THE Hydration_Engine SHALL parse result rows at ≥1M rows/second **for the defined reference row shape: 8 numeric columns + 1 short text column, binary protocol, localhost** [est.; asyncpg 2016 precedent] — undefined row shapes make this number unfalsifiable and SHALL NOT be cited without the shape; the 1μs/row budget must cover arena allocation + identity-map insert
+6. Connection checkout < 500ns applies to the uncontended try-pop path with validation off the fast path (Req 57.4); every published ORM number SHALL state its measurement method per A8b-8
 
 ### Scalability
 
@@ -1039,8 +1159,8 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 
 ### Compatibility
 
-1. THE ORM SHALL support PostgreSQL 12+, MySQL 8+, SQLite 3.35+
-2. THE ORM SHALL compile with Mojo 0.26+
+1. THE ORM SHALL support PostgreSQL 12+, MySQL 8+ (V2 transport), SQLite 3.35+
+2. THE ORM SHALL compile with Mojo 1.2.0+ (stable channel, verified toolchain) — **Amended:** 03-orm-deep-dive A7 / DR-15
 3. THE ORM SHALL integrate with Sweet framework's libuv event loop
 4. THE ORM SHALL support x86_64 and ARM64 architectures
 

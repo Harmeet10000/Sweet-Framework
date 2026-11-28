@@ -73,12 +73,12 @@ This implementation plan builds production-grade HTTP client and structured logg
     - Add Connection header parsing
     - _Requirements: 2.1, 2.5_
   
-  - [ ] 3.3 Add HTTP/1.1 pipelining support
+  - [ ] 3.3 Add HTTP/1.1 pipelining support — **DEFERRED behind task 12 (basic client) per 04-http-transport A2.5 / DR-05; pipelining is opt-in, default-off, with bounded-in-flight machinery per A8b-2 (max_inflight default 5, desync ⇒ destroy-and-rekey)**
     - Implement HTTP1Pipeline for request queuing
     - Add FIFO response matching
     - Enforce pipeline depth limit
     - Handle Connection: close header
-    - _Requirements: 2.1, 2.2, 2.3, 2.4, 2.5_
+    - _Requirements: 2.1, 2.2, 2.3, 2.4, 2.5, 2.6_
   
   - [ ] 3.4 Write property test for pipeline request ordering
     - **Property 6: Pipeline Request Ordering**
@@ -717,6 +717,28 @@ This implementation plan builds production-grade HTTP client and structured logg
     - Add performance characteristics and best practices
     - Document error handling patterns
     - _Requirements: All requirements_
+
+## Logger Defect-Fix Phase (Amended: 05-observability §3.1.3 ledger / DR-19)
+
+Sequencing policy (normative): **no defect fixes inside the toolchain-migration window** — the M1 migration preserves behavior. Defect fixes land AFTER migration completes and the basic client works, in this order:
+
+- [ ] 30. Defect fixes, wave 1 — data loss / resource leak first (smallest blast radius)
+  - [ ] 30.1 Fix D4 — file sink O(n²) re-read+rewrite → persistent append fd (_Requirements: 27.1_)
+  - [ ] 30.2 Fix D5 — UDP socket-per-message fd leak → one persistent socket per sink lifetime, 2048-byte cap (_Requirements: 27.2_)
+- [ ] 31. Defect fixes, wave 2 — slot model, queue, worker, clock, levels, source location (implements Reqs 10/11 amendments)
+  - [ ] 31.1 Fix D1 — LogEntry/Dict multi-alloc → wire-slot pre-serialized NDJSON (_Requirements: 10.1, 10.2_)
+  - [ ] 31.2 Fix D2 — `List[String]`/`pop(0)` queue → fixed-slot SPSC ring per producer core (_Requirements: 11.1_)
+  - [ ] 31.3 Fix D3 — worker bool flag → dedicated Flusher thread (_Requirements: 11.2_)
+  - [ ] 31.4 Fix D9 — logical `tick()` clock → per-core cached coarse timestamps (_Requirements: 10.5_)
+  - [ ] 31.5 Fix D11 — add TRACE level (six levels) (_Requirements: 10.3_)
+  - [ ] 31.6 Fix D12 — callsite-table source location (_Requirements: 10.5_)
+  - [ ] 31.7 Fix D10 — memory-accounting sink retention → test-only (_Requirements: 27.4_)
+- [ ] 32. Defect fixes, wave 3 — rotation, serializer, sampler (implements Reqs 13/15/27 amendments)
+  - [ ] 32.1 Fix D6 — truncate-in-place rotation → rename+reopen (_Requirements: 27.3_)
+  - [ ] 32.2 Fix D7 — `preserve_suffix` honored in masking (_Requirements: 13.6_)
+  - [ ] 32.3 Fix D8 — sampler: callsite-id hash (deterministic) + per-core CSPRNG (random) (_Requirements: 15.3_)
+- [ ] 33. Gate — R5 E1 allocation harness: 0 allocations/call on enabled levels (property + CI regression gate); run the E8 overload drill (drop-mode counters correct under sustained overload)
+  - _Requirements: 10.2, 11.3, 11.4_
 
 ## Notes
 

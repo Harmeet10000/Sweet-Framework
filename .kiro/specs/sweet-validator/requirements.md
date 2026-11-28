@@ -546,6 +546,7 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 8. THE Validator SHALL generate additionalProperties constraints based on extra fields mode
 9. THE Validator SHALL include description and title from schema documentation
 10. FOR ALL generated JSON Schemas, validation against the schema SHALL match validator behavior
+11. THE JSON-Schema and OpenAPI components SHALL derive from the **SAME comptime metadata source** as the framework's comptime route tables and ORM field metadata (one source of truth; stable component ids, no `def-${i}` naming) — **Amended:** 08a T8/§3.4 V-1 / DR-03+DR-21 (gateway no-go ratified: OpenAPI/JSON-Schema from one metadata source is the go-item)
 
 ### Requirement 31: Sweet API Framework Integration
 
@@ -563,6 +564,7 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 8. THE Validator SHALL support automatic OpenAPI schema generation from validation schemas
 9. THE Validator SHALL use Sweet's Arena allocator for zero-allocation validation
 10. FOR ALL validated requests, invalid requests SHALL be rejected before handler invocation
+11. THE Validator SHALL wire to the framework's comptime route metadata and the pipeline error-mapper conventions (master Req 5/Req 14 as amended: middleware pipeline + plugin-scoped error mappers); validation failures SHALL map to the ROP `ValidationError` taxonomy (rough_plan_blitz Phase 2/3), not an ad-hoc error shape — **Amended:** 08a T8 V-2 / DR-21
 
 ### Requirement 32: Mojo ORM Field Validation Integration
 
@@ -580,6 +582,7 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 8. THE Validator SHALL validate relationship constraints (cascade rules, referential integrity)
 9. THE Validator SHALL provide validation hooks for before_insert and before_update lifecycle events
 10. FOR ALL database writes, validation SHALL complete successfully before SQL execution
+11. Validated field metadata SHALL feed the ORM's closed operator enum (mojo-orm Req 27.6, A16) and hydration type map (mojo-orm A1); the unknown-type policy SHALL be shared with the ORM's unknown-OID policy (mojo-orm Req 64) — one policy, one registry — **Amended:** 08a §3.5 V-3 / DR-21 (cross-link to mojo-orm A1/A16/A12-64)
 
 ### Requirement 33: Config File Validation
 
@@ -597,6 +600,7 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 8. THE Validator SHALL validate config at application startup before initialization
 9. WHEN config validation fails, THE Validator SHALL print errors and exit with non-zero code
 10. FOR ALL config files, validation SHALL produce type-safe config structs
+11. THE Validator SHALL validate the framework's `@config` struct (master Req 17.9), producing unknown-key boot warnings and `@required` fail-fast — the same engine and one error taxonomy as the config engine's `ConfigError{domain, hint}`; the frozen-config cascade (defaults < .env < OS env < CLI) is validated once at boot before any socket bind — **Amended:** 06-runtime-services §C.3 V-4 / DR-21 (cross-link to C-A2/C-A3)
 
 ### Requirement 34: SIMD-Accelerated String Validation
 

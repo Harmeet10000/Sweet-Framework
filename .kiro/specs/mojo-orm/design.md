@@ -19,12 +19,14 @@ The design follows a SQLAlchemy-inspired architecture with clear separation betw
 
 ### Target Performance Characteristics
 
-- Query generation: **p99 < 1ms**
-- Identity map lookup: **< 100μs**
-- Connection checkout: **< 500ns** (warm pool)
-- Row hydration: **1M+ rows/second** (numeric-heavy workloads)
-- Throughput: **100K+ queries/second/core** (simple SELECT)
-- Concurrency: **C10K** concurrent connections
+**Amended (03-orm-deep-dive Axis 8 / DR-15 + DR-23):** restated with falsifiable shapes; authoritative definitions live in the requirements NFP section (which now carries row shapes, the loopback/remote split, and the A8b-8 measurement-method rule).
+
+- Query generation: **p99 < 50μs** [est.] (restated from p99 < 1ms)
+- Identity map lookup: **< 1μs** [est.] (restated from < 100μs)
+- Connection checkout: **< 500ns** on the uncontended try-pop path only, validation off the fast path (A8)
+- Row hydration: **≥1M rows/second** for the defined row shape (8 numeric + 1 short text column, binary protocol, localhost)
+- Throughput: **≥100K queries/second/core aggregate — ASPIRATIONAL, pipelining enabled, loopback only** (single-connection ≈10–20K qps [est.]; remote is network-bound)
+- Concurrency: **C10K** concurrent connection *requests* (not pool size)
 
 
 ## Architecture
@@ -214,8 +216,8 @@ stateDiagram-v2
 - Dialect-specific SQL compilation and type mapping
 
 **Infrastructure Layer**:
-- Arena allocators for query lifecycle memory
-- Telemetry collection (OpenTelemetry/Prometheus)
+- Arena allocators for query lifecycle memory (now the sweet-memory Arena — see Arena Allocator amendment)
+- Telemetry collection (OpenTelemetry/Prometheus) — **Amended (R5 §3.2 / DR-09):** metric counters/gauges migrate to the sweet-observability per-core metric cells (M1–M7, merged at scrape); mojo-orm stops owning its own exposition (`.kiro/specs/sweet-observability/`)
 - Circuit breaker for database failure handling
 - Query logging with parameter sanitization
 - Connection leak detection and prevention
@@ -305,6 +307,8 @@ fn validate_parameter_type(value: Variant) raises:
 ### Hydration Engine
 
 The Hydration Engine parses binary wire protocol responses with zero-copy string views and SIMD acceleration.
+
+> **Amended (03-orm-deep-dive A1 / DR-15):** `StringView` becomes immutable `StringSpan` (Mojo 1.2.0). The zero-copy branch below is **scoped-cursor-only**: the copy-on-retain path is the identity-map default — variable-size values (TEXT/VARCHAR/JSONB/BYTEA) are copied into the Session arena when an entity is retained (Req 2.10); the wire buffer is owned by the connection and recycled only at cursor close. Fields >1 MiB are copied out-of-band. `UnsafePointer` → `Pointer` per the A7 vocabulary pass.
 
 #### Zero-Copy Binary Parsing
 
@@ -530,6 +534,8 @@ fn detect_leaks(self):
 ### Statement Cache
 
 The Statement Cache uses LRU eviction to avoid repeated statement compilation.
+
+> **Amended (03-orm-deep-dive A3 / DR-15):** the sketch below is superseded. A shared pool-wide LRU of server prepared statements cannot work (a prepared statement is bound to one connection/session). The design splits into: (a) a **per-connection** prepared-statement cache — LRU, default 512 entries, unique names `st_<conn>_<n>`, DEALLOCATE on evict/error/close, carried as a map on each `Connection` struct; and (b) a **pool-wide compiled-SQL cache** keyed by query AST identity + dialect + server-version class. The `invalidate_for_connection` scan is deleted (per-connection maps die with their connection); the isolation level is removed from the prepared-statement key and retained in the compiled-SQL cache key only.
 
 ```mojo
 struct StatementCache:
@@ -798,6 +804,8 @@ struct Session:
 
 The Identity Map ensures entity uniqueness within a session using arena allocation.
 
+> **Amended (03-orm-deep-dive A2 / DR-15):** the `get` path below (`ptr.load[T]()` return-by-copy) is deleted — a returned copy is a snapshot that silently drops out of dirty tracking. Entity access returns a **mediated handle** into the arena-owned mutable slot; mutation flows through generated setters or `session.modify(entity, .field, value)` (write barrier, Req 4.14), which records diffs and exposes an optional change-event sink slot (08a §3.5.1). The entity state machine gains a **pending** state (added, pre-flush) between transient and persistent. `UnsafePointer` → `Pointer` per the A7 vocabulary pass.
+
 ```mojo
 struct IdentityMap:
     var entities: Dict[IdentityKey, UnsafePointer[Entity]]
@@ -1059,6 +1067,8 @@ struct PrettyPrinter:
 ### Arena Allocator
 
 The Arena Allocator provides O(1) deallocation for query lifecycle memory.
+
+> **Amended (03-orm-deep-dive A7 / DR-15; R2 §3.6 / DR-07):** the ORM no longer defines its own arena primitive. It adopts the **sweet-memory Arena** (`.kiro/specs/sweet-memory/` — one block-list Arena, four allocation tiers, INV-M1..M8, `Layout`-based `alloc`/`dealloc(allocation^)`, `Result`-returning errors, cleanup handlers) at the connection/request tiers, carved from the per-core Block/Slot pools. The sketch below is retained as the pre-merge shape; the `UnsafePointer`-typed, count-allocated, exception-raising version is superseded by the sweet-memory contract (Mojo 1.2.0 vocabulary: `Pointer`, `alloc(Layout[T](count=…))`, no `raises` on the arena fast path).
 
 ```mojo
 struct ArenaAllocator:
@@ -1813,6 +1823,12 @@ After consolidation, we focus on the highest-value, non-redundant properties:
 *For any* transaction, creating two savepoints with the same name should raise an error.
 
 **Validates: Requirements 15.6**
+
+### Property 49: No Wire-Buffer Aliasing on Retained Entities
+
+*For any* entity stored in the Identity Map, no field storage aliases the connection-owned wire buffer; all variable-size field values are copied into the Session arena at retain time.
+
+**Validates: Requirements 2.10** (Amended: 03-orm-deep-dive A1 / DR-15)
 
 
 
