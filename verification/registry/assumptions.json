@@ -1,0 +1,16 @@
+{
+  "request": "One admitted request at generation 41 with one pending write, one pending job, one reuse and fair completion. Release follows write. Job owner 0 denotes independently retained data. A request generation identifies a borrow.",
+  "ring": "Capacity two. Sequential depth eight. Publication is modeled separately under sequential consistency and fair release.",
+  "arena": "Natural numbers, one block, explicit owner. No finite epoch wrap or pointer semantics.",
+  "smt": "Unsigned 64-bit offset, capacity and count. Aligned base, stride eight and alignment sixteen.",
+  "http": "Six finite delimiter inputs and abstract zero to three byte bodies. Projection covers request mode at suspension or completion only. A whole HTTP head is one token. Client responses and chunk coding are excluded. Framing fields alone range over two tokens and lengths zero through two.",
+  "timer": "One timer due at tick 1, 3 or 5. Fair advance and dispatch with at most one three-tick stall.",
+  "jobs": "Single transaction and two leases. Eventual authoritative recovery and worker progress.",
+  "effects": "Closed test graph with declared dependencies and failures. No runtime discovery.",
+  "native": "Linux x86-64 GNU link map and glibc loader. HTTP worker uses 128 slots, owned body bytes and one pending response per connection. The build audit traces CLI loading only.",
+  "simulation": "All 880 orders of one fixed 12-event graph. Two synthetic workers. A separate virtual-time calendar models recovery under clock jumps and stalls. No production broker or database.",
+  "readiness": "One open slot at epoch 42, two response bytes, at most one stale epoch 41 event and one EAGAIN. Fair progress. Projection covers current and WriteProgress.advance only.",
+  "lifecycle": "Two providers acquired in order. One caller, one inherited deadline, one retry opportunity before a single-use payload is consumed. Fair progress during graceful drain.",
+  "router": "Inductive uncompressed trie on byte paths. Count node visits only. Child projection costs one abstract step. No dictionary, compression, route parameters or target timing assumptions.",
+  "pipeline": "Two abstract heads with 0–2 body bytes each, all input partitions, one pending two-byte reply, short writes and abort. Weakly fair progress. Excludes HTTP syntax and OS behavior."
+}

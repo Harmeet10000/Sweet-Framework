@@ -15,47 +15,16 @@ Thank you for your interest in contributing to Sweet! We welcome contributions f
    ```
 
 ## Development Setup
-### Prerequisites
-
-- Mojo 0.26.3 or later
-- Linux 5.1+ (for io_uring support) or macOS (epoll fallback)
-- x86_64 CPU with AVX2 support
-- Magic package manager
-
-### Installation
-
-```bash
-# Install Magic (Mojo's package manager)
-curl -ssL https://magic.modular.com | bash
-
-# Install dependencies
-magic install
-
-# Build the project
-magic run mojo build src/sweet
-```
-
-### Running Tests
-
-```bash
-# Run all tests
-magic run mojo test tests/
-
-# Run specific test suite
-magic run mojo test tests/unit/test_parser.mojo
-
-# Run property-based tests
-magic run mojo test tests/property/
-```
+Use Linux x86-64, Pixi and the locked Mojo 1.2 compiler. Run `./scripts/install-deps.sh` and `pixi run --locked mojo --version`. Follow [the verification guide](verification/README.md) for the optional proof tools and the PR suite.
 
 ### Running Benchmarks
 
 ```bash
 # Run all benchmarks
-magic run mojo benchmarks/full_stack_bench.mojo
+pixi run --locked mojo run -I src benchmarks/full_stack_bench.mojo
 
 # Run specific benchmark
-magic run mojo benchmarks/http_parser_bench.mojo
+pixi run --locked mojo run -I src benchmarks/http_parser_bench.mojo
 ```
 
 ### Code Formatting
@@ -231,13 +200,13 @@ Sweet is a high-performance framework targeting sub-millisecond latency and 1M+ 
 
 ```bash
 # Run benchmarks before changes
-magic run mojo benchmarks/http_parser_bench.mojo > before.txt
+pixi run --locked mojo run -I src benchmarks/http_parser_bench.mojo > before.txt
 
 # Make your changes
 # ...
 
 # Run benchmarks after changes
-magic run mojo benchmarks/http_parser_bench.mojo > after.txt
+pixi run --locked mojo run -I src benchmarks/http_parser_bench.mojo > after.txt
 
 # Compare results
 diff before.txt after.txt

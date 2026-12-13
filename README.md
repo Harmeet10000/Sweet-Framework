@@ -4,38 +4,20 @@ Sweet is a high-performance API server framework written in Mojo that combines t
 
 But I should warn you this is for my fun and being nerdy. Learning while doing and breaking things is better than just chatting with AI,although I will be using AI extensively for writing code but if someone has a better understanding of the subject then please lets work together.
 
-## Key Features
+## Current scope
 
-- **Sub-millisecond Latency**: Achieves p99 latency under 1ms through MLIR-based AOT compilation and SIMD acceleration
-- **Million+ RPS Throughput**: 60K-100K requests per second per core with linear scaling across cores
-- **Thread-Per-Core Architecture**: Shared-nothing design eliminates cross-core synchronization and cache coherency issues
-- **Zero-Copy HTTP Parsing**: SIMD-accelerated parsing with StringRef for zero-allocation request handling
-- **Railway Oriented Programming**: Explicit error handling with Result monad for type-safe error propagation
-- **Real-Time Communication**: Native WebSocket and Server-Sent Events (SSE) with lock-free broadcasting
-- **Background Tasks**: Broker-backed task queue with SPSC buffers and Redis integration
-- **Cron Scheduling**: AOT cron compilation with min-heap execution
-- **Compile-Time Optimization**: Routes, validation, and serialization compiled at build time
+**Design and formal verification are active.** The [stable Mojo policy](.kiro/specs/sweet-api-framework/mojo-stability.md)
+holds implementation and release until each dependency has a Modular stable marker.
+The [execution model](.kiro/specs/sweet-api-framework/execution-model.md) separates
+the protocol contract from the existing bootstrap.
 
-## Architecture
-
-```
-Client Request
-    ↓
-Kernel SO_REUSEPORT (load distribution)
-    ↓
-Worker Core (thread-per-core, isolated)
-    ├─ io_uring Reactor (async I/O)
-    ├─ HTTP Parser (SIMD, zero-copy)
-    ├─ AOT Router (radix trie)
-    ├─ Middleware Chain (ROP)
-    ├─ Handler Function
-    ├─ JSON Serializer (SIMD)
-    ├─ Memory Arena (O(1) deallocation)
-    ├─ Background Task Queue (SPSC/Redis)
-    ├─ Cron Scheduler (min-heap)
-    ├─ WebSocket Manager (lock-free broadcasting)
-    └─ SSE Manager (timing wheel keep-alives)
-```
+The Linux x86-64 bootstrap uses level-triggered epoll, persistent HTTP/1.1,
+ordered responses, bounded incremental framing and method-aware exact routes.
+The [standalone transport driver](docs/getting-started.md) supports explicit
+DNS peers, HTTP/1.1 and trusted loopback PostgreSQL. Run
+`verification/sweet verify --pr` after [verification setup](verification/README.md).
+The [architecture](.kiro/specs/README.md) and [performance profiles](.kiro/specs/sweet-api-framework/implementation-roadmap.md)
+describe targets. Throughput, zero-copy operation and production readiness remain unverified.
 
 ## Quick Start
 
@@ -46,8 +28,8 @@ Worker Core (thread-per-core, isolated)
 ./scripts/install-deps.sh
 
 # Verify installation
-mojo --version
-pkg-config --modversion libuv
+pixi run --locked mojo --version
+build/sweet check --json
 ```
 
 ### Hello World
@@ -74,7 +56,7 @@ def hello_handler(request: HttpRequest) raises Error -> Result[HttpResponse, Err
 
 
 def run_server() raises Error:
-    var server = HttpServer("0.0.0.0", 8000)
+    var server = HttpServer("127.0.0.1", 8000)
     server.route("/", hello_handler)
     server.run()  # blocking event loop
 
@@ -89,122 +71,31 @@ def main() raises:
 Build and run (from the repo root):
 
 ```bash
-pixi run mojo build hello.mojo -I src -o hello
+pixi run --locked mojo build hello.mojo -I src -o hello
 ./hello
 # then: curl http://localhost:8000/
 ```
 
 See [Getting Started Guide](docs/getting-started.md) for detailed instructions.
 
-## Core Components
+## Architecture and performance
 
-### 1. Network Reactor
-- io_uring (Linux 6.1+) for async I/O; epoll fallback is a dev/VM convenience only (see [Supported Environments](docs/supported-environments.md))
-- SO_REUSEPORT for kernel-level load balancing
-- TCP_NODELAY and TCP_QUICKACK for latency optimization
-
-### 2. HTTP Parser
-- Zero-copy SIMD-accelerated HTTP/1.1 parsing
-- StringRef for buffer references without allocations
-- SIMD delimiter detection (CRLF, colons)
-
-### 3. AOT Router
-- Compile-time route compilation into radix trie
-- O(path_length) route matching
-- Path parameter extraction
-
-### 4. Validation System
-- Compile-time schema validation
-- Pydantic-like DX with zero runtime cost
-- Field-level error reporting
-
-### 5. JSON Serializer
-- SIMD-accelerated JSON parsing and serialization
-- Zero-copy where possible
-- Proper escape sequence handling
-
-### 6. Middleware System
-- Railway Oriented Programming (ROP) error handling
-- Lifecycle hooks: on_request, pre_handler, on_response, on_error
-- Request/response transformation
-
-### 7. WebSocket Manager
-- RFC 6455 compliant handshake
-- Zero-copy SIMD frame unmasking (AVX-512)
-- Lock-free broadcasting with SPSC ring buffers
-- Topic-based subscriptions
-- Rate limiting and frame size validation
-- Redis Pub/Sub for cross-instance broadcasting
-
-### 8. Server-Sent Events (SSE)
-- Long-lived HTTP connections with chunked encoding
-- Zero-copy event formatting
-- Hashed timing wheel for efficient keep-alives
-- Topic-based broadcasting
-- Last-Event-ID support for reconnection
-
-### 9. Background Tasks
-- Non-blocking task enqueueing
-- SPSC buffers (single-core) or Redis broker (multi-core)
-- Retry logic with exponential backoff
-- Dead letter queue for permanent failures
-
-### 10. Cron Scheduler
-- AOT cron expression compilation
-- Min-heap for efficient next-job lookup
-- Job persistence to pluggable storage
-
-### 11. Dependency Injection
-- Functional and decorator-based DI
-- Singleton and factory lifecycles
-- Compile-time resolution where possible
-
-### 12. Structured Logging
-- Zero-allocation logging with memory arena
-- Structured key-value fields
-- Multiple log sinks (stdout, file, network)
-
-## Performance Targets
-
-- **Latency**: p99 < 1ms for typical API operations
-- **Throughput**: 60K-100K RPS per core, 1M+ RPS on 16 cores
-- **Memory**: < 1KB per request (excluding application data)
-- **Scalability**: Linear scaling with core count (no contention)
-
-## System Requirements
-
-- **OS**: Linux (primary), macOS (development), Windows (future)
-- **Kernel**: Linux 6.1+ (io_uring multishot recv, provided buffer rings, DEFER_TASKRUN)
-- **CPU**: x86_64 with AVX2 support
-- **RAM**: 4GB minimum, 16GB+ recommended
-- **Mojo**: 1.2.0 stable (pinned `>=1.2.0,<1.3.0`)
-
-See **[Supported Environments](docs/supported-environments.md)** for the supported OS/kernel matrix, the sweet↔Mojo version-coupling matrix, and known packaging/distribution gaps.
-
-## Optional Dependencies
-
-- **Redis**: For distributed background tasks and rate limiting
-- **PostgreSQL/MySQL**: Application-level data storage
-- **Monitoring**: Prometheus, Jaeger, Grafana
+The [implementation roadmap](.kiro/specs/sweet-api-framework/implementation-roadmap.md) defines proof, correctness and performance gates for the proposed components. Linux x86-64 and locked Mojo 1.2 are the current bootstrap target. See [supported environments](docs/supported-environments.md) for compatibility.
 
 ## Documentation
 
 - **[Getting Started](docs/getting-started.md)** - Installation and first steps
-- **[Week 1-4 Tasks](docs/week-1-4-tasks.md)** - Detailed development plan
+- [Verification and open work](.kiro/specs/session-audit.md)
 - **[Implementation Roadmap](.kiro/specs/sweet-api-framework/implementation-roadmap.md)** - V1-V3 roadmap
 - **[Design Document](.kiro/specs/sweet-api-framework/design.md)** - Architecture details
 - **[Requirements](.kiro/specs/sweet-api-framework/requirements.md)** - Functional requirements
 
-## Current Status (V1.0 - Week 1)
+## Implementation status
 
 ✅ Project structure created
-✅ FFI wrappers for libuv, llhttp, yyjson
-✅ Installation script
-✅ Test framework
-🚧 Minimal HTTP server (in progress)
-⏳ Router, middleware, validation (planned)
+✅ Native Mojo HTTP parser, JSON syntax reader and Linux worker
 
-**Current Performance**: Not yet benchmarked (Week 4 target: 25-30K RPS)
+See the [migration status](.kiro/specs/sweet-api-framework/native-migration.md) for API changes and remaining limitations.
 
 ## License
 

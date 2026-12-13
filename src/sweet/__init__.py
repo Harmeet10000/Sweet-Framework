@@ -1,2 +1,1 @@
-def main() -> None:
-    print("Hello from sweet!")
+"""Development package marker. Build the native CLI with pixi run --locked build-sweet."""

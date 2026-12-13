@@ -12,7 +12,7 @@ Three sources agree on the design's spine, and the spine is the spec: **order is
 
 1. **Three explicit state machines.** Runtime, service, plugin — each with named states; health is queryable; failure is loud (R8a §3.1)
 2. **Compile-time waves, not runtime waits.** `depends_on` waves are computed at compile time; cycles are build errors; optional dependencies are two waves (R8a §3.1, §5.3)
-3. **Dependents-first shutdown.** The load-bearing rule: a service's stop is awaited by all dependents before its resources are freed; generalized entrypoint-first — nothing that accepts work stays accepting (R8a §3.1)
+3. **Dependents-first shutdown.** The load-bearing rule: a provider waits for dependents to stop before releasing resources; generalized entrypoint-first — nothing that accepts work stays accepting (R8a §3.1)
 4. **Budgets, not one deadline.** `graceful_shutdown {drain, services, flush}` with force-abort escalation and a metric per expiry — Platformatic's conflation, split (R8a §3.1)
 5. **Liveness ≠ readiness.** Liveness checks never consult readiness-only failures (Platformatic prom-server rule); readiness is never wired to traffic thresholds (k8s restart-loop prevention)
 6. **Bounded supervision.** `MAX_BOOTSTRAP_ATTEMPTS = 5`, immediate-vs-delayed restart, grace period; core crash = process fail-fast; service restart is whole-service on all cores (Seastar model)
@@ -83,8 +83,8 @@ sequenceDiagram
     RT->>CFG: (1) cascade + freeze (failure: exit 1 pre-socket)
     RT->>LOG: (2) logger core + per-core rings
     RT->>DI: (3) boot registry materialized into waves
-    RT->>SVC: (4) services init in dependency waves
-    RT->>SVC: (5) services start in wave order (scheduler tables, task brokers open here)
+    RT->>SVC: (4) init providers in the current wave
+    RT->>SVC: (5) start this wave before repeating 4–5 for dependents. Roll back acquisitions on failure
     RT->>LST: (6) bind listeners
     RT->>RT: (7) state started; /readyz flips true
     Note over LST: no connection accepted before step 7 (ASGI equivalence)
@@ -103,7 +103,7 @@ sequenceDiagram
     participant FLS as Logger/OTLP flush
     participant ADM as Admin UDS
 
-    LST->>LST: (1) stop listeners (nothing accepts after this; /readyz flips not-ready — LBs stop routing first)
+    LST->>LST: (1) stop listeners, cron dispatch and task fetch (nothing accepts after this; /readyz flips not-ready — LBs stop routing first)
     REQ->>REQ: (2) drain within drain budget (Connection: close / GOAWAY; force-abort stragglers)
     SCH->>SCH: (3) stop dispatching (in-flight finish or fall to lease semantics)
     EXC->>EXC: (4) stop fetch, finish in-flight with lease renewal, ack/flush
@@ -140,11 +140,11 @@ Wave computation is a comptime topological sort over `depends_on`; a cycle fails
 ```mojo
 struct GracefulShutdownBudgets:
     var drain_ms: UInt32      # requests; default 30_000 [est.]
-    var services_ms: UInt32   # per-service stop; default 10_000 [est.]
+    var services_ms: UInt32   # shared across stop waves, default 10_000 [est.]
     var flush_ms: UInt32      # observability flush; default 5_000 [est.]
 ```
 
-On expiry of any budget, the force-abort path runs for that phase (R4 Phase 3 for drain; kill + metric for services; drop-and-count remainder for flush) and the event is recorded — the shutdown path never raises. Platformatic conflated its stop-request and thread-exit waits in `gracefulShutdown.application` (`runtime.js:3547, 3580`); the split is the R8a §3.1 recommendation adopted here.
+On expiry of any budget, the force-abort path runs for that phase (R4 Phase 3 for drain; cancel + metric for services, escalate stuck workers to the process supervisor; drop-and-count remainder for flush) and the event is recorded — the shutdown path never raises. Platformatic conflated its stop-request and thread-exit waits in `gracefulShutdown.application` (`runtime.js:3547, 3580`); the split is the R8a §3.1 recommendation adopted here.
 
 ### Supervision
 
@@ -176,7 +176,7 @@ Auth posture (R6 X7): V1 filesystem permissions on the socket; endpoint allowlis
 | SIGHUP | reload: validate → invalid: keep serving + log (nginx rollback) / valid: full shutdown path then boot path in-process from a clean `stopping` state |
 | SIGQUIT | fast abort with documented data-loss semantics: in-flight task leases lapse → durable-tier redelivery |
 
-**Delivery mechanism (io_uring-native):** all signals are delivered via a **signalfd** registered with the reactor loop and consumed as an ordinary read completion (io_uring-native read on the descriptor); signals are never delivered via default async handlers on arbitrary threads. The signal-block mask (`SIGTERM`, `SIGINT`, `SIGHUP`, `SIGQUIT`) is configured — blocked — **before worker threads start**, so every thread inherits the mask and only the signalfd consumes the signals. Rationale: in a thread-per-core runtime, default handlers running on arbitrary threads race the reactor and cannot safely touch per-core state; a signalfd turns signal delivery into an ordered reactor event the lifecycle state machine consumes deterministically. **Amended:** stress-test E7a / owner-ratified 2026-11-28.
+**Linux signal delivery.** Register a nonblocking **signalfd** with the Mojo reactor. The baseline reads it on epoll readiness. The optional direct io_uring backend submits a read. Both deliver the same ordered lifecycle events. The signal-block mask (`SIGTERM`, `SIGINT`, `SIGHUP`, `SIGQUIT`) is configured — blocked — **before worker threads start**, so every thread inherits the mask and only the signalfd consumes the signals. Rationale: in a thread-per-core runtime, default handlers running on arbitrary threads race the reactor and cannot safely touch per-core state; a signalfd turns signal delivery into an ordered reactor event the lifecycle state machine consumes deterministically. **Amended:** stress-test E7a / owner-ratified 2026-11-28.
 
 ## Data Models
 
@@ -207,9 +207,9 @@ Auth posture (R6 X7): V1 filesystem permissions on the socket; endpoint allowlis
 
 *A property is a characteristic or behavior that should hold true across all valid executions of a system — a formal statement bridging human-readable specifications and machine-verifiable correctness guarantees.* (House preamble.) The first four properties are lifted verbatim from R8a §3.1's property list.
 
-### Property 1: No Unanswered Accepted Requests
+### Property 1: Exactly One Terminal Outcome
 
-*For any* request accepted before drain begins, the request completes within the `drain` budget or is explicitly aborted by the force-abort path with a recorded metric — no accepted request is left unanswered.
+*For any* request accepted before drain begins, the request completes within the `drain` budget or is explicitly aborted by the force-abort path with a recorded metric — every accepted request reaches one terminal outcome.
 
 **Validates:** Requirements 4.1, 4.4, 5.1, 5.3
 
@@ -276,4 +276,4 @@ Auth posture (R6 X7): V1 filesystem permissions on the socket; endpoint allowlis
 - **Synthesis decisions:** DR-12 (5th package — R10 §8 T-3 resolution recorded: both sources drafted for a separate spec; the 5th package is the evidence-aligned default), DR-13/DR-14 (adjacent amendments — MERGE-B, referenced not applied), DR-03/DR-28 (non-goals/V2), R10 §6 Step 9, R10 §7 risk 13 adjacency.
 - **Open question resolved during merge (recorded per tasking):** none structural. The one judgment call: R6 §D.3's plugin state subset (`registered→init→started→stopping→stopped`) omits `draining`, while services include it — kept as written (plugins never accept work, so a drain state is meaningless for them; consistent with the middleware/plugins split).
 - **Cross-references:** sweet-tasks (drain step 4; SIGQUIT lease semantics), sweet-scheduler (drain step 3), sweet-observability (metrics endpoint; flush budget), sweet-memory (boot step 2 rings; frozen config page tier), http-client-and-logger-enhancement + sweet-api-framework S5 (drain phases referenced — MERGE-B), config amendments C-A3/C-A4/C-A5 (boot step 1, reload — MERGE-B).
-- **Amended:** stress-test E7a / owner-ratified 2026-11-28 — Signals section now specifies the delivery mechanism: signalfd registered with the reactor loop (io_uring-native read); no default handlers on arbitrary threads; signal block mask configured before worker threads start. Shutdown Sequence step 1 note amended per stress-test E7b (`/readyz` flips not-ready before draining).
+- **Amended:** stress-test E7a / owner-ratified 2026-11-28 — Signals section now specifies the delivery mechanism: signalfd registered with the reactor loop (backend mapping updated by N1); no default handlers on arbitrary threads; signal block mask configured before worker threads start. Shutdown Sequence step 1 note amended per stress-test E7b (`/readyz` flips not-ready before draining).

@@ -28,13 +28,18 @@
 
 **Language/Version**: [MUST state the verified toolchain per constitution Principle I — e.g., "Mojo 1.2.0 stable (verified, docs/research/01); repo pin migration PENDING RATIFICATION" — not a stale pin]
 
-**Primary Dependencies**: [e.g., vendored llhttp/yyjson/c-ares; system libuv/liburing — per constitution Technology Standards, with the seam (trait) each sits behind, or NEEDS CLARIFICATION]
+**S1 admission** — [For every required Modular API including members, implicit
+operations and transitive dependencies, list target, marker URL, version and lock
+compatibility. Include language evidence and warning scan. Missing evidence holds
+implementation. Specify independent design and formal work.]
+
+**Primary Dependencies**: [Mojo modules, pinned standard APIs, required toolchain support and private OS calls by target. List verification tools separately. Cite N1 in .kiro/specs/sweet-api-framework/native-migration.md.]
 
 **Storage**: [if applicable, e.g., PostgreSQL via native Mojo wire protocol (docs/research/03 A5) or N/A]
 
 **Testing**: [e.g., property tests + fault injection + allocation-counting harness + variance-gated benchmarks (Principle XI) or NEEDS CLARIFICATION]
 
-**Target Platform**: [e.g., Linux, io_uring 5.19+ with epoll fallback — name kernel gates for io_uring features]
+**Target Platform**: [e.g., Linux epoll baseline and any optional direct io_uring operations with their feature probes]
 
 **Project Type**: [e.g., Mojo library/framework module within src/sweet/]
 
@@ -48,16 +53,19 @@
 
 *GATE: Must pass before Phase 0 research. Re-check after Phase 1 design. `/speckit.analyze` treats violations of NON-NEGOTIABLE principles as CRITICAL.*
 
-- [ ] **I. Verified Toolchain**: Does the plan target the verified Mojo version and use current 1.x vocabulary (def, (imm)/mut/var/out/deinit/ref, Pointer, StringSpan, alloc(Layout))? No stale 0.26-era spellings?
+- [ ] **I. Verified Toolchain**: Does the plan target the verified Mojo version and use current 1.x vocabulary (def, (imm)/mut/var/out/deinit/ref, Pointer, StringSpan, alloc(Layout))? Does every implementation task have complete S1 evidence? Are blocked tasks excluded from active work?
 - [ ] **II. Memory Ownership (NON-NEGOTIABLE)**: Does every new value have an owner, tier, free point, and error/cancellation path? Are INV-M1..M8 respected (allocation core == free core; no cross-core pointers; SQE liveness; view scoping)?
 - [ ] **III. Performance & Allocation Budgets (NON-NEGOTIABLE)**: Are allocation/latency/memory budgets stated with numbers, workload, and measurement method?
 - [ ] **IV. Variance-First Measurement**: Does the measurement plan meet A8b-8 rules (per-op timing, ≥10^5 ops or calibrated-peak rounds, median + variance + p99.999, 3% stdev gate)? Are hello-world benchmarks absent?
 - [ ] **V. Observability (NON-NEGOTIABLE)**: Do new operations conform to INV-L1..L6 / M1–M10 / T1–T9 contracts? CardinalityGuard-valid labels? Subscriber-gated heavy tiers?
 - [ ] **VI. Explicit Control**: Are new automatic behaviors exposed as named knobs with standing metrics? Any hidden allocation path or ambient state?
-- [ ] **VII. Near-Zero Dependencies**: Are new dependencies justified, measured, and seam-contained?
-- [ ] **VIII. Protocol-Level Performance First**: Is the wire protocol optimized before abstraction layers? Are borrowed components behind trait seams?
+- [ ] **VII. Mojo Runtime and Libraries (NON-NEGOTIABLE)**: Are all features and fallbacks Mojo? Enumerate OS calls and show how the N1 clean build, static link, dynamic load and subprocess checks detect forbidden dependencies.
+- [ ] **VIII. Protocol-Level Performance and Mojo Fallbacks**: Which Mojo baseline defines correctness? Which tests and measured gates admit an optimization?
 - [ ] **IX. Evidence-Anchored**: Does every non-trivial decision cite .kiro specs or docs/research? Are pending ratifications labeled?
 - [ ] **X–XII. Quality / Verification / Simplicity**: Explicit typing and seams? Property/fault-injection tests on error and cancellation paths? Simplest solution that meets the requirement?
+
+- [ ] **XIV. Agentic Experience** Does the plan identify offline queries, safe repairs,
+  affected verification, measured context cost and runtime isolation for each changed public workflow?
 
 ## Project Structure
 
@@ -82,11 +90,11 @@ specs/[###-feature]/
 
 ```text
 src/sweet/
-├── [module-area]/       # e.g., reactor/ http/ server/ client/ orm/ memory/ logging/
-│   └── [new files for this feature]
+├── platform/            # private Mojo OS adapters where needed
+└── [module-area]/       # e.g., reactor/ http/ server/ client/ orm/ memory/ logging/
+    └── [new files for this feature]
 tests/                   # or sweet's established test layout
-├── [property tests, fault-injection tests, allocation-counting harness]
-vendor/                  # vendored C libs (only if a new vendored dependency is justified per Principle VII)
+└── [property tests, fault-injection tests, allocation-counting harness, dependency audit]
 ```
 
 **Structure Decision**: [Document the selected structure and reference the real
@@ -147,6 +155,14 @@ directories captured above]
 - **Workload**: [reference workload definition; realistic mixed workload included — hello-world results are non-decisional]
 - **Harness**: [per A8b-8: per-op timing with full delivery semantics; ≥10^5 ops or calibrated-peak wrk2 rounds; report median AND variance (stdev %) AND percentiles to p99.999; 3% stdev publication gate; provenance isolated, one variable per comparison]
 - **Regression gates**: [allocation-counting harness; variance gate; two-point memory-growth ratio for streaming paths]
+
+## Agent experience *(Principle XIV)*
+
+See `.kiro/specs/sweet-agent-experience/requirements.md`.
+
+Trace declaration to runtime and offline outputs. Name graph invalidation and conservative
+fallback, editor parity, diagnostics, proposed edits and replay boundaries as applicable.
+Define the no-added-runtime-work test and evaluation controls. Link the impacted obligations.
 
 ## Evidence Citations *(mandatory)*
 

@@ -11,6 +11,11 @@ description: "Task list template for feature implementation"
 
 **Tests**: The examples below include test tasks. Tests are OPTIONAL - only include them if explicitly requested in the feature specification. EXCEPTION (sweet constitution XI): allocation-counting, fault-injection, and property tests on error/cancellation paths are part of verification standards, not optional extras, for runtime-touching features.
 
+**S1 work selection** — Generate active tasks for design, external verification and
+explicitly admitted implementation only. Put every other proposal in a separate
+held table without task checkboxes. Include the blocking API, upstream marker
+required, affected tasks and link to the admission review. No nightly spikes.
+
 **Organization**: Tasks are grouped by user story to enable independent implementation and testing of each story.
 
 <!--
@@ -173,6 +178,14 @@ Examples of foundational tasks (adjust based on your project):
 [Add more user story phases as needed, following the same pattern]
 
 ---
+
+## Agent experience *(Principle XIV)*
+
+See `.kiro/specs/sweet-agent-experience/requirements.md`.
+
+- [ ] [AX1] Identify affected operations and invariant owners. Add a failing fixture and a runnable check with exact paths.
+- [ ] [AX2] Exercise offline discovery, stale data handling and repair. Attach the semantic diff and verification result.
+- [ ] [AX3] Measure workflow correctness, context cost, edit count and time. Document unchanged surfaces and remaining gaps.
 
 ## Phase N: Polish & Cross-Cutting Concerns
 

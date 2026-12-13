@@ -2,7 +2,7 @@
 
 ## Introduction
 
-Sweet Validator is a high-performance validation library for Mojo that enables safe parsing of untrusted external data (HTTP requests, JSON/YAML config files, database inputs) into typed Mojo structs with constraint validation. Inspired by Pydantic's developer experience and Rust validation libraries' compile-time safety, Sweet Validator focuses on features that complement Mojo's native type system rather than duplicating it. The library generates validation code at compile-time using macros and traits, achieving zero runtime overhead while providing comprehensive constraint checking, format validation, type coercion, custom validators, and rich error reporting.
+Sweet Validator is a high-performance validation library for Mojo that enables safe parsing of untrusted external data (HTTP requests, JSON/YAML config files, database inputs) into typed Mojo structs with constraint validation. Inspired by Pydantic's developer experience and Rust validation libraries' compile-time safety, Sweet Validator focuses on features that complement Mojo's native type system rather than duplicating it. Typed schema descriptors drive validation and the framework operation contract. Precompute schema decisions, then measure the cost of checking actual bytes. Start with explicit schemas, bounded JSON and field errors. Specialized formats, SIMD and decorator syntax are later candidates subject to parity and benchmark gates.
 
 Sweet Validator serves as a critical security and data integrity layer for both the Sweet API framework (HTTP request validation) and Mojo ORM (database field validation), solving the fundamental problem: "How do I safely transform untyped external data into typed Mojo structs while enforcing business rules and security constraints?"
 
@@ -27,7 +27,7 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 - **Default_Factory**: Function that generates default values when field is missing
 - **Optional_Field**: Field that may be missing or None
 - **Required_Field**: Field that must be present and non-None
-- **Compile_Time_Generator**: Macro system that generates validation code at compile-time
+- **Compile_Time_Generator**: Static schema specialization from typed descriptors
 - **Validation_Context**: Runtime data passed to validators for context-dependent validation
 - **Serializer**: Component that converts validated structs back to JSON/YAML/dict
 - **Parser**: Component that converts external data formats to internal representation
@@ -39,20 +39,20 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 
 ### Requirement 1: Compile-Time Validation Schema Generation
 
-**User Story:** As a developer, I want validation schemas compiled at build time, so that validation has zero runtime overhead and I get IDE autocomplete for constraints.
+**User Story:** As a developer, I want validation schemas compiled at build time, so that schema construction stays outside request processing and I get IDE autocomplete for constraints.
 
 #### Acceptance Criteria
 
-1. THE Validator SHALL generate validation code at compile-time using Mojo macros
+1. THE Validator SHALL specialize static schema descriptors with typed functions
 2. THE Validator SHALL preserve field names and constraint metadata in parametric types
-3. WHEN a struct has a validation schema, THE Compile_Time_Generator SHALL generate a validate() method
-4. THE Validator SHALL support decorator-based schema definition using @validate decorators
-5. THE Validator SHALL support explicit schema definition using Schema[StructName] classes
-6. WHEN validation code is generated, THE Validator SHALL inline all constraint checks
+3. WHEN a struct has a validation schema, THE Validator SHALL expose validation through the typed schema
+4. THE Validator SHALL defer @validate and other custom decorators under [S1](../sweet-api-framework/mojo-stability.md)
+5. THE Validator SHALL support explicit schema definition using typed schema values
+6. WHEN validation code is generated, THE Validator SHALL measure code size and share cold error formatting
 7. THE Validator SHALL eliminate dead code for unused validation paths
 8. THE Validator SHALL provide compile-time errors for invalid constraint combinations
 9. THE Validator SHALL support validation schema composition and inheritance
-10. FOR ALL validation schemas, code generation SHALL complete during compilation with zero runtime cost
+10. Invalid field combinations SHALL fail before serving. Each codec SHALL expose the same accepted input types and constraints to the generated schema
 
 ### Requirement 2: String Constraint Validation
 
@@ -65,8 +65,8 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 3. THE Validator SHALL support pattern constraint for regex matching
 4. THE Validator SHALL support strip_whitespace option to remove leading/trailing whitespace before validation
 5. THE Validator SHALL support to_lower and to_upper transformations applied before validation
-6. THE Validator SHALL use SIMD instructions for string length calculation on ASCII strings
-7. THE Validator SHALL compile regex patterns at build time for zero runtime cost
+6. THE Validator SHALL reuse known byte length on ASCII strings
+7. THE Validator SHALL prepare patterns before serving and bound matching work
 8. WHEN pattern validation fails, THE Validator SHALL include the regex pattern in the error message
 9. THE Validator SHALL count Unicode grapheme clusters for accurate character counting
 10. THE Validator SHALL provide predefined patterns for common formats (alphanumeric, slug, identifier)
@@ -204,7 +204,7 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 6. THE Validator SHALL support forward references for circular struct definitions
 7. THE Validator SHALL detect infinite recursion in self-referential structs and limit depth
 8. THE Validator SHALL provide max_depth constraint to prevent deep nesting attacks
-9. WHEN nested validation fails at multiple levels, THE Error_Accumulator SHALL collect all errors
+9. WHEN nested validation fails at multiple levels, THE Error_Accumulator SHALL collect errors up to the configured limit
 10. FOR ALL nested structs, validation SHALL complete in depth-first order
 
 ### Requirement 11: Union Type Validation
@@ -213,13 +213,13 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 
 #### Acceptance Criteria
 
-1. THE Validator SHALL attempt validation against each union variant in order
-2. WHEN validation succeeds for a variant, THE Validator SHALL return the validated value with that type
+1. THE Validator SHALL try alternatives in order in left_to_right mode
+2. WHEN left_to_right validation succeeds for a variant, THE Validator SHALL return the validated value with that type
 3. WHEN validation fails for all variants, THE Validator SHALL return errors from all attempted validations
 4. THE Validator SHALL support Union[Int, String, None] for multi-type fields
 5. THE Validator SHALL support discriminated unions with a type field determining the variant
 6. THE Validator SHALL optimize discriminated union validation by checking discriminator field first
-7. THE Validator SHALL support smart union validation using heuristics (try Int before String)
+7. THE Validator SHALL support smart union validation using the pinned valid-field count, exactness and tie rules. Preserve an exact string in Int | String
 8. THE Validator SHALL provide union_mode constraint to control validation strategy (smart, left_to_right)
 9. WHEN discriminator field is missing or invalid in discriminated union, THE Validator SHALL reject with specific error
 10. FOR ALL union validations, variant selection SHALL be deterministic and documented
@@ -230,8 +230,8 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 
 #### Acceptance Criteria
 
-1. THE Validator SHALL support @validator decorator for custom field validators
-2. THE Validator SHALL support @root_validator decorator for multi-field validators
+1. THE Validator SHALL register named field validation functions in the schema
+2. THE Validator SHALL register named model functions for multi-field validation
 3. THE Validator SHALL invoke field validators after built-in constraint validation
 4. THE Validator SHALL invoke root validators after all field validation completes
 5. THE Validator SHALL pass field value and validation context to field validators
@@ -252,8 +252,8 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 3. THE Validator SHALL apply defaults only when field is missing from input data
 4. THE Validator SHALL NOT apply defaults when field is explicitly set to None
 5. THE Validator SHALL support const constraint to require a specific constant value
-6. THE Validator SHALL validate default values against field constraints at compile time
-7. THE Validator SHALL invoke default_factory functions at validation time with zero arguments
+6. THE Validator SHALL check default types at compile time and apply constraints according to validate_default (off for ordinary models, on for settings unless overridden)
+7. THE Validator SHALL invoke default_factory functions at validation time with zero arguments or the already validated earlier fields
 8. THE Validator SHALL support mutable default factories to avoid shared mutable defaults
 9. WHEN a field has both default and required constraint, THE Compile_Time_Generator SHALL produce an error
 10. FOR ALL default factories, invocation SHALL occur only when field is absent
@@ -264,16 +264,16 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 
 #### Acceptance Criteria
 
-1. THE Validator SHALL treat fields with Optional[T] type as optional by default
-2. THE Validator SHALL treat fields without Optional and without default as required
+1. THE Validator SHALL interpret Optional[T] as nullable. Absence still requires a default or factory
+2. THE Validator SHALL treat every field without a default or factory as required
 3. THE Validator SHALL validate required fields are present before type validation
 4. WHEN a required field is missing, THE Validator SHALL return RequiredFieldError
 5. THE Validator SHALL support exclude_none option to omit None values during serialization
 6. THE Validator SHALL support exclude_unset option to omit fields that were not provided in input
 7. THE Validator SHALL track field set state to distinguish None from missing
 8. THE Validator SHALL support forbid extra fields mode to reject unknown fields
-9. THE Validator SHALL support allow extra fields mode to ignore unknown fields
-10. THE Validator SHALL support strip extra fields mode to remove unknown fields silently
+9. THE Validator SHALL support allow mode to retain unknown fields in typed extra storage and dumps
+10. THE Validator SHALL support ignore mode to omit unknown fields. Strip is a Sweet alias
 
 ### Requirement 15: Error Accumulation and Reporting
 
@@ -281,14 +281,14 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 
 #### Acceptance Criteria
 
-1. THE Validator SHALL accumulate all validation errors rather than failing on first error
-2. THE Validator SHALL return a Result[ValidatedStruct, List[ValidationError]]
-3. THE ValidationError SHALL contain field path, constraint name, error message, and invalid value
+1. THE Validator SHALL accumulate errors up to both count and byte limits, then mark the report truncated
+2. THE Validator SHALL return a Result with a validated value or bounded ValidationReport
+3. THE ValidationError SHALL contain field path, stable code and safe message. Omit supplied values and secrets
 4. THE Validator SHALL format error paths using dot notation (e.g., "user.address.city")
 5. THE Validator SHALL format array index errors (e.g., "items[2].price")
 6. THE Validator SHALL support custom error messages for constraints
-7. THE Validator SHALL support error message templates with field value interpolation
-8. THE Validator SHALL limit error accumulation to prevent DoS from excessive errors (default 100 errors)
+7. THE Validator SHALL support message templates with safe constraint metadata only
+8. THE Validator SHALL limit error accumulation to prevent DoS from excessive errors (default 100 errors or 4 KiB of rendered details, whichever comes first)
 9. THE Pretty_Printer SHALL format validation errors in human-readable and JSON formats
 10. FOR ALL validation runs, the error list SHALL be deterministically ordered by field path
 
@@ -298,11 +298,11 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 
 #### Acceptance Criteria
 
-1. THE Parser SHALL parse JSON strings into untyped intermediate representation
-2. THE Validator SHALL validate intermediate representation against struct schema
+1. THE Parser SHALL parse JSON into a scoped, budgeted representation or directly into declared fields
+2. THE Validator SHALL validate fields against the declared schema
 3. THE Parser SHALL detect and reject malformed JSON before validation
-4. THE Parser SHALL use SIMD instructions for JSON delimiter detection when available
-5. THE Parser SHALL support parsing from String, StringRef, and UnsafePointer buffers
+4. THE Parser SHALL use the framework JSON adapter and enforce byte, nesting and collection limits
+5. THE Parser SHALL support parsing from String, StringSpan and scoped byte spans
 6. THE Parser SHALL handle JSON null values by setting Optional fields to None
 7. THE Parser SHALL validate JSON types match expected field types before coercion
 8. WHEN JSON contains extra fields and forbid mode is active, THE Validator SHALL reject with specific field names
@@ -402,14 +402,14 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 
 1. THE Validator SHALL support alias constraint to specify alternative field names for parsing
 2. THE Validator SHALL support serialization_alias constraint to specify field names for output
-3. THE Validator SHALL accept both canonical field name and alias during parsing
-4. THE Validator SHALL use serialization_alias when converting struct to JSON/YAML
+3. THE Validator SHALL honor validate_by_name and validate_by_alias independently. Reject both disabled
+4. THE Validator SHALL use serialization_alias when by_alias is enabled
 5. THE Validator SHALL support case-insensitive field matching as an option
 6. THE Validator SHALL support automatic snake_case to camelCase conversion
 7. THE Validator SHALL provide populate_by_name mode to accept both alias and canonical name
-8. WHEN multiple aliases map to the same field, THE Compile_Time_Generator SHALL produce an error
-9. THE Validator SHALL validate alias names are valid identifiers
-10. FOR ALL aliased fields, round-trip validation SHALL preserve semantic meaning
+8. AliasChoices SHALL try ordered input alternatives including nested AliasPath entries
+9. THE Validator SHALL accept arbitrary valid wire keys including non-identifier aliases
+10. Require round trips for symmetric aliases. Report asymmetric output keys in schema diffs
 
 ### Requirement 23: Immutable Validated Models
 
@@ -451,7 +451,7 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 
 #### Acceptance Criteria
 
-1. THE Validator SHALL support @computed_field decorator for fields derived from other fields
+1. THE Validator SHALL declare computed fields and their inputs in the schema
 2. THE Validator SHALL invoke computed field functions after all source fields are validated
 3. THE Validator SHALL include computed fields in serialization output
 4. THE Validator SHALL exclude computed fields from parsing input
@@ -586,6 +586,8 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 
 ### Requirement 33: Config File Validation
 
+In the Pydantic Settings profile, use [S1–S5](design.md#settings) for source priority, defaults, unknown fields and decoding. The framework boot policy in item 11 applies to the Sweet profile.
+
 **User Story:** As a developer, I want to validate application config files, so that configuration errors are caught at startup.
 
 #### Acceptance Criteria
@@ -598,9 +600,9 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 6. THE Validator SHALL support nested config validation with section inheritance
 7. THE Validator SHALL provide config merging from multiple sources (file, env vars, CLI args)
 8. THE Validator SHALL validate config at application startup before initialization
-9. WHEN config validation fails, THE Validator SHALL print errors and exit with non-zero code
+9. WHEN config validation fails, return a redacted typed failure. Only an explicit command entry point may print it and exit nonzero
 10. FOR ALL config files, validation SHALL produce type-safe config structs
-11. THE Validator SHALL validate the framework's `@config` struct (master Req 17.9), producing unknown-key boot warnings and `@required` fail-fast — the same engine and one error taxonomy as the config engine's `ConfigError{domain, hint}`; the frozen-config cascade (defaults < .env < OS env < CLI) is validated once at boot before any socket bind — **Amended:** 06-runtime-services §C.3 V-4 / DR-21 (cross-link to C-A2/C-A3)
+11. THE Validator SHALL validate the framework's configuration descriptor (master Req 17.9), producing unknown-key boot warnings and required-field fail-fast — the same engine and one error taxonomy as the config engine's `ConfigError{domain, hint}`; the frozen-config cascade (defaults < .env < OS env < CLI) is validated once at boot before any socket bind — **Amended:** 06-runtime-services §C.3 V-4 / DR-21 (cross-link to C-A2/C-A3)
 
 ### Requirement 34: SIMD-Accelerated String Validation
 
@@ -608,15 +610,15 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 
 #### Acceptance Criteria
 
-1. THE SIMD_Validator SHALL use AVX2 instructions for string length calculation
+1. THE SIMD_Validator SHALL reuse known ASCII byte length and measure vectorized non-ASCII scanning
 2. THE SIMD_Validator SHALL use AVX2 instructions for delimiter detection in parsing
 3. THE SIMD_Validator SHALL use AVX2 instructions for hex digit validation (UUIDs)
 4. THE SIMD_Validator SHALL use AVX2 instructions for email @ symbol detection
 5. THE SIMD_Validator SHALL detect SIMD support at compile-time
 6. WHEN SIMD is unavailable, THE SIMD_Validator SHALL fall back to scalar validation
-7. THE SIMD_Validator SHALL validate 16 characters per instruction with AVX2
-8. THE SIMD_Validator SHALL validate 32 characters per instruction with AVX-512 when available
-9. THE SIMD_Validator SHALL align string buffers for optimal SIMD access
+7. THE SIMD_Validator SHALL handle partial vectors and multibyte code points crossing vector boundaries
+8. THE SIMD_Validator SHALL validate tails without over-reading the input span
+9. THE SIMD_Validator SHALL accept unaligned inputs without mandatory alignment copies
 10. FOR ALL SIMD validations, output SHALL match scalar validation exactly
 
 ### Requirement 35: Zero-Copy String Validation
@@ -625,16 +627,16 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 
 #### Acceptance Criteria
 
-1. THE Validator SHALL use StringRef for zero-copy string validation
+1. THE Validator SHALL use StringSpan for zero-copy string validation
 2. THE Validator SHALL validate strings in-place without copying to temporary buffers
-3. THE Validator SHALL use UnsafePointer views over JSON/YAML buffers
-4. THE Validator SHALL preserve zero-copy strings in validated output structs
+3. THE Validator SHALL obtain views from the scoped buffer owner
+4. THE Validator SHALL borrow only within the input epoch. Escape, transformation and retention require a budgeted copy
 5. THE Validator SHALL support validation over memory-mapped file buffers
 6. THE Validator SHALL bounds-check all buffer accesses to prevent overruns
 7. THE Validator SHALL lifetime-track string references to prevent use-after-free
 8. THE Validator SHALL provide owned string variants for cases requiring persistence
 9. WHEN zero-copy validation completes, THE Validator SHALL have allocated zero bytes for strings
-10. FOR ALL string validations, zero-copy mode SHALL achieve 10x throughput vs copying mode
+10. Measure borrowed and copied paths separately for escaped, plain and retained values
 
 ### Requirement 36: Validation Schema Introspection
 
@@ -653,20 +655,20 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 9. THE Validator SHALL provide schema evolution tools for migration between versions
 10. FOR ALL schemas, introspection SHALL provide complete constraint information
 
-### Requirement 37: Async Validation Support
+### Requirement 37: Nonblocking validation
 
 **User Story:** As a developer, I want async validators that perform I/O, so that I can validate against external systems without blocking.
 
 #### Acceptance Criteria
 
-1. THE Validator SHALL support async validator functions with await syntax
-2. THE Validator SHALL support async root validators for multi-field validation requiring I/O
-3. THE Validator SHALL integrate with Sweet's async event loop for non-blocking validation
-4. THE Validator SHALL validate database uniqueness constraints asynchronously
+1. Keep structural decoding pure. Declare external checks as separate operations with explicit ports. Native await syntax is held under S1.
+2. Run field and whole-model checks requiring I/O only after successful local validation.
+3. Use bounded pending slots and worker completion events.
+4. Treat uniqueness lookups as advisory. The database constraint decides at write time.
 5. THE Validator SHALL validate API key existence by calling external auth services
 6. THE Validator SHALL support timeout constraints for async validators
-7. THE Validator SHALL cancel in-flight async validators when request is cancelled
-8. THE Validator SHALL run independent async validators concurrently
+7. Detach the waiter on cancellation. Retain operation storage until terminal completion.
+8. Bound concurrency and restore declared error order on completion.
 9. WHEN async validation fails, THE Validator SHALL include timeout information in errors
 10. FOR ALL async validations, timeout SHALL be configurable per-validator
 
@@ -812,7 +814,7 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 
 #### Acceptance Criteria
 
-1. THE Validator SHALL support sensitive field marking with @sensitive decorator
+1. THE Validator SHALL record sensitive fields in schema metadata
 2. THE Validator SHALL redact sensitive field values in error messages
 3. THE Validator SHALL redact sensitive field values in validation logs
 4. THE Validator SHALL redact sensitive field values in JSON Schema generation
@@ -846,7 +848,7 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 
 #### Acceptance Criteria
 
-1. THE Validator SHALL provide middleware decorator for Sweet route handlers
+1. THE Validator SHALL provide an explicit route middleware adapter
 2. THE Validator SHALL validate request body against handler schema before handler invocation
 3. THE Validator SHALL validate query parameters against handler schema
 4. THE Validator SHALL validate path parameters against handler schema
@@ -891,14 +893,30 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 9. WHEN migration fails, THE Validator SHALL provide diff showing incompatibility
 10. FOR ALL schema migrations, round-trip migration SHALL preserve semantic meaning (migrate(migrate(x, v1→v2), v2→v1) ~= x)
 
+### Requirement 51 · Behavioral compatibility
+
+Target the entire stable v2 public behavior of Pydantic 2.12.5 and Pydantic Settings 2.12.0 in Mojo. The [port contract](design.md) governs compatibility mode where 1–50 differ. Each public export, option, method and documented submodule behavior needs a named Mojo equivalent, ownership rule, differential case and status. Count unsupported and missing behavior explicitly. Python import or ABI compatibility is outside the runtime contract. Keep the strict Sweet wire profile selectable and disclose each difference.
+
+### Requirement 52 · Settings as typed effects
+
+Use one schema for settings and application data. Require explicit source authority, deterministic precedence, nested merge and provenance, a validated immutable snapshot, and safe replacement on reload. Diagnostic, help, trace, schema and inspection outputs must omit secret contents including on errors. Require tests for every source and disabled capability in [S1–S5](design.md#settings).
+
+### Requirement 53 · Promotion
+
+Track the [pinned public surface](../../../verification/differential/pydantic/surface.json) and [implementation sequence](tasks.md). Expand the inventory for submodules and documented interactions. Block a complete parity claim on any unreviewed difference, missing negative control or skipped mandatory provider. Upstream upgrades require a separate versioned diff of behavior, diagnostics, defaults and schemas.
+
 ## Non-Functional Requirements
 
 ### Performance
 
+These are stretch targets for separate benchmark cases. Measure the input distribution,
+schema shape and baseline. Use the [mixed workload](../sweet-api-framework/implementation-roadmap.md)
+to decide whether a specialization ships.
+
 1. THE Validator SHALL achieve validation throughput of 1M+ simple validations per second per core
 2. THE Validator SHALL add less than 50 microseconds overhead to JSON parsing for typical requests
 3. THE Validator SHALL generate validation code with zero runtime allocation for constraint checks
-4. THE Validator SHALL use SIMD instructions for string validation achieving 10x speedup over scalar code
+4. Report SIMD speedup against the same scalar workload, including short strings and error paths
 5. THE Validator SHALL compile validation schemas in less than 100ms per schema
 6. THE Validator SHALL support validation of 10K+ field structs with sub-millisecond latency
 7. THE Validator SHALL achieve zero-copy validation for 90% of string operations
@@ -913,7 +931,7 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 
 ### Security
 
-1. THE Validator SHALL prevent all forms of injection attacks (SQL, XSS, path traversal, command injection)
+1. THE Validator SHALL enforce declared input constraints. Downstream consumers remain responsible for context-specific encoding, parameter binding and authorization
 2. THE Validator SHALL validate all external inputs before use in security-critical operations
 3. THE Validator SHALL provide constant-time comparison for sensitive fields to prevent timing attacks
 4. THE Validator SHALL sanitize all error messages to prevent information leakage
@@ -938,7 +956,7 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 
 ### Compatibility
 
-1. THE Validator SHALL compile with Mojo 0.26+
+1. THE Validator SHALL use the project Mojo pin in pixi.toml
 2. THE Validator SHALL support x86_64 and ARM64 architectures
 3. THE Validator SHALL integrate with Sweet API framework's Arena allocator
 4. THE Validator SHALL integrate with Mojo ORM's type system

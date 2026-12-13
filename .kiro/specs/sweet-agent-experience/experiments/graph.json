@@ -1,0 +1,18 @@
+{
+  "providers": {
+    "Users": ["Db"],
+    "Db": ["Arena", "Waiter"],
+    "Arena": [],
+    "Waiter": [],
+    "Verifier": [],
+    "Clock": []
+  },
+  "middleware": {"authenticate": ["Verifier"]},
+  "other_operations": {"users.list": ["Users"], "health.read": ["Clock"]},
+  "obligations": {
+    "Users": ["AX-PORT"],
+    "Arena": ["INV-M5"],
+    "Waiter": ["AX-WAITER"],
+    "users.get": ["AX-FAILURE"]
+  }
+}

@@ -1,200 +1,45 @@
-# Getting Started with Sweet Framework
+# Getting started with Sweet
 
-## Prerequisites
+Use Linux x86-64 and Pixi. The repository lockfile supplies Mojo 1.2. Run from the project root.
 
-- **Mojo**: Version 24.5 or later
-- **OS**: Linux (primary), macOS (development)
-- **CPU**: x86_64 with AVX2 (for V2 SIMD features)
-- **RAM**: 4GB minimum
-
-## Installation
-
-### Step 1: Install Dependencies
-
-Run the installation script to install all C library dependencies:
-
-```bash
+```sh
 ./scripts/install-deps.sh
 ```
 
-This will install:
-- libuv (event loop)
-- liburing (io_uring, Linux only)
-- llhttp (HTTP parser)
-- yyjson (JSON parser)
-- c-ares (async DNS)
+## Start a local server
 
-### Step 2: Verify Installation
+The [HTTP example](../examples/week2-http-server/main.mojo) serves the root path on port 8000. It binds 127.0.0.1 by default. Optional positional arguments select a different IPv4 address and port.
 
-Check that everything is installed correctly:
-
-```bash
-# Verify Mojo
-mojo --version
-
-# Verify C libraries
-pkg-config --modversion libuv
-ls vendor/llhttp
-ls vendor/yyjson
-ls vendor/c-ares
+```sh
+pixi run --locked mojo run -I src examples/week2-http-server/main.mojo
 ```
 
-### Step 3: Run Tests
+From another shell run `curl -i http://127.0.0.1:8000/`. Expect a 200 response with the body `Hello from Sweet!`. A missing path returns 404. Stop the process with Ctrl+C. If binding fails check port availability. The worker serves one response at a time, preserves unread requests and renews a ten-second deadline after each persistent reply. A request owns its body bytes. Call `request.text()` only for text payloads. A non-GET method other than HEAD on the example route returns 405. Read [the supported profile](../.kiro/specs/sweet-api-framework/native-migration.md) before using it for other traffic.
 
-Test the FFI wrappers:
+## Explore the compiled example
 
-```bash
-# Test libuv FFI
-mojo run tests/test_ffi_libuv.mojo
-
-# Test llhttp FFI
-mojo run tests/test_ffi_llhttp.mojo
-
-# Test yyjson FFI
-mojo run tests/test_ffi_yyjson.mojo
+```sh
+build/sweet discover --json
+build/sweet check --json
+build/sweet inspect users.get --json
+verification/sweet effects users.get
 ```
 
-## Quick Start
+This offline command projects an example declaration. It does not inspect arbitrary applications. For verification profiles, counterexamples, external tool setup and testing see [the runbook](../verification/README.md). For implementation work see [the spec index](../.kiro/specs/README.md).
 
-### Hello World Example
+## Native build and capability checks
 
-Create `my_app.mojo`:
+The installer builds `build/sweet`. Rebuild after editing sources with `pixi run --locked build-sweet`. For a one-off invocation use `pixi run --locked sweet check --json`. Run from the checkout root. The command scans direct imports and OS calls in the framework source. SW301 reports the file and line for a prohibited dependency. `build/sweet check --require tls --json` deliberately returns a nonzero status and SW302. Read JSON on stdout. Compiler or runtime messages can appear on stderr.
 
-```mojo
-from sweet import Application, ServerConfig
+## Standalone outbound diagnostics
 
-fn hello_handler(request: HttpRequest, params: RouteParams) raises -> Result[HttpResponse, Error]:
-    var response = HttpResponse(200)
-    response.body = "Hello, Sweet!"
-    return Ok(response)
+Build once and use the running HTTP example from another shell.
 
-fn main() raises:
-    var config = ServerConfig(
-        host="0.0.0.0",
-        port=8000,
-        num_workers=1
-    )
-    
-    var app = Application(config)
-    app.route("/", HttpMethod.GET, hello_handler)
-    app.run()
+```sh
+pixi run --locked mojo build -I src tools/transport/main.mojo -o build/transport
+build/transport get http://127.0.0.1:8000/
 ```
 
-Run it:
+Use `build/transport dns RESOLVER_IP A HOST` or `AAAA` with an explicitly chosen recursive server. For HTTP names pass its IPv4 address after the URL. Only plain HTTP with one fixed body, no automatic redirects, no automatic retries and no connection reuse is available. The synchronous driver waits on epoll and must run outside the worker. Use `exchange` in [protocol.mojo](../src/sweet/client/protocol.mojo) for arbitrary response bytes. The high-level client returns UTF-8 text.
 
-```bash
-mojo run my_app.mojo
-```
-
-Test it:
-
-```bash
-curl http://localhost:8000/
-# Output: Hello, Sweet!
-```
-
-## Development Workflow
-
-### 1. Write Code
-
-Edit files in `src/sweet/`
-
-### 2. Run Tests
-
-```bash
-mojo test
-```
-
-### 3. Benchmark
-
-```bash
-# Install wrk
-sudo apt install wrk
-
-# Run benchmark
-wrk -t4 -c100 -d30s http://localhost:8000
-```
-
-### 4. Profile
-
-```bash
-# Memory profiling
-valgrind --leak-check=full mojo run my_app.mojo
-
-# CPU profiling
-perf record mojo run my_app.mojo
-perf report
-```
-
-## Project Structure
-
-```
-sweet/
-├── src/sweet/           # Framework source code
-│   ├── ffi/            # FFI wrappers for C libraries
-│   ├── http/           # HTTP request/response
-│   ├── routing/        # Router implementation
-│   ├── memory/         # Arena allocator
-│   ├── core/           # Result monad, error types
-│   └── ...
-├── tests/              # Test files
-├── examples/           # Example applications
-├── docs/               # Documentation
-├── scripts/            # Utility scripts
-└── vendor/             # Third-party C libraries
-```
-
-## Next Steps
-
-- Read [Week 1-4 Tasks](week-1-4-tasks.md) for detailed development plan
-- Read [Implementation Roadmap](../.kiro/specs/axiom-api-framework/implementation-roadmap.md) for full V1-V3 plan
-- Check [TODO](todo.md) for current priorities
-
-## Troubleshooting
-
-### Can't load shared library
-
-**Problem**: `Failed to load libuv library`
-
-**Solution**:
-```bash
-# Add to LD_LIBRARY_PATH
-export LD_LIBRARY_PATH=/usr/local/lib:$LD_LIBRARY_PATH
-
-# Or install to system location
-sudo ldconfig
-```
-
-### Mojo compiler errors
-
-**Problem**: Syntax errors or type errors
-
-**Solution**:
-- Check Mojo version: `mojo --version`
-- Update to latest: Follow Mojo installation guide
-- Check syntax against Mojo documentation
-
-### Low performance
-
-**Problem**: < 10K RPS in benchmarks
-
-**Solution**:
-- Profile with perf: `perf record -g mojo run my_app.mojo`
-- Check for blocking calls
-- Verify FFI overhead is minimal
-- Ensure release build (not debug)
-
-## Getting Help
-
-- **Documentation**: See `docs/` directory
-- **Examples**: See `examples/` directory
-- **Issues**: Check existing issues or create new one
-- **Discussions**: Join community discussions
-
-## Contributing
-
-See [CONTRIBUTING.md](../CONTRIBUTING.md) for guidelines.
-
-## License
-
-See [LICENSE](../LICENSE) for details.
+`build/transport pg-trusted-loopback PORT USER DATABASE` sends a read-only current-database query to an explicitly trusted PostgreSQL development peer at 127.0.0.1. There is no credential or TLS support. Keep existing database access controls in place. Only use a disposable peer that already permits the connection. These diagnostics never start a peer themselves.

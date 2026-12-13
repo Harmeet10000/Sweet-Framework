@@ -1,6 +1,7 @@
 # Shared runtime owner for logger pipeline state.
 
-from std.memory import Pointer, alloc, Layout
+from std.memory import Pointer
+from sweet.memory.shared import new_cell, drop_cell
 
 from sweet.logging.config import LogConfig
 from sweet.logging.queue import LogQueue
@@ -23,9 +24,7 @@ struct LoggerCore(Copyable):
     var state: Pointer[LoggerCoreState, MutUntrackedOrigin]
 
     def __init__(out self, config: LogConfig = LogConfig()):
-        var allocation = alloc(Layout[LoggerCoreState](count=1))
-        self.state = allocation^.unsafe_leak()
-        self.state.unsafe_write(LoggerCoreState(config))
+        self.state = new_cell(LoggerCoreState(config))
 
     def __init__(out self, *, copy: Self):
         self.state = copy.state
@@ -34,8 +33,7 @@ struct LoggerCore(Copyable):
     def __deinit__(deinit self):
         self.state[].ref_count -= 1
         if self.state[].ref_count == 0:
-            self.state.unsafe_deinit_pointee()
-            self.state.unsafe_free()
+            drop_cell(self.state)
 
     def add_sink(mut self, sink: LogSink):
         self.state[].worker.add_sink(sink)

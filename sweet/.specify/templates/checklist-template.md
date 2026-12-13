@@ -64,12 +64,19 @@
 
 - [ ] CHK014 Does every non-trivial claim cite .kiro/specs/ or docs/research/ (number + section)?
 - [ ] CHK015 Are numbers labeled [measured] / [est.] / [design] with basis?
-- [ ] CHK016 Are pending-ratification decisions (pin migration, Flare verdict) labeled PENDING RATIFICATION wherever referenced?
+- [ ] CHK016 Do the plan and dependency record preserve the ratified pin and Flare study scope?
 
 ## Toolchain Vocabulary Currency *(sweet constitution I)*
 
 - [ ] CHK017 Do artifacts use verified Mojo 1.x vocabulary (def; (imm)/mut/var/out/deinit/ref; Pointer; StringSpan; alloc(Layout)) with no stale 0.26-era spellings?
-- [ ] CHK018 Are experimental toolchain guarantees labeled version-dependent rather than promised as stable?
+- [ ] CHK018 Does each required Modular API, including every member and indirect use, have a stable marker on the reviewed pin? Is all work without evidence held under S1?
+
+## Agent experience *(sweet constitution XIV)*
+
+- [ ] CHK019 Does the change identify affected operations, invariant owners and conservative fallback for unknown impact?
+- [ ] CHK020 Do CLI, documentation and editor facts agree with the declaration, including failures, ownership and unsupported capabilities?
+- [ ] CHK021 Are checks reproducible offline, proposed edits revision-bound and traces redacted with external effects isolated?
+- [ ] CHK022 Are correctness, context, time, edits, runtime cost and missing evidence reported per `.kiro/specs/sweet-agent-experience/agent-evaluations.md`?
 
 ## Notes
 

@@ -1,27 +1,12 @@
-# Week 2 - Simple HTTP Server Example
-# This is a minimal example to test our HTTP server implementation
-
+"""Serve the HTTP example locally. Supply a bind address to opt into wider access."""
+from std.sys import argv
 from sweet.server.http import create_simple_server
-
-def run_example() raises Error:
-    print("=== Week 2: HTTP Server Example ===\n")
-    
-    # Create HTTP server
-    print("Creating HTTP server on 0.0.0.0:8000...")
-    var server = create_simple_server("0.0.0.0", 8000)
-    
-    print("Starting server...")
-    print("Test with: curl http://localhost:8000/")
-    print("Press Ctrl+C to stop\n")
-    
-    # Run the server (blocking)
-    server.run()
 
 
 def main() raises:
-    # Mojo 1.2: main() may only raise the builtin Error, so the sweet
-    # Error raised by the framework is converted to its message here.
-    try:
-        run_example()
-    except e:
-        raise String(e)
+    var args = argv()
+    var host = String(args[1]) if len(args) > 1 else "127.0.0.1"
+    var port = Int(args[2]) if len(args) > 2 else 8000
+    print("Starting HTTP example on", host, port)
+    var server = create_simple_server(host, port)
+    server.run()

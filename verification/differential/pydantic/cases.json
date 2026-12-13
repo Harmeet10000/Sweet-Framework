@@ -1,0 +1,78 @@
+{
+  "deep": {
+    "name": "override",
+    "port": 2
+  },
+  "init": 7,
+  "left": 1,
+  "merged": {
+    "name": "keep",
+    "port": 2
+  },
+  "precedence": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+  ],
+  "record-0": [
+    [
+      "missing",
+      [
+        "value"
+      ]
+    ]
+  ],
+  "record-1": [
+    {
+      "count": 1,
+      "value": null
+    },
+    {
+      "value": null
+    },
+    [
+      "value"
+    ]
+  ],
+  "record-2": [
+    {
+      "count": 1,
+      "spare": true,
+      "value": 2
+    },
+    {
+      "spare": true,
+      "value": 2
+    },
+    [
+      "spare",
+      "value"
+    ]
+  ],
+  "record-3": [
+    {
+      "count": 1,
+      "value": 0
+    },
+    {
+      "count": 1,
+      "value": 0
+    },
+    [
+      "count",
+      "value"
+    ]
+  ],
+  "record-4": [
+    [
+      "int_parsing",
+      [
+        "value"
+      ]
+    ]
+  ],
+  "smart": "1"
+}

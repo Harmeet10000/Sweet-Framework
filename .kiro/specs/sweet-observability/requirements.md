@@ -168,7 +168,7 @@ The spec supersedes master-spec Req 24's eight bullets (Req 24 becomes a pointer
 
 #### Acceptance Criteria
 
-1. THE Trace_Context SHALL be a fixed-size value type (16-byte trace id, 8-byte span id, 1-byte flags) carried explicitly in the request context (master-spec Model 1 `TraceContext` field); no ambient/global propagation state
+1. THE Trace_Context SHALL be a fixed-size value type (16-byte trace id, 8-byte span id, 1-byte flags) carried explicitly in the request context (master design, RequestContext); no ambient/global propagation state
 2. THE Trace_Context SHALL be copyable without heap allocation
 
 ### Requirement T2: traceparent Parsing
@@ -251,6 +251,9 @@ The spec supersedes master-spec Req 24's eight bullets (Req 24 becomes a pointer
 1. WHEN trace context exists in the request context, THE Logger SHALL attach `trace_id` and `span_id` to every request-path log line (single source of truth: the request context)
 2. THE access-log record SHALL include `request_id`; WHEN no external request id was supplied, `request_id` SHALL equal the trace id hex
 
+3. Attach a stable operation ID from the same build table used by inspect. Use a bounded unmatched sentinel before routing. Never use raw paths, trace IDs, failure messages or input values as metric dimensions.
+4. Count exactly one terminal outcome per operation (success, expected failure, defect or interruption). Record late completion, saturation and exporter drops separately. Preserve emitted bytes across immediate arena reuse and test that no late callback changes the earlier outcome.
+
 ### Requirement T9: Tail Sampling Boundary
 
 **User Story:** As an operator, I want tail sampling delegated to external collectors, so that sweet never buffers whole traces in memory under load.
@@ -269,7 +272,7 @@ The spec supersedes master-spec Req 24's eight bullets (Req 24 becomes a pointer
 
 #### Acceptance Criteria
 
-1. Heavy tracing tiers (full payload capture, per-span attribute enrichment, exporter-side batching beyond the ring) SHALL be subscriber-gated: their cost SHALL be zero when no subscriber is attached (R8b F-L6)
+1. Heavy tracing tiers (attribute enrichment and exporter batching beyond the ring) SHALL skip construction without subscribers. A subscriber alone never authorizes payload capture. Redact before copying to a slot (R8b F-L6)
 2. THE per-core Span_Ring SHALL remain the always-on tier; subscriber-gated tiers SHALL layer on top of it, not replace it (R8b §4 principle 6)
 3. THE framework SHALL NOT emit client spans for loopback or admin-socket calls (R8a §3.6.4; Platformatic's `.plt.local` skip precedent)
 4. WHEN no subscriber is attached to a gated tier, attaching and detaching SHALL be possible at runtime without allocation on the request path

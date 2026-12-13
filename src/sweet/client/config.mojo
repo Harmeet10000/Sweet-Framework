@@ -23,7 +23,7 @@ struct ClientConfig(Copyable):
         max_pipelined_requests: Int = 4,
         enable_pipelining: Bool = False,
         enable_http2: Bool = False,
-        follow_redirects: Bool = True,
+        follow_redirects: Bool = False,
     ):
         self.connect_timeout_ms = connect_timeout_ms
         self.request_timeout_ms = request_timeout_ms

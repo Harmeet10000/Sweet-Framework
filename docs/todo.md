@@ -18,6 +18,56 @@
 - [x] Create test files
 - [x] Documentation
 
+## EXPANDED SCOPE — FORMAL-METHODS-DRIVEN SIMPLIFICATION (target: 100x faster)
+
+**Rationale (Flare as reference).** A Mojo networking/API framework has four layers where formal methods pay: protocol state machines and codecs (Lean 4 — prove RFC conformance, rule out invalid transitions and abstract buffer overruns), concurrency and reactor design (TLA+/PlusCal — TLC finds interleaving bugs tests never hit), higher-level API semantics (request lifecycle, router/middleware composition, streaming, error handling — "every request eventually gets a response or clean cancellation"), and ownership/lifetime contracts (Lean, especially at FFI boundaries). Start with small TLA+/PlusCal models for the concurrent core, Lean for protocol codecs, implement in Mojo only after the design stabilises, then validate real traces against the model. Formal methods will not write high-performance Mojo or a complete FastAPI-style surface; they buy confidence in the hardest parts. The investment pays under high load and reliability requirements.
+
+### Three headline goals
+
+- [ ] **Delete half the codebase without breaking anything** — every deletion must be covered by an invariant or property test that survives it.
+- [ ] **Turn every bug we've ever fixed into a property test** — no bugfix closes until a regression property exists; `git log --oneline --grep=fix` is the source list.
+- [ ] **Find all implicit invariants, formally prove them or find counterexamples** — then turn every invariant into a property test; an invariant that is neither proved nor tested stays explicitly open with its counterexample.
+
+### Where each tool applies here
+
+- **Lean 4**: llhttp-facing HTTP/1.1 parser contract, header/body/path/query limits, WebSocket framing, future HPACK/QPACK, QUIC and TLS handshakes. Model the state machine, prove the RFC property, keep the proof next to the design.
+- **TLA+/PlusCal**: thread-per-core reactor, task queue, connection lifecycle, cancellation, graceful drain, SO_REUSEPORT accept path. Check: no two workers own one connection; cancellation always respected; no lost requests or double responses; graceful drain terminates; no starvation under load.
+- **Property tests**: request lifecycle, middleware ordering, router/extractor contracts, cache invalidation, error paths, every historical bug, and every invariant in the register — the executable bridge between the proved model and the Mojo code.
+- **Trace validation**: after implementation, check real execution traces are allowed by the TLA+ model. Re-run models whenever concurrency or protocol handling changes.
+
+### Invariants → property tests (default rule)
+
+- Every invariant gets a property test. The proof covers all states of the model; the property test samples the implementation and catches drift from that model.
+- Generators are derived from the invariant's domain, never from the implementation's output. Shrinking enabled, seed recorded, failing case reproducible.
+- A property is not done until it fails on at least one known bad implementation or historical bug — otherwise it may be tautological.
+- Proof alone is enough only for invariants enforced by Mojo's type/ownership system or compile-time constants; add a property anyway if the contract crosses an FFI boundary.
+- Invariants that cannot be fuzzed cheaply (kernel states, resource exhaustion) get a debug-build assertion plus a model-checking result, and are marked as such in the register.
+
+### Workflow
+
+1. Write the smallest model for the subsystem before touching Mojo.
+2. Run TLC or the Lean checker; fix the design on counterexample, not the code.
+3. Make the minimal Mojo change and delete the code it replaces.
+4. Add the property test that would have caught the original bug or enforced the invariant.
+5. Delete until the properties still pass — deletion is the performance lever: every removed branch, allocation, and indirect call is hot-path headroom toward the 100x target.
+6. Benchmark against a recorded baseline (`wrk -t4 -c100 -d30s http://localhost:8000/`), recording throughput and p50/p99. 100x is a target to measure, not a claim.
+
+### Scope map to existing deferred items
+
+- item 12 (edge cases / where things fail) → customer edge categories plus counterexample search
+- items 26–33 (standard library, security) → prove security invariants before widening the surface
+- item 43 (zero-cost FFI) → prove ownership/lifetime contracts at each FFI boundary first
+- item 77 (SO_REUSEPORT) → TLA+ model of the accept path before implementation
+- items 34–39 (MLIR preemption / reductions / scheduling) → model scheduling invariants before injecting passes
+
+### Definition of done
+
+- [ ] Half the current LOC removed, all property tests green
+- [ ] Every historical fix has a named property test
+- [ ] Invariant register: each invariant proved, tested, or explicitly open with a counterexample
+- [ ] Every invariant in the register has a property test with recorded generators and seeds (or an explicit reason it cannot be fuzzed)
+- [ ] Baseline vs current benchmark recorded, 100x status stated honestly
+
 ## DEFERRED TO LATER VERSIONS
 
 4. add future support for pattern matching when it comes to mojo (V2+)

@@ -2,6 +2,11 @@
 
 ## Overview
 
+**Release scope.** Follow [N1](../sweet-api-framework/native-migration.md). Build HTTP/1.1,
+Mojo DNS and identity encoding first. HTTP/2, TLS, compression and their tests apply only
+when the corresponding Mojo capability passes its gate. Reject unsupported requests
+before sending bytes. Never advertise unavailable protocols or codecs.
+
 This design enhances the Sweet web framework with production-grade HTTP client and structured logging components implemented in Mojo. The design leverages Mojo's performance features (SIMD, compile-time optimizations, zero-cost abstractions) while maintaining simplicity and composability.
 
 ### Key Components
@@ -19,7 +24,7 @@ This design enhances the Sweet web framework with production-grade HTTP client a
 **Logger Stack:**
 - **Logger**: High-level structured logging API
 - **LogWorker**: Background worker processing log messages asynchronously
-- **LogQueue**: Lock-free SPMC queue for log message passing
+- **LogQueue**: Lock-free per-core SPSC ring for log message passing
 - **LogSink**: Trait-based abstraction for log destinations
 - **LogSerializer**: Zero-allocation JSON serialization using arena allocators
 - **LogSampler**: Sampling logic for high-throughput scenarios
@@ -96,7 +101,7 @@ graph TD
 
 **Key Architectural Decisions:**
 
-1. **Lock-Free Queue**: SPMC (Single Producer Multiple Consumer) queue for async logging
+1. **Lock-Free Queue**: per-core SPSC ring for async logging
 2. **Arena Allocation**: Per-thread arena for zero-allocation log formatting
 3. **Background Worker**: Dedicated thread processes queue and writes to sinks
 4. **Trait-Based Sinks**: Easy to add custom destinations (databases, cloud services)
@@ -109,40 +114,14 @@ graph TD
 
 #### HTTPClient
 
-```mojo
-struct HTTPClient:
-    """High-level HTTP client with sync and async APIs."""
-    
-    var pool: ConnectionPool
-    var dns_resolver: DNSResolver
-    var retry_policy: RetryPolicy
-    var interceptors: List[Interceptor]
-    var config: ClientConfig
-    
-    fn __init__(inout self, config: ClientConfig):
-        """Initialize client with configuration."""
-        
-    fn get(self, url: String) raises -> Response:
-        """Synchronous GET request."""
-        
-    fn post(self, url: String, body: String) raises -> Response:
-        """Synchronous POST request."""
-        
-    async fn get_async(self, url: String) -> Result[Response, Error]:
-        """Asynchronous GET request."""
-        
-    async fn post_async(self, url: String, body: String) -> Result[Response, Error]:
-        """Asynchronous POST request."""
-        
-    fn request(self, req: Request) raises -> Response:
-        """Execute arbitrary request synchronously."""
-        
-    async fn request_async(self, req: Request) -> Result[Response, Error]:
-        """Execute arbitrary request asynchronously."""
-        
-    fn add_interceptor(inout self, interceptor: Interceptor):
-        """Register request/response interceptor."""
-```
+Design one submission path for GET, POST and arbitrary requests. Transfer the
+owned request and deadline to the originating shard. Return an immediate failure
+or a generation-stamped ticket. Reserve capacity for exactly one terminal result
+before enqueueing. A full shard refuses without acquiring a connection. Cancellation
+detaches the waiter and the owner drains or discards the transport before reuse.
+A non-worker synchronous caller can wait on its own completion. The worker never
+parks. Native coroutine syntax waits for [S1](../sweet-api-framework/mojo-stability.md).
+The existing standalone driver has no shared worker submission path.
 
 #### ConnectionPool
 
@@ -247,6 +226,11 @@ struct HTTP2Handler(ProtocolHandler):
 
 
 #### DNSResolver
+
+The cache fronts the [Mojo resolver](../sweet-api-framework/native-migration.md#dns-and-reactor).
+Keep query state in the reactor. Keys include resolver configuration, class, normalized
+name and applicable query type. The hostname-only sketches below omit those fields.
+A deadline bounds both UDP and TCP attempts. A cancelled waiter cannot publish a result.
 
 ```mojo
 struct DNSResolver:
@@ -384,7 +368,7 @@ struct Logger:
 
 ```mojo
 struct LogQueue:
-    """Lock-free SPMC queue for log messages."""
+    """Lock-free per-core SPSC ring for log messages."""
     
     var buffer: UnsafePointer[LogEntry]
     var capacity: Int
@@ -602,7 +586,7 @@ struct DNSEntry:
     var addresses: List[IPAddress]
     var ttl: Duration
     var cached_at: Timestamp
-    var negative: Bool  # True for failed lookups
+    var negative: Bool  # True for eligible NXDOMAIN or NODATA
     
     fn is_expired(self) -> Bool:
         """Check if entry has exceeded TTL."""
@@ -769,7 +753,9 @@ struct LogConfig:
 
 #### Property 17: DNS Negative Caching
 
-*For any* hostname that fails to resolve, the failure should be cached and subsequent lookups within the TTL period should return the cached failure without performing a new DNS query.
+An eligible negative answer applies only to its exact cache scope until expiry.
+A transient failure or cancellation leaves subsequent queries free to resolve.
+Validate each case with a manual clock and a scripted nameserver.
 
 **Validates: Requirements 6.6**
 
@@ -1065,7 +1051,7 @@ fn test_connection_pool_isolation():
 - Test cache hit/miss with specific hostnames
 - Test TTL expiration with known timestamps
 - Test LRU eviction with specific access patterns
-- Test negative caching with failed lookups
+- Test eligible negative answers separately from transient failures
 
 **Retry Logic Tests**:
 - Test exponential backoff calculation with specific attempts

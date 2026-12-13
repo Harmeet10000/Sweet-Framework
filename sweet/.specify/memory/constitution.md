@@ -24,17 +24,40 @@ Sync Impact Report:
 - Modified principles: none. Removed principles: none.
 - Templates requiring updates: none (release governance, not artifact-mandated sections; the spec/plan/tasks/checklist overrides are unaffected).
 - Follow-up TODOs: none new.
+- Version change: 2.1.0 → 3.0.0 (2026-12-12). Redefines VII and the fallback rule in VIII.
+- N1 requires a Mojo runtime and libraries. OS interfaces and isolated verification tools remain allowed.
+- Updated dependency standards, decision precedence and the plan override. Reviewed spec, tasks
+  and checklist templates. They contain no incompatible dependency defaults.
+- Follow-up remains open in .kiro/specs/sweet-api-framework/native-migration.md.
+- Version change: 3.0.0 → 3.1.0 (2026-12-12). Added Principle XIV, Agentic Experience.
+- Updated the specification, plan, tasks and checklist templates and master Req 22.
+- AX experiments demonstrate feasibility. Shipping tools and agent evaluations remain open.
+- Version change: 3.1.0 → 3.2.0 (2026-12-13). Expanded Principle I under S1.
+- Propagated marker review and held work to all four templates and master Req 27.
+- The bootstrap remains available for study. Its unmarked dependencies block release.
 -->
 
 # Sweet Constitution
 
-**Project:** sweet — a systems-level, batteries-included HTTP API framework in Mojo (thread-per-core, io_uring-primary reactor, arena-based memory architecture).
+**Project:** sweet — a systems-level, batteries-included HTTP API framework in Mojo (thread-per-core, Mojo reactor, arena-based memory architecture).
 **Supremacy:** This constitution governs all Spec Kit artifacts generated for sweet (`/speckit.specify`, `/speckit.plan`, `/speckit.tasks`, `/speckit.checklist`, `/speckit.analyze`, `/speckit.implement`). Sweet's research program (`docs/research/`) and its established specs (`.kiro/specs/`) take precedence over any generic Spec Kit default whenever the two conflict (Principle IX).
 
 ## Core Principles
 
 ### I. Verified Toolchain & Current Vocabulary
 All artifacts MUST target the verified Mojo toolchain — **Mojo 1.2.0 stable (released 2026-10-22, MAX 26.7), verified by docs/research/01-mojo-toolchain-verification.md** — and MUST use current 1.x vocabulary: `def` (`fn` is deprecated since 1.0.0b1); argument conventions `(imm)` default / `mut` / `var` / `out` / `deinit` / `ref` with the `^` transfer sigil (`borrowed`/`inout` and `-> T^` are invalid); unified `Pointer` (no `UnsafePointer`); immutable `StringSpan` (`MutStringSpan` removed in 1.2.0); `alloc(Layout[T](count=...)) -> Allocation[T]` with `dealloc(allocation^)` (count-based `alloc(count)` is deprecated); `Array` (not `InlineArray`); `length` (not `size`). Artifacts MUST NOT resurrect stale 0.26-era spellings found in older specs or plans. Compile-time guarantees that are experimental in the verified toolchain (e.g., interior-origin reference-invalidation diagnostics) MUST be labeled version-dependent and MUST NOT be claimed as stable guarantees. The repo's pixi pin migration (nightly → stable channel) was **RATIFIED by the owner on 2026-11-28** (DR-01) and is applied on disk [verified: pixi.toml `mojo = ">=1.2.0,<1.3.0"`, stable `conda.modular.com/max` channel]; artifacts MUST reflect the ratified pin as current. Rationale: specs are the only place some APIs are "specified"; stale vocabulary makes implementation agents write deprecated code (docs/research/01 §3, docs/research/03 F7).
+
+**S1 · Stable feature admission (NON-NEGOTIABLE).** The stable channel alone cannot
+establish API stability. [Modular](https://mojolang.org/docs/api-docs/stability/)
+marks individual members independently. Require stable released language semantics
+and an upstream stable marker for every required Modular API, including implicit and
+transitive uses, basic operations, tooling, generated code and OS bindings. Hold
+implementation, spikes and promotion if evidence is absent. No exceptions for
+existing dependencies. Preserve existing artifacts for observation. Continue design
+and isolated formal work under [Req 27 and S1](../../../.kiro/specs/sweet-api-framework/mojo-stability.md).
+A stable release permits review. Only a compatible reviewed pin and full marker
+inventory permit implementation. This rule supersedes label-only treatment of
+experimental guarantees and applies to every fallback.
 
 ### II. Explicit Memory Ownership (NON-NEGOTIABLE)
 Memory management is a first-class design concern, never an afterthought. Every artifact that touches data lifetimes MUST state an ownership contract: **who owns each value, which allocation tier it comes from, when it is freed, and what happens on error and cancellation paths.** The memory law (docs/research/02-memory-architecture.md, INV-M1..M8) is binding on all designs:
@@ -60,17 +83,19 @@ Observability never breaks the zero-alloc hot path and is never optional. Every 
 ### VI. Explicit Control Over Runtime Magic
 Hard parts MUST be visible and tunable, not hidden. Every automatic behavior (pipelining depth, write coalescing/flush points, batching linger, sampling, restart behavior, admission control) MUST be exposed as a named configuration knob with declared defaults AND a standing metric that makes its effect observable (docs/research/08a T2/T6; docs/research/08b principle-9 validation). Designs MUST be systems-level, debuggable, and maintainable over "framework magic": no ambient per-request state (TraceContext lives in `RequestContext`; no AsyncLocalStorage-equivalent), no runtime type patching, no string-keyed runtime resolution on the request path (comptime DI resolution is mandatory; boot-time registries are drained at `init` completion — docs/research/08a §3.3), and no hidden allocation paths. The corollary of the Platformatic/Watt evidence: every "magic" becomes a named knob with a metric attached.
 
-### VII. Near-Zero Dependencies for Core Clients
-Core clients (HTTP client, PG wire protocol client, future brokers) MUST be **near-zero-dependency**: stdlib-only architecture by default, with exceptions allowed only per measured hot spot, behind one seam, with the measured win documented (docs/research/08b principle-4 verdict — the honest bar, per the @platformatic/kafka precedent where one native CRC32C exception was the single biggest win). Vendored C libraries (llhttp, yyjson, c-ares; system libuv/liburing) follow the implementation roadmap's borrow list and MUST remain pinned and auditable. New external dependencies in framework code REQUIRE a written justification: what it buys, what it costs (memory, audit surface, bus factor), and what seam contains it.
+### VII. Mojo Runtime and Libraries (NON-NEGOTIABLE)
+All shipped Sweet runtime code, libraries, adapters and fallbacks MUST use Mojo. Prefer native APIs on the verified pin and implement missing functionality fully in Mojo. Only reviewed OS interfaces behind private platform modules and the pinned toolchain's required runtime support are allowed. This applies transitively to generated code, static and dynamic links, optional features and helper processes. A benchmark cannot waive this requirement.
 
-### VIII. Protocol-Level Performance First; Borrow Behind Traits
-Optimize the wire protocol before adding abstraction layers (docs/research/08b §4 principle 1 — the strongest-supported principle in the corpus). Full pipelining is a **bounded-in-flight queue discipline, not a flag**: depth is bounded (per-protocol), responses are correlated, and per-unit error boundaries (Sync-terminated units) isolate mid-batch failures (docs/research/08b F-L1). Write coalescing is a scheduled flush with a tunable flush point and a self-measuring coalescing ratio (`writes/flushes`). When borrowing, wrap behind a trait seam with the old implementation retained as fallback: V1 ships `LlhttpParser` behind `trait HttpParser`; a native SIMD parser is a V2 candidate gated on differential fuzzing + a measured ≥10% p50 win (docs/research/04 F1). HTTP/1.1 pipelining is opt-in and default-off (docs/research/04 F2); the PG native wire protocol implements pipelining with per-query Sync error boundaries (docs/research/08b §3.2). Every wire-protocol client carries defensive correlation checks (opaque token / correlation ID / epoch) that convert silent desync into loud failure (docs/research/08b F-L8).
+The owner selected this boundary on 2026-12-12. The existing server imports and dynamic loaders make a link-only check insufficient. Each release MUST pass the source, build, package and runtime checks in [decision N1](../../../.kiro/specs/sweet-api-framework/native-migration.md#release-audit). Build and verification tools may use other languages in isolation. Applications MUST build and run without separate verification tools.
+
+### VIII. Protocol-Level Performance and Mojo Fallbacks
+Optimize the wire protocol before adding abstraction layers (docs/research/08b §4 principle 1 — the strongest-supported principle in the corpus). Full pipelining is a **bounded-in-flight queue discipline, not a flag**: depth is bounded (per-protocol), responses are correlated, and per-unit error boundaries (Sync-terminated units) isolate mid-batch failures (docs/research/08b F-L1). Write coalescing is a scheduled flush with a tunable flush point and a self-measuring coalescing ratio (`writes/flushes`). Use a scalar Mojo HTTP/1.1 parser behind HttpParser after the N1 correctness gate. Keep scalar as the reference and fallback for optional Mojo SIMD. Apply [G-PARSE](../../../.kiro/specs/sweet-api-framework/implementation-roadmap.md#freeze-gates-and-choices) before promoting an optimization. HTTP/1.1 pipelining is opt-in and default-off (docs/research/04 F2); the PG native wire protocol implements pipelining with per-query Sync error boundaries (docs/research/08b §3.2). Every wire-protocol client carries defensive correlation checks (opaque token / correlation ID / epoch) that convert silent desync into loud failure (docs/research/08b F-L8).
 
 ### IX. Evidence-Anchored Decisions & Research Precedence
 Every non-trivial design claim in a Spec Kit artifact MUST cite its evidence: a `.kiro/specs/` requirement/design section, a `docs/research/` report (by number and section, e.g. `docs/research/02 §3.2`), or a labeled primary source. Numbers MUST be labeled `[measured]`, `[est.]`, or `[design]` with their basis. **Research findings and `.kiro` conventions supersede generic Spec Kit defaults** and this constitution's own defaults only via its amendment procedure. Foundation-level decisions cite the research program's verdicts; decisions that are PENDING owner ratification MUST be labeled "pending ratification" wherever referenced (see Ratification Status below) and MUST NOT be restated as settled policy by downstream artifacts. Generated artifacts are DRAFTS until reviewed against the research findings; generic or under-specified sections MUST be rejected and rewritten, not merged silently.
 
 ### X. Code Quality & Debuggability
-All code MUST prioritize readability, explicit typing, and single-responsibility functions over cleverness. In a systems framework, debuggability is part of quality: failure paths are explicit (`Result`, not raises, on the request hot path where budgets demand it), invariants are named (INV-*/P-* numbering carried from research into design docs), and every component exposes enough state to diagnose it from the admin surface (lifecycle state, queue depths, pool gauges). Unsafe constructs (`Pointer` derefs, FFI boundaries) MUST be isolated behind named, documented seams (e.g., `sweet.memory` as the single std.memory import point). Linting and formatting MUST run before completion.
+All code MUST prioritize readability, explicit typing, and single-responsibility functions over cleverness. In a systems framework, debuggability is part of quality: failure paths are explicit (`Result`, not raises, on the request hot path where budgets demand it), invariants are named (INV-*/P-* numbering carried from research into design docs), and every component exposes enough state to diagnose it from the admin surface (lifecycle state, queue depths, pool gauges). Unsafe constructs (`Pointer` derefs, OS ABI boundaries) MUST be isolated behind named, documented seams (e.g., `sweet.memory` as the single std.memory import point). Linting and formatting MUST run before completion.
 
 ### XI. Verification & Testing Standards
 Tests MUST be written for all critical business logic and new features prior to merging; verification MUST precede implementation ("evidence before assertions" — carried from v1). Beyond unit/integration coverage, sweet adds: **property tests** for memory and protocol state machines (pool high-water convergence, no-double-return ring discipline, mid-pipeline failure isolation), **fault injection** on error/cancellation paths (the completion path must be proven identical for success, error, and cancellation), an **allocation-counting harness** as the CI regression gate (0 new allocations on the reference workload), and **variance-gated benchmarks** (Principle IV). Debug-build memory checks (canaries, poisoning, epoch checks) MUST exist for arena discipline and MUST compile out to zero cost in release.
@@ -81,18 +106,39 @@ Features MUST start with the simplest solution that meets the requirement; specu
 ### XIII. Release & Compatibility Policy
 **Amended:** stress-test D6 / owner-ratified 2026-11-28. During 0.x, breaking changes are allowed, BUT every release that contains one MUST ship, in the same release: a changelog entry, migration notes, and an upgrade guide covering every breaking change — "we changed it, read the diff" is not a migration note. The **sweet↔Mojo pin matrix** (docs/supported-environments.md §2 — the authoritative coupling table) is part of every release: each release publishes the refreshed coupling row and MUST NOT ship with a stale pin claim (single-source-of-truth rule of the Technology & Dependency Standards applies to the pin itself). The **1.0 contract is pre-declared now**: at 1.0, sweet adopts SemVer with an additive-only public API and deprecation windows before removal — a public API removal is announced in release notes and honored for at least one minor cycle before it ships. Wire-format contracts exposed to adopters (the NDJSON telemetry records, observability spec Requirement T11) follow the same additive-only + release-noted discipline from their introduction. Rationale: releases are the unit of trust for adopters — the reference external user builds ingest pipelines against the NDJSON stream and installs against the published pin matrix, so release discipline is a compatibility interface, not documentation hygiene.
 
+### XIV. Agentic Experience as a First-Class Product Feature
+
+Sweet MUST make public capabilities discoverable, inspectable, diagnosable and testable
+through deterministic machine-readable interfaces. Each package MUST identify its public
+operations, declared effects, required capabilities, error mappings, resource lifetimes,
+budgets and verification obligations. Derive the [AX projections](../../../.kiro/specs/sweet-agent-experience/design.md)
+from authoritative declarations. Unknown behavior MUST be explicit. Offline inspection
+MUST remain inert. Proposed repairs require a reviewable, revision-bound preview.
+
+Each architectural invariant MUST have a stable ID, owner, actionable failure, check and
+falsifying example. Link a change to affected obligations. Incomplete evidence MUST widen
+verification. Separate a selected check, a passing test and a proved property. An incident
+replay MUST isolate external effects and exclude secrets. Apply Principle VII to shipped
+tools. Keep metadata processing off the request path and account for opt-in recording.
+
+For each public change measure representative correctness, context consumed, commands,
+edits, diagnosis and verification time under the [AX evaluation protocol](../../../.kiro/specs/sweet-agent-experience/agent-evaluations.md).
+Report unmeasured claims and unsupported surfaces. The [compiled pilot](../../../.kiro/specs/sweet-agent-experience/experiments/README.md)
+shows why keeping one declaration and separate runtime and tooling outputs is feasible.
+A description-only edit preserved the fixture's executable instructions.
+
 ## Technology & Dependency Standards
 
 - **Language/toolchain:** Mojo on the stable channel, targeting verified 1.2.0 semantics (Principle I). The single-source-of-truth rule for pins: pixi.toml is the conda environment source; pyproject.toml mirrors it; README states it — drift among the three is a defect (docs/research/01 R1.1). The nightly-channel pin migration is RATIFIED (owner, 2026-11-28, DR-01) and applied.
-- **Vendored C:** llhttp (HTTP/1.1 parser, V1), yyjson, c-ares (async DNS) vendored in `vendor/`; libuv and liburing system-installed; nghttp2 is the designated V2 borrow for HTTP/2. Every vendored library stays behind a trait seam (Principle VIII).
+- **Runtime dependencies.** Apply [Req 26](../../../.kiro/specs/sweet-api-framework/requirements.md#requirement-26-runtime-dependencies) to all libraries and optional backends. The old borrow list is retired. Every unsupported feature must report its absence before use.
 - **Packaging:** pixi is the practical packaging path (officially recommended); uv builds the Python-side metadata. Dependencies are added via the package manager manifests, never by hand-editing derived lock files.
-- **Platform targets:** Linux first (io_uring 5.19+ features gated behind runtime feature-probe with epoll as final fallback); kernel-version gates are named per feature (docs/research/04 F8).
+- **Platform targets.** Linux first. Use Mojo with nonblocking sockets and epoll as the baseline. Gate direct io_uring on runtime probes, resource retirement and measured workload results.
 
 ## Spec Kit Integration & Artifact Governance
 
 Spec Kit is a structured writer, not an oracle. The following rules govern every generated artifact:
 
-1. **Mandated artifact sections.** Specs, plans, tasks, and checklists MUST carry the sweet-mandated sections defined in the templates under `sweet/.specify/templates/overrides/` (spec/plan/tasks) and `sweet/.specify/templates/checklist-template.md` (checklist categories): memory-ownership contracts, allocation & zero-copy strategy, component interactions (ORM × HTTP × logger × allocators), concrete performance targets with measurement method, and evidence citations. A generated artifact missing a mandated section is incomplete; `/speckit.analyze` MUST treat it as a constitution violation.
+1. **Mandated artifact sections.** Specs, plans, tasks, and checklists MUST carry the sweet-mandated sections defined in the templates under `sweet/.specify/templates/overrides/` (spec/plan/tasks) and `sweet/.specify/templates/checklist-template.md` (checklist categories): memory-ownership contracts, allocation & zero-copy strategy, component interactions (ORM × HTTP × logger × allocators), concrete performance targets with measurement method, and evidence citations. Include the Principle XIV agent workflow, invariant links, verification command and evaluation for each public change. For internal work state its impact on consumers. A generated artifact missing a mandated section is incomplete; `/speckit.analyze` MUST treat it as a constitution violation.
 2. **Precedence.** When Spec Kit defaults, generic templates, or upstream spec-kit updates conflict with sweet's research findings or `.kiro` conventions, research + project conventions win (charter: docs/research/00 Part 4).
 3. **Drafts, not deliverables.** Generated artifacts are drafts pending review against research findings; generic or under-specified sections MUST be rejected/rewritten (charter usage rule).
 4. **Workflow order.** Research → evidence synthesis → customized constitution + templates → specify/plan → deep review → tasks. Complex systems features MUST NOT jump to `/speckit.specify` or `/speckit.plan` before the relevant technical analysis (memory model, ORM lifetimes, logger allocation) is done.
@@ -100,12 +146,12 @@ Spec Kit is a structured writer, not an oracle. The following rules govern every
 
 ## Ratification Status of Foundation Decisions
 
-Owner ratification status as of **2026-11-28** (full synthesis package approved, including all 19 sign-off items DR-04..23 — docs/research/11 §2):
+The owner approved the 2026-11-28 synthesis including DR-04 through DR-23 (docs/research/11 §2). On 2026-12-12 the owner superseded its foreign dependency choices. [N1](../../../.kiro/specs/sweet-api-framework/native-migration.md) identifies the affected decisions and lists the remaining implementation work.
 
 | Decision | Recommendation (evidence) | Status |
 |---|---|---|
 | Toolchain pin migration | Switch pixi.toml from max-nightly `0.26.3.0.dev...` to stable `conda.modular.com/max`, `mojo = ">=1.2.0,<1.3.0"`; make pixi.toml the single source of truth (docs/research/01 §1.3, §5.2) | **RATIFIED (owner, 2026-11-28 — DR-01; applied on disk)** |
-| Flare foundation | Option C — do NOT adopt Flare as sweet's V1 foundation; proceed vendored-C per roadmap; formalize Flare as design-study reference + scheduled re-evaluation trigger for V2 H2/H3/QUIC (docs/research/07 §1) | **RATIFIED (owner, 2026-11-28 — DR-02)** |
+| Flare foundation | Option C — do NOT adopt Flare as sweet's V1 foundation; formalize Flare as design-study reference + scheduled re-evaluation trigger for V2 H2/H3/QUIC (docs/research/07 §1) | **RATIFIED (owner, 2026-11-28 — DR-02)** |
 | Gateway / composition | No-go for V1; go-items = comptime OpenAPI/JSON-Schema from ONE metadata source + optional V2 reverse-proxy capability (docs/research/08a §3.4) | **RATIFIED (owner, 2026-11-28 — DR-03)** |
 | Memory architecture | sweet-memory spec: one Arena primitive, four tiers, INV-M1..M8, LSA non-goal (docs/research/02 §3) | **RATIFIED as spec** — `.kiro/specs/sweet-memory/` (formal merge 2026-11-28) |
 | Observability M/T spec | sweet-observability spec: M1–M10 + T1–T9 supersede master Req 24 (docs/research/05 §3.2) | **RATIFIED as spec** — `.kiro/specs/sweet-observability/` (formal merge 2026-11-28) |
@@ -125,5 +171,8 @@ This constitution supersedes all other process documentation for Spec Kit artifa
 | 1.0.0 | 2026-06-29 | Initial ratification. Five generic principles (Code Quality, Testing Standards, UX Consistency, Performance, Simplicity/YAGNI); generic Technology Standards; Development Workflow; Governance. |
 | 2.0.0 | 2026-11-28 | Sweet-specific rewrite per owner charter (docs/research/00 Part 4) and research program R1–R8b: 12 principles encoding the memory law (INV-M), variance-first measurement (3% stdev gate), observability contracts (INV-L, M/T, CardinalityGuard), verified-toolchain vocabulary, near-zero dependency bar, protocol-first/borrow-behind-traits, evidence-anchored precedence over generic Spec Kit defaults. Added Technology & Dependency Standards, Spec Kit Integration & Artifact Governance (mandated artifact sections), Ratification Status (pin migration, Flare verdict pending). Templates overridden under `sweet/.specify/templates/overrides/`; checklist template edited in place. Generic v1 principles evolved (not discarded) into X–XII. |
 | 2.1.0 | 2026-11-28 | Added principle XIII (Release & Compatibility Policy) per stress-test D6, owner-ratified 2026-11-28: 0.x breaking changes allowed but mandatory per-release changelog + migration notes + upgrade guide; sweet↔Mojo pin matrix part of every release (pointer: docs/supported-environments.md §2); 1.0 contract pre-declared (SemVer, additive-only public API, deprecation windows before removal). MINOR bump per Governance rule (new principle, no principle redefined or removed); no template propagation required. |
+| 3.0.0 | 2026-12-12 | Owner decision N1 replaces the dependency exceptions in VII and the foreign fallback rule in VIII. The plan template now requires a dependency audit. |
+| 3.1.0 | 2026-12-12 | Added Principle XIV under the owner's AX decision. Integrated agent experience gates in all four artifact templates and the framework architecture. |
+| 3.2.0 | 2026-12-13 | Expanded Principle I with the owner's per-API marker requirement. Separated active design and formal work from held implementation in all four templates. |
 
-**Version**: 2.1.0 | **Ratified**: 2026-06-29 | **Last Amended**: 2026-11-28
+**Version**: 3.2.0 | **Ratified**: 2026-06-29 | **Last Amended**: 2026-12-13

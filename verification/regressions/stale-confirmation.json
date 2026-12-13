@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "scenario": "task-commit-after-disconnect",
+  "seed": 847291,
+  "slot": 7,
+  "generation": 41,
+  "redaction": "synthetic",
+  "minimal": true,
+  "events": [
+    {
+      "seq": 1,
+      "tick": 1,
+      "kind": "submit",
+      "worker": 0
+    },
+    {
+      "seq": 2,
+      "tick": 2,
+      "kind": "disconnect",
+      "worker": 0
+    },
+    {
+      "seq": 3,
+      "tick": 3,
+      "kind": "reuse",
+      "worker": 0
+    },
+    {
+      "seq": 4,
+      "tick": 4,
+      "kind": "confirm",
+      "worker": 1
+    }
+  ],
+  "result": [
+    "ok",
+    42,
+    true,
+    0,
+    false,
+    0
+  ],
+  "control": [
+    "INV-TK1",
+    4
+  ],
+  "sha256": "4908b9d00aa3b8f75f25adb4c22d0659f4ef6ef8b20f7066b2be4c59162d44b4"
+}

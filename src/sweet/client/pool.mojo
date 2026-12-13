@@ -104,7 +104,7 @@ struct Connection(Copyable):
         """
         if self.is_active:
             return False
-        return now_ms - self.last_used_at_ms >= idle_timeout_ms
+        return now_ms - self.last_used_at_ms > idle_timeout_ms
 
 
 struct HostPool(Copyable):
@@ -313,10 +313,10 @@ struct ConnectionPool:
         for i in range(len(self.pools)):
             var pool = self.pools[i].copy()
             # Close all idle connections
-            for j in range(len(pool.idle_connections)):
+            for _ in range(len(pool.idle_connections)):
                 self.metrics.closed += 1
             # Close all active connections
-            for j in range(len(pool.active_connections)):
+            for _ in range(len(pool.active_connections)):
                 self.metrics.closed += 1
         # Clear all pools
         self.pools = List[HostPool]()

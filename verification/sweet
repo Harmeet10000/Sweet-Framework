@@ -1,0 +1,4 @@
+#!/usr/bin/env python3
+"""External verification driver. Never packaged with Sweet."""
+from tooling.gate import main
+raise SystemExit(main())

@@ -1,5 +1,17 @@
 # Design Document: Mojo ORM
 
+[S1](../sweet-api-framework/mojo-stability.md) holds implementation. In the sketches,
+`Variant` means an abstract closed SQL value with one payload and provenance. No
+library representation is approved. Derive query plans from declared schema fields.
+Database catalog inspection is independent of Mojo runtime reflection.
+
+**Transport scope.** Apply [N1](../sweet-api-framework/native-migration.md) to all
+dialects. Implement PostgreSQL wire I/O first. Keep SQL generation and offline dialect
+tests independent from live execution. MySQL and embedded SQLite execution, introspection
+and integration tests are deferred until compatible Mojo implementations pass their
+gates. Gate authentication and TLS separately. Reject unavailable capabilities before
+opening a session, including through connection strings.
+
 ## Overview
 
 ### Purpose and Scope
@@ -57,7 +69,7 @@ graph TB
     end
     
     subgraph "Infrastructure"
-        ARENA[Arena Allocator<br/>O(1) Deallocation]
+        ARENA[Arena Allocator<br/>Bounded cleanup]
         METRICS[Telemetry<br/>OpenTelemetry/Prometheus]
         CIRCUIT[Circuit Breaker<br/>Failure Detection]
         LOGGER[Query Logger<br/>Parameter Redaction]
@@ -838,7 +850,7 @@ struct IdentityMap:
     fn clear(mut self):
         """Clear all entities (transaction rollback)."""
         self.entities.clear()
-        self.arena.reset()  # O(1) deallocation
+        self.arena.reset()  # session teardown after dependent cursors close
 ```
 
 #### Dirty Tracker
@@ -1066,7 +1078,7 @@ struct PrettyPrinter:
 
 ### Arena Allocator
 
-The Arena Allocator provides O(1) deallocation for query lifecycle memory.
+Use separate query and session lifetimes. Cleanup cost follows sweet-memory Req 2.
 
 > **Amended (03-orm-deep-dive A7 / DR-15; R2 §3.6 / DR-07):** the ORM no longer defines its own arena primitive. It adopts the **sweet-memory Arena** (`.kiro/specs/sweet-memory/` — one block-list Arena, four allocation tiers, INV-M1..M8, `Layout`-based `alloc`/`dealloc(allocation^)`, `Result`-returning errors, cleanup handlers) at the connection/request tiers, carved from the per-core Block/Slot pools. The sketch below is retained as the pre-merge shape; the `UnsafePointer`-typed, count-allocated, exception-raising version is superseded by the sweet-memory contract (Mojo 1.2.0 vocabulary: `Pointer`, `alloc(Layout[T](count=…))`, no `raises` on the arena fast path).
 
@@ -1790,7 +1802,7 @@ After consolidation, we focus on the highest-value, non-redundant properties:
 
 ### Property 43: Query Timeout Enforcement
 
-*For any* query execution exceeding the configured statement_timeout, the Session should cancel the query and raise a TimeoutError.
+*For any* query execution exceeding the configured statement_timeout, the Session should return a typed timeout and quarantine the connection until recovery per Req 54.
 
 **Validates: Requirements 54.1, 54.3, 54.13**
 
@@ -2314,7 +2326,7 @@ struct SqlValueGenerator(Arbitrary[Variant]):
 CI pipeline must:
 1. Run all unit tests (< 10 seconds)
 2. Run all property tests (< 60 seconds)
-3. Run integration tests against PostgreSQL, MySQL, SQLite (< 120 seconds)
+3. Run integration tests against enabled Mojo transports (< 120 seconds)
 4. Generate coverage report
 5. Run security-focused tests in isolation
 6. Fail build on any property test failure

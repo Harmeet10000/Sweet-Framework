@@ -1,17 +1,22 @@
 # Requirements Document: Sweet Scheduler
 
+**Recorded SP-2 decision.** Under [S1](../sweet-api-framework/mojo-stability.md),
+parse cron once at startup into normalized bitsets and reject invalid expressions before admission.
+This selects the documented baseline for design. Compile-time alternatives and
+their criteria below are conditional on later admission. No spike has passed.
+
 ## Introduction
 
-This document specifies the cron/periodic scheduling subsystem for the sweet framework: a per-core hashed timing wheel (tick 1 ms, 2048 buckets, on-demand hierarchical overflow wheels) as the shared timer substrate, comptime-parsed cron triggers with Vixie weekday numbering (0 = Sunday) and UTC default, wall-clock cron semantics with an explicit DST policy, a three-way misfire policy enum (`fire_now | skip | coalesce`) with `max_instances = 1` default, an in-memory job store in V1, and metrics on per-core cells. The wheel is runtime infrastructure shared with task-retry parking (sweet-tasks), connection/socket timeouts, SSE keep-alives, and rate-limiter refills (R6 §B.1 finding 1).
+This document specifies the cron/periodic scheduling subsystem for the sweet framework: a per-core hashed timing wheel (tick 1 ms, 2048 buckets, on-demand hierarchical overflow wheels) as the shared timer substrate, startup-parsed cron triggers with Vixie weekday numbering (0 = Sunday) and UTC default, wall-clock cron semantics with an explicit DST policy, a three-way misfire policy enum (`fire_now | skip | coalesce`) with `max_instances = 1` default, an in-memory job store in V1, and metrics on per-core cells. The wheel is runtime infrastructure shared with task-retry parking (sweet-tasks), connection/socket timeouts, SSE keep-alives, and rate-limiter refills (R6 §B.1 finding 1).
 
-The spec supersedes master-spec Component 10 (which becomes a pointer at the amendment pass; R10 §3.3 SJ-1). Spec freeze is gated on spike SP-2 (comptime cron bitset materialization) per the R10 §5 gate rule; the boot-time-parse fallback is maintained either way. Multi-node coordination (DB JobStore + lease claim) is an explicit V2 deferral riding the durable queue's idempotency model (DR-28), with ShedLock's own caveats quoted as the honesty standard.
+The spec supersedes master-spec Component 10 (which becomes a pointer at the amendment pass; R10 §3.3 SJ-1). The startup parsing decision satisfies the R10 §5 design selection. Multi-node coordination (DB JobStore + lease claim) is an explicit V2 deferral riding the durable queue's idempotency model (DR-28), with ShedLock's own caveats quoted as the honesty standard.
 
 **Source precedence:** house-format encoding of `docs/research/06-runtime-services.md` §B.3 + §B.4 (R6), approved for merge by R10 §3.0 item N4 / decision DR-11. Source requirement numbering (R6 §B.3 requirements 1–10) is preserved as Requirements 1–10.
 
 ## Glossary
 
 - **Timer_Wheel**: per-core hashed timing wheel (Varghese–Lauck / Kafka shape); O(1) insert/stop
-- **Overflow_Wheel**: higher-resolution wheel created on demand when a deadline exceeds the current wheel's span; resolution multiplies by the wheel size per level
+- **Overflow_Wheel**: coarser wheel created on demand when a deadline exceeds the current wheel's span; resolution multiplies by the wheel size per level
 - **Bucket**: one timer list slot in the wheel; 2048 default
 - **Tick**: wheel granularity; default 1 ms (deadline fuzziness bound)
 - **Cron_Expr**: cron expression materialized as five bitsets (minute/hour/dom/month/dow) plus timezone id
@@ -19,7 +24,7 @@ The spec supersedes master-spec Component 10 (which becomes a pointer at the ame
 - **Misfire_Policy**: enum `fire_now | skip | coalesce` with `grace_ms` (Quartz/apscheduler vocabulary, semantics mirrored)
 - **Max_Instances**: per-job cap on concurrent runs; default 1 (apscheduler semantics)
 - **Job_Store**: trigger/job registry; V1 = MemoryJobStore (jobs are code; restart = re-registration)
-- **Boot_Catchup**: one-evaluation-per-job sweep of missed fires since last completion after downtime; capped, never unbounded
+- **Boot_Catchup**: one evaluation per job after a pause with known history; capped, never unbounded
 - **Full_Jitter**: interval placement randomized uniformly over the interval to prevent synchronized herds
 - **Wall_Clock / Monotonic**: cron next-fire computes on wall-clock time in the job's timezone; waits and durations use the monotonic clock
 
@@ -33,7 +38,7 @@ The spec supersedes master-spec Component 10 (which becomes a pointer at the ame
 
 #### Acceptance Criteria
 
-1. THE scheduler SHALL dispatch all timers through the per-core hashed timing wheel; timer insert and stop SHALL be O(1) (Varghese–Lauck; Kafka TimingWheel evidence)
+1. THE scheduler SHALL dispatch all timers through the per-core hashed timing wheel; base-wheel insertion and direct-handle cancellation SHALL be O(1) (Varghese–Lauck; Kafka TimingWheel evidence)
 2. WHEN a deadline exceeds the current wheel's span, THE scheduler SHALL create an overflow wheel on demand (Kafka semantics); insert cost SHALL be O(m) where m is the number of wheel levels
 3. THE wheel SHALL be core-local: no locks, no cross-core wheel state (R2 law); WHEN work must run elsewhere, THE wheel SHALL enqueue a durable task via the sweet-tasks broker — never share wheel state
 4. The wheel SHALL serve as the shared substrate for: cron/interval dispatch, task-retry backoff parking, connection/socket timeouts, SSE keep-alives, and rate-limiter token refills
@@ -49,7 +54,7 @@ The spec supersedes master-spec Component 10 (which becomes a pointer at the ame
 #### Acceptance Criteria
 
 1. THE scheduler SHALL support `cron`, `interval`, and one-shot triggers
-2. WHEN a cron expression is written as a string literal, THE scheduler SHALL parse it at compile time (blitz AOT-cron idea; SP-2-gated — fallback: boot-time parse)
+2. THE scheduler SHALL parse literals at startup unless an admitted SP-2 implementation passes all optimization criteria.
 3. WHEN a cron expression is dynamic (non-literal), THE scheduler SHALL parse it at boot
 4. Cron weekday numbering SHALL follow `crontab(5)` (0 = Sunday, Vixie numbering) with the divergence from APScheduler 3.x (0 = Monday) documented
 5. WHEN a literal fails to parse at compile time, THE failure SHALL be a compile error naming the literal (SP-2 acceptance)
@@ -65,6 +70,8 @@ The spec supersedes master-spec Component 10 (which becomes a pointer at the ame
 1. Scheduling waits SHALL use the monotonic clock (per-core coarse cache per the observability spec)
 2. Cron next-fire computation SHALL use wall-clock time in the job's timezone
 3. THE scheduler SHALL NOT extrapolate cron intervals across DST boundaries — next_fire SHALL be recomputed after each run
+
+4. Tests SHALL inject independently adjustable monotonic and civil clocks. Advancing civil time cannot shorten an existing request deadline. Recompute civil triggers after clock jumps without duplicating an occurrence.
 
 ### Requirement 4: DST Policy
 
@@ -88,7 +95,7 @@ The spec supersedes master-spec Component 10 (which becomes a pointer at the ame
 #### Acceptance Criteria
 
 1. THE scheduler SHALL implement `fire_now`, `skip`, and `coalesce` policies with `grace_ms`
-2. WHEN the scheduler boots after downtime, THE scheduler SHALL evaluate each missed fire exactly once — never unbounded catch-up; catch-up is capped at one execution per job [design]
+2. After a pause with a known watermark, evaluate the misfire window once and dispatch at most one catch-up per job without enumerating the entire outage. A cold V1 restart has no persisted history. Schedule from now and report unknown history
 3. THE default policy SHALL be `fire_now` with `grace_ms = 60_000` (Quartz SMART_POLICY ≈ FIRE_NOW)
 
 ### Requirement 6: Concurrency Guard
@@ -158,10 +165,10 @@ The spec supersedes master-spec Component 10 (which becomes a pointer at the ame
 
 #### Acceptance Criteria
 
-1. WHEN multiple scheduler-capable instances run against the same PostgreSQL, THE scheduler instances SHALL claim leadership via a single PostgreSQL advisory lock acquired through the durable task queue's existing connection pool — no new connection pool, no separate lock store, no extra infrastructure
+1. WHEN multiple scheduler-capable instances run against the same PostgreSQL, THE scheduler instances SHALL claim leadership via a single PostgreSQL advisory lock acquired through the durable task queue's existing connection pool — no new connection pool, no separate lock store, no extra infrastructure. Pin the owning database session while leader and budget the slot. Never return it to the pool while locked
 2. WHEN an instance holds the leadership advisory lock, THE instance SHALL be the only instance that fires cron jobs; WHEN an instance does not hold the leadership lock, THE instance SHALL stand by (cron dispatch suppressed — jobs neither run inline nor enqueue, and are not counted as misfires)
-3. WHEN the leader's connection drops, THE advisory lock SHALL be auto-released by PostgreSQL (session-scoped lock lifetime), and non-leader instances SHALL re-assert the claim on leader loss; exactly one SHALL acquire leadership and resume firing
-4. THE system SHALL satisfy the property: **N scheduler-capable instances + 1 PostgreSQL → exactly 1 instance firing cron jobs at any instant** (verified by a property/chaos test with N ≥ 2 and induced leader kill; see design.md Property 7)
+3. WHEN the leader's connection drops, THE advisory lock SHALL be auto-released by PostgreSQL (session-scoped lock lifetime), and non-leader instances SHALL re-assert the claim on leader loss; one SHALL acquire leadership and resume firing. Stop dispatch on uncertain ownership. A stale leader can still have pending work. Use a durable unique occurrence key (job ID and scheduled UTC instant) for duplicate-sensitive jobs and require idempotent effects
+4. THE system SHALL satisfy the property: At most one database session holds leadership. In a healthy connected deployment one leader eventually resumes dispatch. Test a gap during handover and duplicate attempts against the same scheduled occurrence with N ≥ 2 (design Property 7)
 5. WHEN an instance runs with no PostgreSQL configured (single-node default), THE scheduler SHALL fire without leadership claims — the V1 single-node posture is unchanged for that deployment shape
 6. Full lease infrastructure — fencing tokens, lease rows (`lease_until`), and dynamic re-election sophistication beyond the advisory-lock handover — SHALL stay deferred to V2 with trigger (Requirement 8; DR-28)
 

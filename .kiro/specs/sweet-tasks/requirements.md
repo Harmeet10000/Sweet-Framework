@@ -1,5 +1,10 @@
 # Requirements Document: Sweet Tasks
 
+**Recorded SP-3 decision.** Under [S1](../sweet-api-framework/mojo-stability.md),
+validate the handler registry at startup and freeze dispatch entries before accepting jobs.
+This selects the documented baseline for design. Compile-time alternatives and
+their criteria below are conditional on later admission. No spike has passed.
+
 ## Introduction
 
 This document specifies the background-task queue for the sweet framework: a two-tier durability design combining (1) a zero-allocation in-process `TaskIntent` ring for fire-and-forget work — **documented at-most-once** — and (2) a durable Postgres-backed queue over the mojo-orm pool (River model: transactional enqueue, lease/ack, retries with full jitter, dead set) behind a `Broker` trait. The spec supersedes master-spec Component 9 and Req 20.7 (those become pointers at the amendment pass; R10 §3.3 TQ-1).
@@ -10,9 +15,9 @@ Two synthesis resolutions are encoded normatively here: (a) the task-intent payl
 
 ## Glossary
 
-- **TaskIntent**: 16-byte fixed struct describing a task enqueue on the producer core's intent ring
+- **TaskIntent**: fixed-capacity slot owning its encoded header and inline payload or a producer-local overflow handle on the producer core's intent ring
 - **Intent_Ring**: per-core SPSC ring of task intents (small-task default: header + payload bytes in slot)
-- **TaskHeader**: fixed 36-byte length-prefixed envelope header (`[magic u16][version u16][flags u16][name-hash u32][task-id u64][correlation u64][attempt u16][lease-ms u64][payload-len u32]`; gRPC length-prefix precedent)
+- **TaskHeader**: fixed 40-byte wire header in network byte order without alignment padding (`[magic u16][version u16][flags u16][name-hash u32][task-id u64][correlation u64][attempt u16][lease-ms u64][payload-len u32]`; gRPC length-prefix precedent)
 - **Broker**: trait over queue backends; V1 impls: MemoryBroker (ring), PostgresBroker (durable)
 - **Commit_Batcher**: per-core batcher that commits intent-ring batches to the durable broker (renamed from "flusher" per R10 §8 T-5 to avoid confusion with the logger Flusher)
 - **Lease**: time-bounded ownership of a fetched task; expiry without ack triggers redelivery
@@ -36,10 +41,10 @@ Two synthesis resolutions are encoded normatively here: (a) the task-intent payl
 #### Acceptance Criteria
 
 1. THE DB queue SHALL provide at-least-once execution with explicit post-execution ack
-2. WHEN a lease expires without ack, THE broker SHALL redeliver the task
-3. THE documentation SHALL state that a task which completed but did not ack before lease expiry will run again
+2. On expiry without ack, redeliver within the attempt limit or move to the dead set
+3. THE documentation SHALL state that a task which completed but did not ack before lease expiry may run again
 4. THE in-process intent ring SHALL be documented at-most-once (lost on process exit) and SHALL carry `flags.durable = 0` in its envelope
-5. Exactly-once execution SHALL be a documented non-goal; the supported duplicate-defense is the idempotency-key mechanism of Requirement 3 (A8b-6.6)
+5. Exactly-once execution SHALL be a documented non-goal; apply the separate publish and execution safeguards of Requirement 3
 6. THE documentation SHALL adopt Sidekiq-grade warning wording about at-least-once execution (R6 X5 mitigation)
 
 ### Requirement 2: Enqueue and the Durability Window
@@ -52,18 +57,18 @@ Two synthesis resolutions are encoded normatively here: (a) the task-intent payl
 
 1. WHEN `enqueue` is called inside a DB session, THE PostgresBroker SHALL insert the task row in the caller's transaction (River semantics: visible only on commit, removed on rollback)
 2. WHEN enqueue is called outside a session, THE producer SHALL batch via the per-core intent ring, and THE Commit_Batcher SHALL commit batches (`COPY FROM` for batches > 8 [design, River batch-insertion precedent])
-3. THE durability window between intent-ring acceptance and durable commit SHALL be published as the metric `enqueue_commit_lag_ms`
-4. THE framework SHALL provide an explicit `enqueue_sync()` that waits on a completion slot for commit confirmation
+3. Report `enqueue_commit_lag_ms` for confirmed commits and separate pending count and oldest pending age. The lag histogram cannot contain lost jobs
+4. THE framework SHALL provide an explicit `enqueue_sync()` that returns a confirmed receipt only after commit. Suspend the operation without blocking a reactor thread. Reject waiting on the caller’s still-open transaction. Distinguish local acceptance, transaction staging, confirmed commit and an unknown commit outcome after timeout
 5. THE getting-started documentation SHALL state the at-most-once window of intent-ring enqueues as the first-class caveat it is (R6 X1: "the single most likely 'sweet lost my task' report")
 6. THE produce path SHALL batch with linger: `linger_ms` (default 0 = off; 5–10 ms for throughput profiles [design]), `batch_max_bytes` (default 256 KiB), and an in-flight accumulation cap so faster-than-storage producers grow batches, not request counts (A8b-5.1)
-7. Batching SHALL key on a settings tuple (delivery guarantee, compression, ordering mode); incompatible sends SHALL flush before enqueueing (A8b-5.2)
+7. Batching SHALL key on a settings tuple (delivery guarantee, compression, ordering mode); incompatible sends SHALL flush before enqueueing (A8b-5.2). V1 uses identity encoding. Reject unavailable codecs at configuration time per [N1](../sweet-api-framework/native-migration.md).
 8. WHEN ordering semantics are enabled per partition, THE broker SHALL serialize in-flight operations per partition via tail-waiter chains with depth-1 in-flight (A8b-5.4)
-9. EACH batch completion SHALL fan out to waiting producers by computing per-task results arithmetically where the protocol allows; per-task completion slots come from the request arena (A8b-5.3)
+9. EACH batch completion SHALL fan out to waiting producers by computing per-task results arithmetically where the protocol allows; a bounded worker pool owns completion slots through broker retirement. Cancellation detaches the waiter. A late result checks slot generation and cannot access a request arena. See the [lifetime experiment](../experiments/README.md)
 10. The V1 at-most-once window (criteria 3–5) SHALL remain unchanged in this contract version (versioned per D6); spike SP-4 — a mini-WAL durability upgrade (ONE pre-allocated, sequentially-appended journal file, bounded segments, single-writer with fencing tokens, replayed on boot; R8b §A8b-6; design.md "Durability upgrade path (V1.5)") — is the planned V1.5 mechanism narrowing the window; SP-4 tightens the async tier's window and SHALL NOT change the two-tier enqueue API **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28
 
 ### Requirement 3: Idempotency
 
-**User Story:** As an application developer, I want an optional idempotency key with publish-side dedup, so that duplicate delivery cannot double-apply non-idempotent work.
+**User Story:** As an application developer, I want an optional idempotency key with publish-side dedup, so that retries can avoid publishing another active job.
 
 **Source:** R6 §A.3 requirement 3; R6 X5; A8b-6.6.
 
@@ -71,7 +76,7 @@ Two synthesis resolutions are encoded normatively here: (a) the task-intent payl
 
 1. THE queue SHALL support an optional `idempotency_key` column with a unique partial index (state not in `done`)
 2. WHEN a conflicting insert occurs, THE broker SHALL return `Ok(duplicate)` with the existing task id (publish-side dedup, JetStream `Nats-Msg-Id` precedent)
-3. Idempotency SHALL be the documented first-class defense against lease-lapse duplicate execution (R6 X5; Celery/Sidekiq docs wording)
+3. Publish deduplication SHALL be distinguished from execution safety. On redelivery the same row may run again. Require idempotent handlers or a durable business key enforced atomically with the effect, including downstream APIs where relevant
 
 ### Requirement 4: Retries
 
@@ -82,7 +87,7 @@ Two synthesis resolutions are encoded normatively here: (a) the task-intent payl
 #### Acceptance Criteria
 
 1. THE default retry policy SHALL be `max_attempts = 5`, exponential backoff with **full jitter**, base 1 s, cap 600 s (Celery `retry_backoff_max` default)
-2. Per-task overrides SHALL be declared via the comptime task table
+2. Per-task overrides SHALL be declared via the validated task table
 3. THE jitter SHALL be true full jitter (uniform over the computed window) — deterministic pseudo-jitter is a defect class (R4 A6 evidence)
 
 ### Requirement 5: Dead Letter
@@ -107,7 +112,7 @@ Two synthesis resolutions are encoded normatively here: (a) the task-intent payl
 
 1. Every task SHALL declare `soft_deadline_ms` (cooperative check token) and `lease_ms` (default 30 min for the DB queue)
 2. WHEN a handler misses its soft deadline, THE executor SHALL return `Err(TaskError.DeadlineExceeded)` at the next check point
-3. WHEN the lease lapses, redelivery SHALL occur regardless of handler state
+3. On lease lapse, permit redelivery within the retry policy. Each claim increments a lease generation. Renew, ack and fail SHALL compare task ID, current lease generation and active lease atomically. Stale attempts cannot modify a newer claim
 4. THE documentation SHALL document the no-force-kill asymmetry versus Celery's process-kill model — the single biggest semantic difference for migrating users
 
 ### Requirement 7: Worker Mode
@@ -164,7 +169,7 @@ Two synthesis resolutions are encoded normatively here: (a) the task-intent payl
 #### Acceptance Criteria
 
 1. THE intent-ring slot SHALL carry the fixed `TaskHeader` **plus the payload bytes** copied at enqueue (small-task default)
-2. WHEN a payload exceeds the slot capacity, THE overflow path SHALL allocate from the producing core's Block_Pool; the receiver copies and frees per INV-M3
+2. WHEN a payload exceeds the slot capacity, THE overflow path SHALL allocate from the producing core's Block_Pool; the producer copies into receiver-owned storage before handoff and reclaims its own block per INV-M3
 3. `payload_off` SHALL reference the intent-ring slot or the pool block — NEVER an offset into the request arena
 4. Payloads SHALL follow the Sidekiq discipline (identifiers and scalars, not object graphs): no embedded pointers into any sender-owned memory
 5. Cross-core task dispatch SHALL be an owned transfer or a copy into receiver-owned storage (INV-M3; R2 §2.3 "Request → background task" hop)
@@ -181,6 +186,11 @@ Two synthesis resolutions are encoded normatively here: (a) the task-intent payl
 2. THE response parser SHALL be an incremental two-state machine (line/frame) that never scans payload bytes for delimiters
 3. THE parser SHALL copy variable-size payloads out of the network buffer (memcached `STATE_VALUE` discipline = R2 INV-M5)
 4. WHEN sharding across broker nodes is implemented, THE client SHALL use consistent hashing with deterministic ring construction (tie-break by node index) and SHALL NOT rehash keys away from a down node (A8b-7.3)
+
+**Wire gate.** Encode fields individually. The [layout check](../experiments/verify.py)
+uses `!HHHIQQHQI`. A native struct size is not a wire layout. Reject unknown versions,
+invalid lengths and duplicate 32-bit name hashes before dispatch. Bind the table
+to the versioned registry so a retired hash cannot silently resolve to another task.
 
 ### Requirement 13: Journal and Recovery Discipline
 

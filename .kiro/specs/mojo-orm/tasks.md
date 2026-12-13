@@ -1,5 +1,16 @@
 # Implementation Plan: Mojo ORM
 
+**[S1](../sweet-api-framework/mojo-stability.md) Â· implementation held.** Only design,
+external verification and observation of existing artifacts are active. All Mojo work
+below, including spikes, waits for per-API stable evidence.
+
+**Transport scope.** Apply [N1](../sweet-api-framework/native-migration.md) to all
+dialects. Implement PostgreSQL wire I/O first. Keep SQL generation and offline dialect
+tests independent from live execution. MySQL and embedded SQLite execution, introspection
+and integration tests are deferred until compatible Mojo implementations pass their
+gates. Gate authentication and TLS separately. Reject unavailable capabilities before
+opening a session, including through connection strings.
+
 ## Overview
 
 This implementation plan breaks down the Mojo ORM into 11 major phases, progressing from foundational infrastructure through core functionality to advanced features. The ORM targets C10K-C1M concurrent operations with sub-millisecond query generation, zero-copy hydration, and compile-time type safety.
@@ -32,14 +43,14 @@ The implementation follows a bottom-up approach: infrastructure â†’ core layer â
     - _Requirements: 4.1, 4.2_
   
   - [ ] 1.2 Implement Arena Allocator for query lifecycle memory
-    - Write `ArenaAllocator` struct with block-based allocation
+    - Use the sweet-memory allocator with separate query and session scopes
     - Implement `alloc[T]()` with alignment handling
-    - Implement `reset()` for O(1) deallocation
-    - Implement `allocate_block()` for dynamic growth
+    - Test bounded cleanup after cursor retirement
+    - Enforce the worker block cap and propagate exhaustion
     - _Requirements: 9.1, 9.2, 9.3, 9.4, 9.5, 9.6_
   
   - [ ]* 1.3 Write property tests for Arena Allocator
-    - **Property: Arena reset deallocates in O(1) time**
+    - **Property: Query reset preserves tracked entities and invalidates query-local views**
     - **Validates: Requirements 9.3**
   
   - [ ] 1.4 Implement core error hierarchy and types
@@ -49,8 +60,8 @@ The implementation follows a bottom-up approach: infrastructure â†’ core layer â
     - Write `ErrorContext` struct for diagnostic information
     - _Requirements: Design Error Handling section_
   
-  - [ ] 1.5 Implement Variant type for dynamic SQL values
-    - Write `Variant` union type supporting Int, Float, String, Bool, None, bytes
+  - [ ] 1.5 Define the closed SQL value contract
+    - Specify one active payload among Int, Float, String, Bool, None, bytes
     - Implement type checking and casting methods
     - Add provenance tracking (UserInput, DatabaseLoaded, DeveloperConstant)
     - _Requirements: 48.1, 49.5_
@@ -94,10 +105,10 @@ The implementation follows a bottom-up approach: infrastructure â†’ core layer â
     - Implement `in_()`, `like()`, `ilike()`, `between()`, `is_null()`, `is_not_null()`
     - _Requirements: 1.1, 1.2, 47.1_
   
-  - [ ] 3.3 Create compile-time SQL macro system
-    - Implement `@sql` macro for compile-time SQL validation
-    - Parse SQL strings at compile time using Mojo metaprogramming
-    - Generate optimized AST from macro expansion
+  - [ ] 3.3 Define typed query construction
+    - Bind declared fields and operators to a schema
+    - Keep raw SQL outside the typed query path
+    - Construct query nodes explicitly
     - Validate table and column references against schema
     - _Requirements: 1.2, 1.3_
   
@@ -146,7 +157,7 @@ The implementation follows a bottom-up approach: infrastructure â†’ core layer â
     - **Validates: Requirements 10.2**
   
   - [ ]* 5.6 Write unit tests for connection leak detection
-    - Test timeout detection for hung connections
+    - Test timeout detection, cancellation racing a successful reply, failed reset and quarantine before reuse
     - Test automatic connection recovery
     - Test pool saturation scenarios
     - _Requirements: 8.7_
@@ -295,7 +306,7 @@ The implementation follows a bottom-up approach: infrastructure â†’ core layer â
     - _Requirements: 18.2, 18.3, 18.4, 18.5_
   
   - [ ] 10.4 Define relationship types (one-to-many, many-to-one, many-to-many)
-    - Implement `@relationship` decorator with `back_populates` for bidirectional relationships
+    - Declare relationship metadata with `back_populates` for bidirectional relationships
     - Add `foreign_key` parameter for explicit FK specification
     - Support many-to-many with association tables
     - Implement relationship loading strategies (lazy, eager, joined, subquery)
@@ -369,7 +380,7 @@ The implementation follows a bottom-up approach: infrastructure â†’ core layer â
 
 - [ ] 13. Security Layer - SQL Injection Prevention
   - [ ] 13.1 Implement parameterized query system with provenance tracking
-    - Extend `Variant` with provenance: UserInput, DatabaseLoaded, DeveloperConstant
+    - Extend SQL value metadata with provenance: UserInput, DatabaseLoaded, DeveloperConstant
     - Tag all user inputs as UserInput automatically
     - Implement compile-time enforcement: UserInput values must use placeholders
     - _Requirements: 48.1, 48.2, 48.3_
@@ -405,7 +416,7 @@ The implementation follows a bottom-up approach: infrastructure â†’ core layer â
 
 - [ ] 14. Security Layer - Additional Protections
   - [ ] 14.1 Implement mass assignment protection
-    - Add `@protected` decorator for model fields
+    - Record protected fields in schema metadata
     - Implement whitelist/blacklist for bulk updates
     - Validate field access in `update()` and `merge()` methods
     - _Requirements: 49.1_
@@ -445,7 +456,7 @@ The implementation follows a bottom-up approach: infrastructure â†’ core layer â
 
 - [ ] 16. Advanced Features - Framework Integration
   - [ ] 16.1 Integrate with Sweet framework request/response lifecycle
-    - Create `@db_session` decorator for automatic session management
+    - Define explicit scoped session acquisition and release
     - Implement session-per-request pattern (open on request, close on response)
     - Add automatic transaction commit on success, rollback on error
     - Integrate with Sweet's middleware pipeline
@@ -513,7 +524,7 @@ The implementation follows a bottom-up approach: infrastructure â†’ core layer â
     - _Requirements: 11.3, 11.4_
   
   - [ ] 18.3 Create read replica routing
-    - Add `@read_replica` configuration for read-only queries
+    - Add an explicit read replica option for read-only queries
     - Route SELECT queries to replicas, writes to primary
     - Implement replica health checks and failover
     - Support sticky sessions for read-after-write consistency
@@ -589,7 +600,7 @@ The implementation follows a bottom-up approach: infrastructure â†’ core layer â
   - [ ] 21.4 Final integration testing
     - Test full CRUD lifecycle with Sweet framework
     - Test concurrent operations under load
-    - Test all dialect implementations (PostgreSQL, MySQL, SQLite)
+    - Test generated SQL for every dialect. Run live tests only for enabled Mojo transports and assert unsupported_capability for the rest.
     - Test migration workflow end-to-end
     - Test security features under attack scenarios
     - _Requirements: All requirements_

@@ -4,7 +4,7 @@
 
 ### Purpose and Scope
 
-Sweet Memory is the memory-ownership and allocation substrate for the sweet framework: one arena primitive at four lifetime tiers, per-core Block/Slot pools, explicit io_uring buffer lifetime rules, view discipline, and budget-based backpressure. It consolidates the four previously scattered memory treatments (master-spec Model 3, rough-plan server/blitz memory prose, mojo-orm ArenaAllocator) into a single law: **allocation core == free core** (R2 §1.2).
+Sweet Memory is the memory-ownership and allocation substrate for the sweet framework: one arena primitive at four lifetime tiers, per-core Block/Slot pools, explicit epoll and optional io_uring buffer lifetimes, view discipline, and budget-based backpressure. It consolidates the four previously scattered memory treatments (master-spec Model 3, rough-plan server/blitz memory prose, mojo-orm ArenaAllocator) into a single law: **allocation core == free core** (R2 §1.2).
 
 The design follows PostgreSQL's context shape (multiple lifetime tiers, wholesale reclamation), nginx's pool shape (bump + cleanup handlers + large-allocation escape), and Seastar's shard-local ownership law (cross-core access is owned transfer or copy, never pointers). Two blitz-era mechanisms are recorded as non-goals with evidence: the Log-Structured Allocator (LSA) and the "SMP Destructor" compiler feature (R2 D7/D8).
 
@@ -15,7 +15,7 @@ The design follows PostgreSQL's context shape (multiple lifetime tiers, wholesal
 3. **One ownership law.** No pointer to per-core-pool memory crosses a core boundary; cross-core messages carry owned values or copied bytes (decision 3; INV-M3)
 4. **Kernel-buffer lifetimes are explicit.** Provided-ring buffers are pool-owned for the ring's life; no SQE ever references the request arena (decision 4; INV-M4)
 5. **Views never outlive buffers.** Escaping data is copied at tier boundaries; debug builds poison, canary, and epoch-check (decision 5; INV-M5)
-6. **Memory is an SLO.** Worst-case RSS is a config formula; every allocation site is budgeted (INV-M6/M8)
+6. **Memory is an SLO.** Framework memory reservations follow a config formula; every allocation site is budgeted (INV-M6/M8)
 
 ### Target Performance Characteristics
 
@@ -37,16 +37,16 @@ graph TB
     subgraph "Per Core (× N cores, shared nothing)"
         BP[Block_Pool<br/>64 KiB Blocks, free list]
         SP[Slot_Pool<br/>fixed-shape object cache]
-        CA[Connection_Arena<br/>block-list, reset per cycle]
+        CA[Connection_Arena<br/>block-list, survives pending writes]
         RA[Request_Arena<br/>base block common case]
-        PBR[Provided_Buffer_Ring<br/>io_uring recv buffers]
+        PBR[Receive slots<br/>optional provided ring]
         LGR[Log/Span Rings<br/>fixed slots, byte-copied]
     end
     subgraph "Process-Static (comptime/static)"
         CST[Callsite / Config / Route Tables<br/>never freed]
     end
     subgraph "Kernel"
-        IOU[io_uring<br/>SQE/CQE]
+        IOU[Socket I/O<br/>epoll or direct io_uring]
     end
     subgraph "Consumers"
         REACT[Reactor Request Runner<br/>the ONE arena resetter]
@@ -93,7 +93,7 @@ sequenceDiagram
     Note over Ring: ring buffers are never freed while the ring exists
 ```
 
-Cancellation mid-handler reuses the identical completion path: partially submitted io_uring writes use pool/connection-tier buffers and complete safely; response buffers return only after their write CQE or SQE cancellation (R2 §2.3). This is the PostgreSQL transaction-abort story applied to HTTP and is what gives master-spec Req 326 ("reset on any error") its named owner.
+Cancellation mid-handler reuses the identical completion path: partially submitted io_uring writes use pool/connection-tier buffers and complete safely; response buffers return only after the original terminal completion and any buffer-release notifications. The cancel acknowledgement may arrive first. See [the completion model](../experiments/README.md) and master Req 20.9.
 
 ## Components and Interfaces
 
@@ -122,7 +122,7 @@ struct Arena:
     var offset: Int                         # bump offset within current block
     var block: Int                          # current block index
     var handlers: Array[CleanupHandler]     # reverse-order run at reset
-    var epoch: UInt32                       # bumped on every reset; debug view checks
+    var epoch: UInt64                       # bumped on every reset; debug view checks
     var peak: Int                           # high-water mark (metrics)
 
     def __init__(out self, pool: Pointer[BlockPool], max_blocks: Int) raises: ...
@@ -130,8 +130,8 @@ struct Arena:
     def alloc[T: AnyType](mut self, count: Int, alignment: Int = align_of[T]()) \
         -> Result[Span[T], ArenaError]:
         # 1) round offset to alignment
-        # 2) bounds compare vs block capacity (the one release-mode check)
-        # 3) open next block from pool on overflow
+        # 2) check overflow and capacity, including alignment padding
+        # 3) acquire a block only if the validated size fits and budget permits
         # 4) bump; 5) debug: write canary
 
     def as_span[T](mut self, ptr: Pointer[T], count: Int) -> Span[T]:
@@ -144,7 +144,7 @@ struct Arena:
         # run handlers reversed -> release surplus blocks to pool -> offset = 0
         # epoch += 1
 
-    def deinit(deinit self):
+    def __deinit__(deinit self):
         # final: ALL blocks return to pool
 ```
 
@@ -167,13 +167,19 @@ struct SlotPool[T: AnyType](CorePool):
 
 A general size-class allocator inside sweet (re-implementing mimalloc) is explicitly rejected: mimalloc is ~12K lines C [measured, MSR blog], solving a problem sweet's architecture already avoids — most allocations are core-local and arena-bounded; the residue goes to the system allocator (R2 §2.2).
 
-### io_uring Buffer Rules
+### Baseline readiness and optional io_uring buffer rules
+
+On epoll, read directly into reserved slots and pause at the high-water mark. A slot can
+contain several messages. Release it after consuming the unread suffix and retiring all
+views. Keep outbound slots until their final successful write or explicit disposal on
+close. Check event generations even in release builds. The following submission and
+completion rules apply to the optional direct io_uring backend.
 
 Receive side: provided buffer rings sized `ring_depth = C × expected_concurrency_per_conn`; buffers never freed at runtime; `-ENOBUFS` is a counted signal feeding admission control, never a hidden retry (R2 §2.7). Submit side: SQE target buffers come from the Connection_Arena or pools, never the request arena (INV-M4). Registered buffers (fixed set) for SQPOLL steady state have ring-lifetime, making the `useful_info.md` io_uring memory-lifetime trap structurally impossible. The epoll fallback keeps downstream lifetimes identical by copying kernel reads into the same ring discipline (R2 §3.5).
 
 ### View Discipline and Debug Layer
 
-Views are produced only by named APIs (`Arena.as_span`, scoped cursors, parse-scoped accessors) so the debug layer intercepts every view access. Debug mode: poison-on-reset (0xA5), per-allocation canaries verified at reset, epoch stamped into long-lived handles and checked by view APIs. Release mode: one bounds compare per allocation; canary on the last allocation only. Precedents: ASAN redzones, slab poisoning, PostgreSQL's optional valgrind instrumentation, Zig's debug arena fill (R2 §2.6). The honest statement: Mojo 1.2.0 cannot prove use-after-reset for `Pointer`-rooted arena views (interior origins experimental); the design therefore (a) prefers origin-tracked views, (b) makes violations fail loudly in debug, (c) narrows the surface to named APIs. Experiment E2 publishes the per-misuse-program honest guarantee table; compile-time claims stay version-dependent until then (R-M7).
+Views are produced only by named APIs (`Arena.as_span`, scoped cursors, parse-scoped accessors) so the debug layer intercepts every view access. Debug mode: poison-on-reset (0xA5), per-allocation canaries verified at reset, epoch stamped into long-lived handles and checked by view APIs. Release mode keeps checked bounds and generation checks for pending operations. Debug view checks compile out. Precedents: ASAN redzones, slab poisoning, PostgreSQL's optional valgrind instrumentation, Zig's debug arena fill (R2 §2.6). The honest statement: Mojo 1.2.0 cannot prove use-after-reset for `Pointer`-rooted arena views (interior origins experimental); the design therefore (a) prefers origin-tracked views, (b) makes violations fail loudly in debug, (c) narrows the surface to named APIs. Experiment E2 publishes the per-misuse-program honest guarantee table; experimental interior-origin guarantees remain held under [S1](../sweet-api-framework/mojo-stability.md) even if E2 succeeds (R-M7).
 
 Generation stamps (Risk-2 mitigation; **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28): arena-backed views carry `(arena_id, epoch)` stamps in the view type, validated on use in debug builds and compiled out / branchless in release (zero overhead); a stale view fails deterministically with a diagnostic naming the arena and the view's epoch vs the arena's current epoch. The slotmap generational-handle pattern is the canonical proven mechanism (R2 §2.6 debug epoch/canary rules); sqlx's `Decode<'r>` trait is the compile-time ideal; Rust's bumpalo/typed-arena ecosystems are the destination once Mojo interior origins stabilize (Phase-2 roadmap item, verified in docs/research/01 §1 — "Finalizing internal origins" not started at 1.2.0).
 
@@ -187,16 +193,16 @@ Generation stamps (Risk-2 mitigation; **Amended:** stress-test risk-mitigation /
 | Block_Pool reservation | Core (per core) | Startup reservation | Core teardown | Startup failure fatal |
 | Block | Arena holding it | Block_Pool | Arena reset (surplus) / arena deinit / connection close | Reset path identical on cancel |
 | Request_Arena | Reactor's request runner (the ONE owner) | Its own base Block from pool | Reset at completion: success, error, or cancel — same code path | Same |
-| Connection_Arena | Reactor (connection owner) | Block_Pool | Connection close; blocks → pool | Same as close |
-| Connection struct | Slot_Pool slot | Slot_Pool | Released to pool at close | Release at close |
-| Read/ring buffer (provided) | Ring → current request between CQE and return | Ring allocation | Returned to ring at parse-complete/request end; never freed while ring lives | Returned on cancel |
-| SQE target buffer (write) | Connection tier | Connection_Arena/pool | After write CQE reaped | After CQE or SQE cancel |
+| Connection_Arena | Reactor (connection owner) | Block_Pool | After close and retirement of outstanding operations | Same as close |
+| Connection struct | Slot_Pool slot | Slot_Pool | Released after last reference retires | Same |
+| Receive slot | Worker → parsing and live consumers | Worker pool or provided ring | Return after last borrower and kernel use | Same on cancellation |
+| SQE target buffer (write) | Connection tier | Connection_Arena/pool | After write CQE reaped | After original terminal completion |
 | HTTP parse views (`StringSpan`) | Borrow read buffer | n/a (views) | Die at request-arena reset / buffer return | Request runner owns reset |
 | Route match result, params storage | Request_Arena | Request_Arena | Reset | Same |
 | Request body | Owned by handler (`var`-owned) | Request_Arena or streamed | With request arena unless copied out by handler | Same |
-| ORM wire buffer | Connection | Connection tier | Cursor close / connection recycle | On query error |
+| ORM wire buffer | Connection | Connection tier | Cursor close and protocol drain | After recovery or disposal |
 | ORM entities (retained) | Identity map slots | Request/Connection arena | Session end / arena reset | Session teardown |
-| Response buffer | Request, then io_uring | Slot_Pool (fixed-size) or arena for large | After write CQE / cancel | Same completion path |
+| Response buffer | Request, then worker write queue | Slot_Pool or connection-owned blocks | After final write and release notification | Same completion path |
 | Log record slot | Ring | Ring allocation | Slot reused after flusher consumes | n/a (drop-counted) |
 | Background-task message | Receiver's queue slot | Receiver-owned | Consumed by worker | Queue teardown |
 | Cross-core message payload | Receiver (copied) or owned transfer | Receiver-owned storage | Receiver's rules | Never sender-arena pointers |
@@ -205,10 +211,55 @@ Generation stamps (Risk-2 mitigation; **Amended:** stress-test risk-mitigation /
 ### Handler Signature Convention (Mojo 1.2.0)
 
 ```mojo
-def handler(imm req: Request, mut ctx: Context, body: var Body) -> Result[Response, HttpError]
+def handler(imm req: Request, mut ctx: Context, var body: Body) -> Result[Response, HttpError]
 ```
 
 Request viewed `(imm)`, context mutated `mut`, body owned `var` — the rough-plan ownership prose remapped to 1.2.0 conventions (R2 D6).
+
+### Budget example
+
+For 128 active requests with one reserved 64 KiB block each, a 128-block pool has
+8 MiB of backing storage. The 8 KiB soft scratch goal describes occupancy. It does
+not reduce the physical reservation to 1 MiB. Counting another 8 MiB for active
+requests would charge the same pages twice. If connection buffers or task overflow
+draw from that pool, reserve their shares before setting the admission cap. The
+10 MiB body limit is a framing policy. Stream large bodies through bounded chunks
+or reject them at the endpoint limit before buffering.
+
+### Worker admission before body growth
+
+Under [S1](../sweet-api-framework/mojo-stability.md) this is design work.
+The [observed worker](../../../src/sweet/reactor/epoll.mojo) retains its parser
+until the reply drains. With all slots occupied by large requests and slow readers,
+three logical byte limits alone yield the following envelope.
+
+| Concurrent contents | Per slot | 128 slots |
+|---|---:|---:|
+| [Decoded request body](../../../src/sweet/http/parser.mojo) | 10 MiB default | 1,280 MiB |
+| [Pending wire response](../../../src/sweet/http/response.mojo) | 2 MiB cap | 256 MiB |
+| Receive window including unread suffix | 8 KiB | 1 MiB |
+| Total | 12 MiB + 8 KiB | **1,537 MiB** |
+
+This sum describes potential payload capacity. Actual RSS depends on allocation,
+spare capacity, headers, temporaries, handler copies, scratch, kernel buffers and
+queue storage. No 1,537 MiB allocation is implied at startup. The current bootstrap
+does not enforce a shared byte budget.
+
+For the target design, account in backing blocks. Subtract fixed reservations and
+an emergency refusal reserve once. Maintain the invariant
+`live + promised + retiring <= usable worker capacity` with disjoint categories.
+An issued block moves from promised to live. A retained block with no active caller
+moves to retiring until the final release. Moving a buffer transfers its charge.
+A copy needs a second charge before it starts. The unread suffix already occupies
+the receive window.
+
+At the head boundary reserve the remaining fixed body and the route's bounded
+reply before dispatch. For chunked input reserve each bounded increment before
+consumption. Never let multiple partial bodies hold the last blocks while all wait
+for growth. Stream to a draining consumer or refuse and close from the emergency
+reserve. Count overload separately from a body that exceeds the protocol limit.
+On a slow reader keep the reply charge through the last send. The [transition
+contract](../sweet-api-framework/execution-model.md) governs disconnect and reuse.
 
 ## Invariants (normative)
 
@@ -219,7 +270,7 @@ Request viewed `(imm)`, context mutated `mut`, body owned `var` — the rough-pl
 - **INV-M5 (view scoping):** every view's lifetime is contained in its buffer's epoch; tier escapes copy.
 - **INV-M6 (no hidden heap):** every hot-path allocation site draws from a budgeted pool/arena; unaccounted allocation is a spec violation (measured in R2 E1).
 - **INV-M7 (reset completeness):** the completion path (success/error/cancel) runs all cleanup handlers exactly once, then resets; reset is idempotent.
-- **INV-M8 (bounded memory):** worst-case RSS is derivable from configuration constants (Requirement 6.2); every counter in the formula is enforced.
+- **INV-M8 (bounded memory):** framework reservations are derivable from configuration constants (Requirement 6.2); every counter in the formula is enforced.
 
 ## Correctness Properties
 
@@ -257,7 +308,7 @@ Request viewed `(imm)`, context mutated `mut`, body owned `var` — the rough-pl
 
 ### Property 6: RSS Within Budget Under Saturating Load (P-M6)
 
-*For any* 30-minute saturating load with shedding enabled, RSS stays within the Budget formula bounds ±10% [design tolerance].
+*For any* 30-minute saturating load with shedding enabled, all reservations stay within the hard caps. Report peak RSS, baseline and unexplained excess separately. Investigate deviations over 10% of the ledger [design tolerance].
 
 **Validates:** Requirements 6.1, 6.2, 6.3 (INV-M8)
 
@@ -281,7 +332,7 @@ Request viewed `(imm)`, context mutated `mut`, body owned `var` — the rough-pl
 
 ## Per-Component Guidance
 
-**Reactor (master-spec Components 1–2).** Request runner owns the Request_Arena end-to-end: create (acquire base block) → run pipeline → completion path (success/error/cancel) resets and returns. Provided rings sized from C × per-connection concurrency; buffers never freed at runtime. Registered buffers for SQPOLL steady state. epoll fallback preserves lifetimes by copy (R2 §3.5).
+**Reactor.** The runner resets each request arena once on success, error or cancellation. Both [N1 adapters](../sweet-api-framework/native-migration.md) keep input leases and pending output storage separate from request lifetime. Budget provided rings and registered buffers only when the direct backend uses them.
 
 **HTTP (parser/router/handler).** Parser views (`StringSpan`) borrow the current read buffer; parse metadata (offsets, header table) lives in the Request_Arena. Split-packet resumption accumulates into the Connection_Arena buffer (NOT the request arena); request-arena creation happens at header-complete. Body: `var`-owned by the handler; ≤ arena cap buffered; larger bodies stream via the pool path (nginx large-list analog); 100-Continue evaluated before arena growth (R2 §3.5).
 
@@ -289,7 +340,7 @@ Request viewed `(imm)`, context mutated `mut`, body owned `var` — the rough-pl
 
 **Logger (consistency with INV-L1..L6).** Log slots from a per-core ring; dynamic values copied at slot-write; only callsite-static bytes borrowed; slots cross cores as bytes — INV-M3 satisfied by construction. The old "bump log payloads into the request arena" idea is superseded: the request arena is gone before the flusher drains (R5 F3; R2 §3.5).
 
-**Per-core pools and NUMA.** Startup reserves per-core memory (amount = Budget formula). NUMA binding via FFI (`mbind`/`numa_alloc_onnode`) is **V2** (DR-28, trigger: after INV-M3 is proven by the E6 audit); V1 gets correctness — per-core pools — which captures the dominant win (mimalloc/tcmalloc evidence: thread-locality first, NUMA second). 64-byte-align only per-core pool/ring/metric hot words; never request allocations (R2 D9).
+**Per-core pools and NUMA.** Startup reserves per-core memory (amount = Budget formula). NUMA binding through a private Mojo OS adapter (`mbind`) is **V2** (DR-28, trigger: after INV-M3 is proven by the E6 audit); V1 gets correctness — per-core pools — which captures the dominant win (mimalloc/tcmalloc evidence: thread-locality first, NUMA second). 64-byte-align only per-core pool/ring/metric hot words; never request allocations (R2 D9).
 
 ## Non-Goals
 

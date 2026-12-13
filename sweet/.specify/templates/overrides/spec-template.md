@@ -21,6 +21,12 @@
   .kiro/specs/ or docs/research/ (Principle IX).
 -->
 
+## Mojo stability (Principle I, S1)
+
+[Identify the behaviors that can be designed and modeled now. List held capabilities,
+affected stories and exact upstream conditions for review. Default unknowns to held.
+Use .kiro/specs/sweet-api-framework/mojo-stability.md.]
+
 ## User Scenarios & Testing *(mandatory)*
 
 <!--
@@ -181,6 +187,14 @@ For each kind of data the feature introduces or touches, state: **who owns it, w
 - **PT-003 (memory)**: [e.g., RSS within budget formula bounds ±10% for 30 min under saturating load]
 - **Measurement method**: [harness per A8b-8: per-op timing, ≥10^5 ops or calibrated-peak wrk2 rounds, median AND variance (stdev %) AND percentiles to p99.999; 3% stdev gate; no hello-world benchmarks]
 - **Regression gate**: [e.g., allocation-counting harness shows 0 new allocations on the reference workload]
+
+## Agent experience *(Principle XIV)*
+
+See `.kiro/specs/sweet-agent-experience/requirements.md`.
+
+Describe the smallest realistic agent task. List stable operation and invariant IDs,
+effects, ownership, capability gaps, offline answers, failing witness and exact recheck.
+Specify the correctness and context budget. For internal changes identify affected consumers.
 
 ## Success Criteria *(mandatory)*
 

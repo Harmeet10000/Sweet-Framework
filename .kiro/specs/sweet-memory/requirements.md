@@ -4,7 +4,7 @@
 
 This document specifies the functional and non-functional requirements for sweet's memory ownership and allocation architecture. It defines one arena primitive instantiated at four allocation tiers (process-static, per-core pooled, connection-lifetime, request-lifetime), per-core Block/Slot pools, the ownership law (**allocation core == free core**), io_uring buffer lifetime rules, view discipline, and budget-based backpressure. The spec supersedes the scattered memory treatments in the master spec (Model 3, Req 7/9.6), the mojo-orm ArenaAllocator section, and the memory portions of the rough plans; those become pointers at the amendment pass (R2 §3.6).
 
-The architecture targets a zero-allocation request hot path as an SLO, not a slogan: every hot-path allocation site draws from a budgeted pool or arena, worst-case RSS is derivable from configuration constants, and use-after-reset violations fail loudly in debug builds. All code vocabulary targets Mojo 1.2.0 stable (constitution Principle I; ratified pin `mojo = ">=1.2.0,<1.3.0"`, DR-01, applied on disk per R10 §1).
+The architecture targets a zero-allocation request hot path as an SLO, not a slogan: every hot-path allocation site draws from a budgeted pool or arena, framework reservations are derivable from configuration constants, and use-after-reset violations fail loudly in debug builds. All code vocabulary targets Mojo 1.2.0 stable (constitution Principle I; ratified pin `mojo = ">=1.2.0,<1.3.0"`, DR-01, applied on disk per R10 §1).
 
 **Source precedence:** this document is the house-format encoding of `docs/research/02-memory-architecture.md` §3 (R2), approved for merge by R10 §3.0 item N1 / decision DR-07. Source requirement and invariant IDs (INV-M1..M8, P-M1..P-M8) are preserved for traceability.
 
@@ -13,16 +13,16 @@ The architecture targets a zero-allocation request hot path as an SLO, not a slo
 - **Tier**: one of the four permitted allocation lifetimes: process-static, per-core pooled, connection-lifetime, request-lifetime
 - **Block**: fixed-size chunk of memory (default 64 KiB) acquired from a Block_Pool
 - **Block_Pool**: per-core free-list pool of Blocks (Bonwick/mimalloc object-caching precedent)
-- **Arena**: block-list bump allocator over Blocks with O(1) reset
+- **Arena**: block-list bump allocator over Blocks with bounded reset
 - **Request_Arena**: arena instance at request lifetime; reset after every request completion
-- **Connection_Arena**: arena instance at connection lifetime; reset per request-cycle boundary and on close
+- **Connection_Arena**: arena instance at connection lifetime; retained through outstanding connection I/O, including across request boundaries
 - **Slot_Pool**: per-core free-list pool of fixed-size, optionally pre-constructed objects (Connection structs, ring slots, header buffers)
 - **Ring_Buffer**: fixed-slot ring (log slots, span slots, io_uring provided buffers) whose slots are pre-allocated and reused
 - **Cleanup_Handler**: registered callback run at arena reset (nginx `ngx_pool_cleanup_add` precedent); handlers cannot raise
 - **Epoch**: per-arena generation counter incremented on every reset; stamped/checked by debug view APIs
 - **Canary**: magic word written after each allocation in debug builds, verified at reset (ASAN redzone / slab-poisoning precedent)
 - **Foreign_Box**: optional wrapper whose `deinit` returns a value to its home core for destruction (Seastar `foreign_ptr` semantics; V1 optional, default unused)
-- **Budget**: declared per-core memory accounting from which worst-case RSS is derived
+- **Budget**: declared per-core memory accounting with a separately measured RSS envelope
 - **Provided_Buffer_Ring**: kernel-managed io_uring buffer ring (kernel ≥ 5.19) used for receive-side buffering
 - **SQE / CQE**: io_uring submission queue event / completion queue event
 
@@ -39,25 +39,25 @@ The architecture targets a zero-allocation request hot path as an SLO, not a slo
 1. THE framework SHALL provide exactly four allocation tiers: process-static, per-core pooled, connection-lifetime, and request-lifetime
 2. THE four tiers SHALL be the only permitted allocation sites on the request hot path; any other heap allocation in framework code SHALL be counted and reported
 3. WHEN a request completes, fails, or is cancelled, THE Request_Arena SHALL be reset by the reactor's request runner — the single owner of that arena — via one shared completion path
-4. WHEN a connection closes, THE Connection_Arena SHALL be reset and its Blocks SHALL return to the owning core's Block_Pool
+4. After connection close and retirement of all operations using its storage, THE Connection_Arena SHALL be reset and its Blocks SHALL return to the owning core's Block_Pool
 5. THE framework SHALL NOT permit a request arena to be reset by any component other than its registered owner (INV-M2)
 
 ### Requirement 2: Arena Primitive
 
-**User Story:** As a framework developer, I want one block-list arena primitive with O(1) reset and typed allocation, so that request-scoped memory is bounded, fast, and reclaimed wholesale without per-object frees.
+**User Story:** As a framework developer, I want one block-list arena primitive with bounded reset and typed allocation, so that request-scoped memory is bounded, fast, and reclaimed wholesale without per-object frees.
 
 **Source:** R2 §3.1 Requirement 2 (supersedes master-spec Model 3 and mojo-orm ArenaAllocator).
 
 #### Acceptance Criteria
 
 1. THE Arena SHALL be a block-list allocator: aligned bump allocation within Blocks, acquiring new Blocks from the owning core's Block_Pool when the current Block is exhausted
-2. THE Arena SHALL serve type-aligned `alloc(Layout)` requests with alignment defaulting to `align_of[T]()` and SHALL bounds-check every allocation (one compare)
-3. WHEN an allocation exceeds the remaining Block space, THE Arena SHALL open a new Block
+2. THE Arena SHALL serve type-aligned `alloc(Layout)` requests with alignment defaulting to `align_of[T]()`. Check count, multiplication, padding, overflow, alignment and remaining capacity before advancing
+3. WHEN an allocation exceeds the remaining Block space, THE Arena SHALL open a new Block only within budget. Reject requests too large for a contiguous Block before consuming any capacity
 4. WHEN the arena's Block budget is exhausted, THE Request_Arena SHALL return `ArenaError(.out_of_memory)` as a `Result` — not a raise — and the request SHALL map it to 413/500 per the master spec's exhaustion rules
-5. WHEN the arena is reset, THE Arena SHALL (a) run registered Cleanup_Handlers in reverse registration order, (b) release surplus Blocks to the Block_Pool, and (c) set the offset of the retained Block to zero; single-Block steady state SHALL complete in O(1)
+5. WHEN the arena is reset, THE Arena SHALL (a) run registered Cleanup_Handlers in reverse registration order, (b) release surplus Blocks to the Block_Pool, and (c) set the offset of the retained Block to zero; single-Block rewind with no cleanup or debug instrumentation SHALL complete in O(1)
 6. THE Arena SHALL NOT run destructors of arena-stored values at reset; WHEN a stored type owns resources outside the arena, THE allocation site SHALL register a Cleanup_Handler at allocation time (nginx precedent)
-7. THE reset cost SHALL be bounded and independent of the number of allocations performed
-8. THE Arena SHALL be `not Copyable` and its handles SHALL be linear (lifecycle-constrained types) so that double-reset, arena copies, and silent drops are compile-time errors
+7. Release reset cost SHALL be O(1 + registered cleanups + returned Blocks). Cap both counts. Debug scans additionally scale with checked allocations and poisoned bytes
+8. THE Arena SHALL be `not Copyable` and the owner SHALL guard against duplicate reset for a given generation. Claim compile-time enforcement only where a negative compilation fixture proves it
 
 ### Requirement 3: Per-Core Pools and the Ownership Law
 
@@ -73,7 +73,7 @@ The architecture targets a zero-allocation request hot path as an SLO, not a slo
 4. WHEN a component must destroy a value on its home core, THE framework MAY provide Foreign_Box whose `deinit` enqueues the owned pointer onto the home core's return ring; V1 default SHALL be unused (transfer owned values or copy bytes instead)
 5. 64-byte alignment SHALL be mandatory only for per-core pool/ring/metric hot fields (heads, tails, counters); THE framework SHALL NOT 64-byte-align individual request allocations
 
-### Requirement 4: io_uring Buffer Lifetimes
+### Requirement 4: Reactor Buffer Lifetimes
 
 **User Story:** As a framework developer, I want explicit, application-controlled kernel-buffer lifetimes, so that the kernel never writes into freed or reused memory under load (the io_uring memory lifetime trap).
 
@@ -81,12 +81,12 @@ The architecture targets a zero-allocation request hot path as an SLO, not a slo
 
 #### Acceptance Criteria
 
-1. THE reactor SHALL use Provided_Buffer_Rings for receive-side buffering; ring buffers SHALL be allocated at ring creation and SHALL NOT be freed while the ring exists
-2. WHEN a CQE consumes a provided buffer, THE buffer SHALL be owned by the request being parsed until the owning core returns it to the ring or the request completes
+1. The optional direct Mojo io_uring adapter SHALL use Provided_Buffer_Rings when supported for receive-side buffering; ring buffers SHALL be allocated at ring creation and SHALL NOT be freed while the ring exists
+2. WHEN a CQE consumes a provided buffer, the owning core SHALL retain the buffer until the last borrower and kernel user retire, including unread pipelined bytes
 3. WHEN an SQE references an application buffer, THE buffer SHALL be allocated from the Connection_Arena or a pool — never the Request_Arena — and SHALL remain valid until that SQE's CQE is reaped (INV-M4)
 4. WHEN the buffer ring is exhausted, THE reactor SHALL count the `-ENOBUFS` completion and apply the admission policy of Requirement 6 — THE reactor SHALL NOT silently retry
-5. FOR ALL in-flight SQEs, every referenced buffer SHALL outlive its SQE's CQE (ring state-machine property P-M7)
-6. WHEN the epoll fallback path is active, THE drain loop SHALL copy kernel socket reads into the same ring-buffer discipline, keeping downstream lifetimes identical
+5. Each operation SHALL retain storage through its terminal completion and required release notifications. An acknowledgement of a separate cancel operation never releases the original buffer. Check slot generation on delivery in every build and quarantine slots before unsafe generation wrap (P-M7)
+6. The baseline Mojo epoll reactor SHALL read directly into bounded worker-owned receive slots. Retain unread suffixes and live borrows. Advance cursors only by bytes actually transferred. Keep unsent bytes across short writes and ignore readiness for recycled generations.
 
 ### Requirement 5: View Discipline
 
@@ -99,7 +99,7 @@ The architecture targets a zero-allocation request hot path as an SLO, not a slo
 1. Views into arena or ring memory (`Span`, `StringSpan`) SHALL be produced only by named APIs that stamp — or can check — the owning buffer's epoch
 2. WHEN a tier boundary is crossed (retain past request end, retain past cursor close, cross a core), variable-size data SHALL be copied; zero-copy views SHALL exist only inside a documented scope (scoped cursor for ORM rows; parse scope for HTTP headers)
 3. WHEN a view's epoch mismatches its buffer's arena epoch in a debug build, THE view API SHALL fault deterministically on access (P-M3)
-4. THE spec SHALL make only runtime guarantees for `Pointer`-rooted views; compile-time origin-tracking guarantees SHALL be labeled version-dependent (interior origins are experimental in Mojo 1.2.0; R2 Experiment E2 publishes the honest guarantee table)
+4. THE spec SHALL make only runtime guarantees for `Pointer`-rooted views; defer dependence on experimental interior origins until [S1](../sweet-api-framework/mojo-stability.md) clears them. E2 records observations only
 5. THE framework SHALL NOT expose raw arena pointers as public view types; all views SHALL flow through the named view APIs so the debug layer can intercept every access
 
 ### Requirement 6: Backpressure and Budgeting
@@ -111,11 +111,11 @@ The architecture targets a zero-allocation request hot path as an SLO, not a slo
 #### Acceptance Criteria
 
 1. THE framework SHALL cap simultaneous connections per core (default 512, nginx precedent) and requests in flight per core; both SHALL be configuration with declared defaults
-2. THE framework SHALL derive worst-case memory from configuration using the formula `cores × (C × conn_state + ring_depth × slot + block_pool × block + W × request_cap)` and SHALL document the formula and every constant
-3. WHEN a soft watermark is exceeded, THE framework SHALL shed load (429/503) with a counter; WHEN a hard limit is exceeded, THE framework SHALL close the connection
+2. THE framework SHALL budget disjoint reservations as `process_fixed + sum_per_worker(connection_slots + ring_bytes + pool_bytes + independent_request_bytes + worker_fixed)`. Include stacks, metadata, alignment and external allocations in the ledger. Set independent request bytes to zero when funded by the counted pool. Validate peak active requests against available blocks separately. Report measured RSS and any unbudgeted runtime overhead separately
+3. WHEN a soft watermark is exceeded, THE framework SHALL shed load (429/503) with a counter; WHEN a hard limit prevents safe progress, THE framework SHALL close the connection
 4. THE framework SHALL expose pool/arena gauges (utilization, high-water marks, pool hit rate, ENOBUFS count, shed counters) per the observability spec's M5 gauge set
 5. FOR ALL allocation sites on the hot path, a budgeted pool or arena SHALL exist (INV-M6); an unaccounted allocation site is a spec violation
-6. WHEN the arena cap is breached mid-request, THE framework SHALL map the error to 413/500, reset the arena via the shared completion path, and count the event
+6. WHEN the arena cap is breached mid-request, THE framework SHALL map the error to 413/500, reset via the shared path after all borrowers retire, and count the event
 
 ### Requirement 7: Long-Lived Caches
 
@@ -139,12 +139,12 @@ The architecture targets a zero-allocation request hot path as an SLO, not a slo
 #### Acceptance Criteria
 
 1. WHEN debug checks are enabled, THE Arena SHALL poison reset memory (fill 0xA5), validate per-allocation canaries at reset, and verify view epochs
-2. WHEN release checks are enabled, THE Arena SHALL retain only the single bounds compare per allocation; debug instrumentation SHALL compile to zero cost in release builds
+2. WHEN release checks are enabled, THE Arena SHALL retain checked allocation arithmetic and bounds checks; debug instrumentation SHALL compile to zero cost in release builds
 3. WHEN canary corruption is detected between adjacent allocations at reset, THE Arena SHALL report the fault with both allocation sites
 4. WHEN debug leak-check runs at connection close, THE pool high-water mark SHALL be compared against its steady-state value to detect handler leaks (P-M1)
 5. THE spec's guarantee table SHALL distinguish compile-time-detected misuse from runtime-detected misuse per Experiment E2 results; claims not proven at 1.2.0 SHALL be labeled version-dependent
 6. Arena-backed views SHALL carry generation stamps `(arena_id, epoch)` validated on use in debug builds (slotmap generational-handle pattern) **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28
-7. Stamp validation SHALL be compiled out / branchless in release builds (zero overhead) **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28
+7. Debug view stamp validation (distinct from mandatory asynchronous delivery generations) SHALL be compiled out / branchless in release builds (zero overhead) **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28
 8. IF a stale view is used after reset THEN debug builds SHALL fail deterministically with an actionable diagnostic naming the arena and the view's epoch vs the arena's current epoch **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28
 
 ## Non-Functional Requirements
@@ -160,7 +160,7 @@ The architecture targets a zero-allocation request hot path as an SLO, not a slo
 ### Scalability
 
 1. THE memory design SHALL scale linearly with core count via per-core pools (no shared allocator state)
-2. THE budget formula SHALL yield a total RSS bound that is the sum of per-core bounds
+2. The total reservation SHALL count shared memory once and include all per-worker reservations. Compare actual RSS against that ledger under load
 
 ### Reliability
 

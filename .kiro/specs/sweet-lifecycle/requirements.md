@@ -14,14 +14,14 @@ The spec fills the gap left by master-spec Req 14 hooks + Req 23.6 drain (R8a §
 - **Service**: a long-lived capability with lifecycle states (DB pool, scheduler, task broker, logger core)
 - **Plugin**: build-phase composition unit with the lifecycle subset (registered → init → started → stopping → stopped); middleware has no lifecycle (R8a §3.2 split)
 - **Wave**: a topologically ordered group of services computed at compile time from `depends_on`
-- **Dependents-First Shutdown**: every service's stop is awaited by its dependents before its own resources are freed (Platformatic `waitForDependentsStop` rule)
+- **Dependents-First Shutdown**: each provider waits for its dependents to stop before releasing its resources (Platformatic `waitForDependentsStop` rule)
 - **Entrypoint-First Rule**: nothing that accepts work stays accepting after shutdown begins
 - **Graceful_Shutdown_Budgets**: config struct `{drain, services, flush}` with independent deadlines
 - **MAX_BOOTSTRAP_ATTEMPTS**: Platformatic's boot-failure cap, adopted verbatim as 5
 - **Liveness / Readiness**: k8s probe semantics — liveness failure kills the container; readiness failure withholds traffic only
 - **Admin_UDS**: Unix-domain-socket management listener hosting `/healthz /readyz /status /metrics`
 - **Status-With-Events**: service status changes emitted as events (Platformatic `updateStatus()` contract)
-- **Force-Abort**: the bounded-timeout escalation path: kill the straggler, record a metric, never raise into the shutdown path
+- **Force-Abort**: the bounded-timeout escalation path: signal cancellation, isolate the straggler, record a metric, never raise into the shutdown path
 
 ## Requirements
 
@@ -63,9 +63,9 @@ The spec fills the gap left by master-spec Req 14 hooks + Req 23.6 drain (R8a §
 
 #### Acceptance Criteria
 
-1. THE boot sequence SHALL be: (1) config cascade + freeze (failure exits 1 pre-socket) → (2) logger core + per-core rings → (3) boot DI registry materialized into waves → (4) services `init` in dependency waves → (5) services `start` in wave order, with scheduler/job tables registered and task brokers opened as services → (6) bind listeners → (7) state `started`; `/readyz` flips true
+1. THE boot sequence SHALL be: (1) config cascade + freeze (failure exits 1 pre-socket) → (2) logger core + per-core rings → (3) boot DI registry materialized into waves → (4–5) for each wave run `init` then `start` before advancing to dependents, including job tables and task brokers → (6) bind listeners → (7) state `started`; `/readyz` flips true
 2. THE runtime SHALL NOT accept a connection before all `start` waves complete (ASGI equivalence: the server must wait for lifespan-startup completion before processing connections)
-3. WHEN a service fails `init` or `start` beyond the supervision budget, THE boot SHALL fail loudly per Requirement 6
+3. WHEN a service fails `init` or `start` beyond the supervision budget, THE boot SHALL unwind successful acquisitions once in reverse dependency order, including partially started waves, then fail loudly per Requirement 6. Register release immediately after each acquisition
 
 ### Requirement 4: Shutdown Order (Dependents-First)
 
@@ -75,11 +75,11 @@ The spec fills the gap left by master-spec Req 14 hooks + Req 23.6 drain (R8a §
 
 #### Acceptance Criteria
 
-1. THE shutdown sequence SHALL be: (1) stop listeners (R4 Phase 1) → (2) drain requests within the `drain` budget (R4 Phases 2/3) → (3) scheduler stops dispatching (jobs in flight finish or fall to lease semantics) → (4) task executor drains (stop fetch, finish in-flight with lease renewal, ack/flush) → (5) services `stop` dependents-first in reverse wave order within the `services` budget → (6) ORM pools close → (7) logger/OTLP flush within the `flush` budget → (8) admin socket closes
+1. THE shutdown sequence SHALL be: (1) stop listeners, cron admissions and new task fetches (R4 Phase 1) → (2) drain requests within the `drain` budget (R4 Phases 2/3) → (3) scheduler drains (jobs in flight finish or fall to lease semantics) → (4) task executor drains (stop fetch, finish in-flight with lease renewal, ack/flush) → (5) services `stop` dependents-first in reverse wave order within the `services` budget → (6) ORM pools close → (7) logger/OTLP flush within the `flush` budget → (8) admin socket closes
 2. THE entrypoint-first rule SHALL hold: nothing that accepts work stays accepting after shutdown begins
-3. THE framework SHALL guarantee that a service's stop is awaited by all its dependents before the service's own resources are freed
-4. THE framework SHALL guarantee no accepted request is left unanswered by the drain
-5. Shutdown SHALL complete in bounded time even with a wedged service: on budget expiry, THE framework SHALL force-abort the straggler and record a metric — never raise into the shutdown path
+3. THE framework SHALL guarantee that all dependents finish stopping before their provider releases resources
+4. THE framework SHALL record one terminal outcome per accepted request, including disconnect and deadline abort
+5. Shutdown SHALL complete in bounded time even with a wedged service: on budget expiry, THE framework SHALL cancel remaining work and record a metric. Never destroy a resource still in use. Escalate an uncooperative in-process worker to supervisor-managed process termination
 6. Wave-computed stop ordering SHALL be unit-tested against the dependents-awaited rule (R6 §D.5 property test P-L)
 
 ### Requirement 5: Graceful Shutdown Budgets
@@ -90,7 +90,7 @@ The spec fills the gap left by master-spec Req 14 hooks + Req 23.6 drain (R8a §
 
 #### Acceptance Criteria
 
-1. THE framework SHALL define one `graceful_shutdown` config struct with separate budgets: `drain` (requests), `services` (per-service stop), `flush` (observability)
+1. THE framework SHALL define one `graceful_shutdown` config struct with separate budgets: `drain` (requests), `services` (one shared absolute deadline across all stop waves), `flush` (observability)
 2. The defaults SHALL be 30 s / 10 s / 5 s [est. defaults; ops-tunable]
 3. WHEN a budget expires, THE framework SHALL execute the force-abort path for that phase and record the event as a metric
 4. Shutdown SHALL signal only after the server has stopped accepting connections and closed/aborted active connections per the drain phases (ASGI shutdown semantics)

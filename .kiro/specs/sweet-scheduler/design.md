@@ -1,5 +1,10 @@
 # Design Document: Sweet Scheduler
 
+**Recorded SP-2 decision.** Under [S1](../sweet-api-framework/mojo-stability.md),
+parse cron once at startup into normalized bitsets and reject invalid expressions before admission.
+This selects the documented baseline for design. Compile-time alternatives and
+their criteria below are conditional on later admission. No spike has passed.
+
 ## Overview
 
 ### Purpose and Scope
@@ -16,7 +21,7 @@ The wheel is deliberately a separate spec from consumers: its correctness is loa
 4. **Misfires are policy, not accidents.** Quartz's vocabulary (`FIRE_NOW / DO_NOTHING / coalesce`), apscheduler's knobs (`misfire_grace_time`, `coalesce`, `max_instances`), semantics mirrored exactly
 5. **Multi-node honesty.** V1 is single-node by default; shared-PostgreSQL deployments get exactly-one-firing cron leadership via a single PostgreSQL advisory lock (Requirement 11 **Amended:** stress-test D5 / owner-ratified 2026-11-28), and the V2 lease model quotes ShedLock's own failure modes as documentation. Full lease infrastructure (fencing tokens, dynamic re-election) stays V2
 6. **Measured substrate.** Wheel-vs-heap is decided by E1 measurement, and every consumer sits behind the same library
-7. **Fluent/comptime duality.** Runtime composition (boot-time parse, fluent job registration) feeds the comptime materialization; the constructor-swap invariant holds for every comptime-gated component (SP-2): the spike outcome swaps the constructor only — user code does not change between the comptime and fallback outcomes **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28
+7. **Fluent/comptime duality.** Runtime registration and static literals produce the same bitset format; the constructor-swap invariant holds for every comptime-gated component (SP-2): the spike outcome swaps the constructor only — user code does not change between the comptime and fallback outcomes **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28
 
 ### Target Performance Characteristics
 
@@ -118,7 +123,7 @@ struct CronExpr:                       # Vixie numbering: 0 = Sunday (documented
     def next_fire(self, after_wall_ms: Int64, tz: Tz) -> ?Int64
 ```
 
-Literals are parsed at compile time into the five bitset constants with an inline `next_fire` — **SP-2-gated** (comptime parser + materialization; malformed literal at comptime = compile error). Non-literals parse at boot. DST rules: spring-forward gap = no fire that day; fall-back repeat = fire once (first occurrence); `next_fire` recomputed after every run from the wall clock in the job's timezone (Requirement 3.3).
+Under the deferred optimization, literals would be parsed at compile time into the five bitset constants with an inline `next_fire` — **SP-2-gated** (comptime parser + materialization; malformed literal at comptime = compile error). Non-literals parse at boot. DST rules: spring-forward gap = no fire that day; fall-back repeat = fire once (first occurrence); `next_fire` recomputed after every run from the wall clock in the job's timezone (Requirement 3.3).
 
 ### Job Record and Misfire Policy
 
@@ -132,22 +137,22 @@ struct Job:
     var jitter_ms: UInt32              # interval jobs; full jitter for herd control
 ```
 
-Misfire evaluation: a due run that cannot start (previous run in flight under `max_instances`, or boot catch-up outside `grace_ms`) is classified by policy — `fire_now` (default, `grace_ms = 60_000`), `skip`, or `coalesce` (roll missed executions into one). Boot catch-up enumerates missed fires since `last_completed` (V1: last completion in memory) and evaluates each exactly once, capped at one execution per job.
+Misfire evaluation: a due run that cannot start (previous run in flight under `max_instances`, or boot catch-up outside `grace_ms`) is classified by policy — `fire_now` (default, `grace_ms = 60_000`), `skip`, or `coalesce` (roll missed executions into one). Evaluate one bounded window per job when the last completion is known. Cold V1 boot has no watermark, so it starts from now.
 
 ### MemoryJobStore
 
-The job table is code: jobs register via the comptime task-table mechanism (SP-3's shared answer, boot-time fallback). Restart = re-registration; no persistence in V1. Per-job config selects execution mode: `run_inline` (fast jobs on the job core) or `enqueue` (durable task via the broker) — `enqueue` is the default for any job with starvation or blocking risk (Requirement 1.5).
+Register jobs at startup with the shared SP-3 baseline. Restart = re-registration; no persistence in V1. Per-job config selects execution mode: `run_inline` (fast jobs on the job core) or `enqueue` (durable task via the broker) — `enqueue` is the default for any job with starvation or blocking risk (Requirement 1.5).
 
 ### Cron Leadership (V1, shared-PostgreSQL deployments)
 
 When more than one scheduler-capable instance points at the same PostgreSQL (the durable task queue's store), cron firing is gated on holding **one PostgreSQL advisory lock**:
 
-- The lock is a single session-scoped advisory lock (`pg_advisory_lock` on a fixed, documented sweet-scheduler key id) acquired over the **durable task queue's existing connection pool** — no new pool, no separate lock store, no lease rows (Requirement 11.1).
+- The lock is a single session-scoped advisory lock (`pg_try_advisory_lock` on a fixed, documented sweet-scheduler key id) acquired over the **durable task queue's existing connection pool** — no new pool, no separate lock store, no lease rows (Requirement 11.1).
 - **Leader:** the instance holding the lock; it is the only instance whose wheel dispatches cron jobs.
 - **Non-leaders:** stand by — cron dispatch is suppressed entirely (jobs neither run inline nor enqueue; no misfire counting) — and re-assert the claim when the lock becomes free (Requirement 11.2–11.3).
-- **Leader loss:** the advisory lock is auto-released by PostgreSQL when the leader's connection drops (session-scoped lifetime — no TTL, no heartbeat protocol to implement); one standby acquires it and resumes firing. Property: N instances + 1 PG → exactly 1 firing (Requirement 11.4; Property 7).
+- **Leader loss:** the advisory lock is auto-released by PostgreSQL when the leader's connection drops (session-scoped lifetime — no TTL, no heartbeat protocol to implement); one standby acquires it and resumes firing. Property: exclusive session ownership and eventual resumption (Requirement 11.4; Property 7).
 - **Single-node default:** with no PostgreSQL configured, the scheduler fires with no leadership claims (Requirement 11.5) — the V1 single-node posture is unchanged.
-- **Honest limit:** advisory locks are exclusive but not fencing-safe — a stalled former leader cannot re-fire after its tenure without V2 fencing tokens (Non-Goal 1; V2 deferral trigger, requirements.md).
+- **Honest limit:** advisory locks are exclusive but not fencing-safe — a stalled former leader can still have work in flight. Pin one [session](https://www.postgresql.org/docs/current/explicit-locking.html#ADVISORY-LOCKS), suppress dispatch on uncertainty, unlock before returning it, and deduplicate durable occurrences separately.
 
 This is an architecture note riding the existing dispatch path: the leadership check sits in front of cron dispatch only (retry parking, timeouts, keep-alives, and rate-limiter refills are per-core runtime timers and are NOT leadership-gated).
 
@@ -187,7 +192,7 @@ Kafka's idle-connection lesson is adopted by consumers: re-arm the idle timer wh
 ## Invariants (normative)
 
 - **INV-S1 (core-local wheel):** a wheel is mutated only by its owning core; no locks exist in the wheel.
-- **INV-S2 (bounded catch-up):** missed-fire evaluation is exactly-once per job per boot, capped at one execution (Requirement 5.2).
+- **INV-S2 (bounded catch-up):** a known pause window is evaluated once per job, capped at one execution. An unknown window yields no catch-up (Requirement 5.2).
 - **INV-S3 (single-flight default):** with the default `max_instances = 1`, a job never has two in-flight runs; overrides are boot-validated (Requirement 6).
 - **INV-S4 (wall-clock cron):** cron `next_fire` is always recomputed from the wall clock after each run; intervals are never extrapolated across DST boundaries (Requirement 3.3).
 - **INV-S5 (no blocking substrate):** handlers default to `enqueue` (durable task) when blocking or starvation risk exists; inline handlers exceeding the tick budget trip the stall metric (Requirement 1.5–1.6).
@@ -217,7 +222,7 @@ Kafka's idle-connection lesson is adopted by consumers: re-arm the idle timer wh
 
 ### Property 4: Bounded Boot Catch-Up
 
-*For any* downtime duration and any job, boot catch-up evaluates the missed fires exactly once and executes at most once per job, with `catch-up` counted.
+A pause with known history permits at most one catch-up per job. A cold restart without history cannot reconstruct missed occurrences.
 
 **Validates:** Requirements 5.2 (INV-S2)
 
@@ -233,9 +238,9 @@ Kafka's idle-connection lesson is adopted by consumers: re-arm the idle timer wh
 
 **Validates:** Requirements 1.3 (INV-S1; R2 INV-M3)
 
-### Property 7: Exactly-One Firing (Leadership Exclusivity)
+### Property 7: Leadership Exclusivity and Recovery
 
-*For any* N ≥ 2 scheduler-capable instances sharing one PostgreSQL and any sequence of leader kills and handovers, at every instant exactly one instance fires cron jobs: the advisory lock is held by at most one session (PostgreSQL exclusivity), session-scoped release on connection drop prevents permanent lock loss, and non-leaders dispatch nothing while the lock is held elsewhere. Verified by a property/chaos test with induced leader kills (Requirement 11.4).
+For N ≥ 2 schedulers sharing PostgreSQL, at most one session holds the leadership lock. Kill the owner and verify standby takeover after session release. Allow a handover gap. Delay an old enqueue across takeover, then verify duplicate-sensitive dispatch commits one occurrence per durable key (Requirement 11.4).
 
 **Validates:** Requirements 11.1–11.4 (INV-S6; **Amended:** stress-test D5 / owner-ratified 2026-11-28)
 

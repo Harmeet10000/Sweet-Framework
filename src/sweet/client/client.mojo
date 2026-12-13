@@ -4,7 +4,8 @@ from sweet.client.config import ClientConfig, PoolConfig, DNSConfig
 from sweet.client.interceptor import RequestInterceptor, ResponseInterceptor, ensure_required_header
 from sweet.client.pool import HostPort, Connection, ConnectionPool, ConnectionMetrics
 from sweet.client.dns import DNSResolver
-from sweet.client.protocol import ProtocolHandler, create_http1_handler, create_http2_handler
+from sweet.client.protocol import ProtocolHandler, create_http1_handler, create_http2_handler, exchange
+from sweet.platform.linux import now_ms as monotonic_ms
 from sweet.client.retry import RetryPolicy
 from sweet.core.error import Error
 from sweet.core.result import Result, Ok, Err
@@ -84,7 +85,7 @@ struct ClientRequest(Movable):
         self.streaming_body = StreamingBody()
         self.max_retries = 3
         self.allow_non_idempotent_retry = False
-        self.follow_redirects = True
+        self.follow_redirects = False
         self.use_http2 = False
         self.use_pipelining = False
 
@@ -135,6 +136,7 @@ struct ClientResponse(Movable):
     var protocol: String
     var metadata: Dict[String, String]
     var body_chunks: List[String]
+    var trailers: Dict[String, String]
     var stream_complete: Bool
 
     def __init__(out self, status: Int = 200):
@@ -144,6 +146,7 @@ struct ClientResponse(Movable):
         self.protocol = "HTTP/1.1"
         self.metadata = Dict[String, String]()
         self.body_chunks = List[String]()
+        self.trailers = Dict[String, String]()
         self.stream_complete = True
 
     def is_success(self) -> Bool:
@@ -229,6 +232,7 @@ struct HTTPClient:
 
     def apply_response_interceptors(mut self, response: ClientResponse) raises Error -> ClientResponse:
         var updated = ClientResponse(response.status)
+        updated.trailers = response.trailers.copy()
         updated.body = response.body
         updated.protocol = response.protocol
         updated.stream_complete = response.stream_complete
@@ -270,7 +274,8 @@ struct HTTPClient:
         return self.dns.resolve(host, self.now_ms())
 
     def acquire_connection(mut self, host: String, port: Int, protocol: String = "HTTP/1.1") raises Error -> Connection:
-        _ = self.dns.resolve(host, self.now_ms())
+        if len(self.dns.resolve(host, self.now_ms())) == 0:
+            raise Error("SW302: no resolved address. Configure a hosts entry or supply an IPv4 literal")
         var pipeline_depth = 1
         if self.config.enable_pipelining and protocol == "HTTP/1.1":
             pipeline_depth = self.config.max_pipelined_requests
@@ -306,7 +311,7 @@ struct HTTPClient:
                     response.metadata["compression"] = item.value
 
     def execute_async(mut self, req: ClientRequest) -> Result[ClientResponse, Error]:
-        return self.execute_result(req)
+        return Err[ClientResponse, Error](Error("SW302 unsupported_capability client.async on linux-64. Use execute outside the worker"))
 
     def get_async(mut self, url: String) -> Result[ClientResponse, Error]:
         return self.execute_async(self.get(url))
@@ -315,59 +320,25 @@ struct HTTPClient:
         return self.execute_async(self.post(url, body))
 
     def execute(mut self, req: ClientRequest) raises Error -> ClientResponse:
-        self.tick(1)
+        if req.timeout_ms <= 0 or req.connect_timeout_ms <= 0 or max(req.timeout_ms, req.connect_timeout_ms) > 2147483647:
+            raise Error("Invalid request deadline")
+        var deadline = monotonic_ms() + req.timeout_ms
         var request = self.apply_request_interceptors(req)
-        var protocol = "HTTP/1.1"
-        if request.use_http2:
-            protocol = "HTTP/2"
-
-        var host = "localhost"
-        var port = 80
-        if "://" in request.url:
-            var url_parts = request.url.split("://")
-            if len(url_parts) > 1:
-                host = String(url_parts[1])
-        if "/" in host:
-            var path_parts = host.split("/")
-            var host_no_path = String(path_parts[0])
-            host = host_no_path
-        if ":" in host:
-            # The split slices borrow from host, so the pieces are extracted
-            # into new variables and host itself is not reassigned while the
-            # slices are alive (interior-origin diagnostics).
-            var host_port = host.split(":")
-            var host_name = String(host_port[0])
-            var port_text = String("")
-            if len(host_port) > 1:
-                port_text = String(host_port[1])
-                # Int(String) raises the builtin parse error, which cannot
-                # propagate through this function's sweet Error declaration.
-                try:
-                    port = Int(port_text)
-                except:
-                    raise Error("invalid port in URL: " + port_text)
-            if len(host_port) > 1:
-                host = host_name
-
-        var conn = self.acquire_connection(host, port, protocol)
-        var handler = self.make_protocol_handler(request)
-        var response = handler.send_request(request)
-        response.protocol = protocol
-        response.headers["x-sweet-client"] = "simulated"
-        response.metadata["host"] = host
-        response.metadata["connection_id"] = String(conn.id)
-        if request.streaming_body.chunked_transfer:
-            response.headers["transfer-encoding"] = "chunked"
-            response.body = request.body_payload()
-            response.finish_stream()
-        var accept_encoding = request.headers.get("accept-encoding")
-        if "content-encoding" not in response.headers and accept_encoding is not None:
-            response.headers["content-encoding"] = accept_encoding.value()
+        if request.use_http2 or request.use_pipelining or request.streaming_body.chunked_transfer:
+            raise Error("SW302 unsupported_capability client.transport on linux-64. Use single HTTP/1.1 requests with fixed bodies")
+        var parser = exchange(self.dns, request.method, request.url, request.headers, request.body, deadline, request.connect_timeout_ms)
+        var response = ClientResponse(parser.code)
+        response.headers = parser.request.headers.copy()
+        response.trailers = parser.request.trailers.copy()
+        try:
+            response.body = parser.request.text()
+        except:
+            raise Error("Non-UTF-8 response. Use exchange for raw bytes")
+        if request.follow_redirects and response.is_redirect() and "location" in response.headers:
+            raise Error("SW302 unsupported_capability client.follow_redirects on linux-64")
         self.apply_redirect_and_compression_metadata(request, response)
         response.metadata["retryable"] = String(self.retry_policy.should_retry(request.method, 0, response.status, False))
-        response = self.apply_response_interceptors(response)
-        self.release_connection(conn)
-        return response^
+        return self.apply_response_interceptors(response)
 
     def execute_result(mut self, req: ClientRequest) -> Result[ClientResponse, Error]:
         try:

@@ -1,28 +1,13 @@
-# Supported Environments
+# Supported environments
 
-**Status:** Owner-ratified policy (stress-test review D1 + D3, owner-ratified 2026-11-28).
-**Scope:** The OS/kernel and toolchain combinations sweet declares as supported production targets, the sweet↔Mojo version-coupling matrix, and the known packaging/distribution gap.
+## 1. OS and runtime
 
----
+The matrix documents the compiler used for observation. **Implementation and release
+are held** by [S1](../.kiro/specs/sweet-api-framework/mojo-stability.md).
+Check individual API markers even on the stable channel. Preserve the current pin
+until a separate migration is reviewed.
 
-## 1. Supported OS / Kernel
-
-| Platform | Status | Notes |
-|---|---|---|
-| Linux, kernel **6.1+** | **SUPPORTED** (only production target) | The io_uring feature set sweet's reactor design assumes is present: multishot recv (`io_uring_prep_recv_multishot`, 6.0+), provided buffer rings (`io_uring_register_buf_ring`, 5.19+), multishot accept (5.19+), and `IORING_SETUP_DEFER_TASKRUN` (6.1+). |
-| Linux, kernel < 6.1 | **OUT OF SCOPE** | Older fleets (including 5.15 LTS and earlier) are explicitly **out of scope** for support. The required io_uring features are missing or partial (multishot recv needs 6.0, DEFER_TASKRUN needs 6.1); sweet's V1 reactor assumes them present and does not ship a production degradation path for them. |
-| macOS | Development only | Build/develop the framework; not a production serving target (no io_uring). |
-| Windows | Future | Not supported in V1. |
-
-**Runtime feature probing is still performed** (liburing `io_uring_get_probe` at startup, per docs/research/04 §R1.1): missing features degrade the reactor to plain submit/recv, but a kernel lacking 6.1+ features is a *development/VM convenience* configuration, not a supported production target.
-
-### Epoll fallback — dev/VM convenience only
-
-The epoll fallback (docs/research/04 F8: "keep the epoll fallback and feature-probe at runtime") is documented as a **development and VM convenience**, not a supported production target. Production deployments run on Linux 6.1+ with the io_uring path active. The fallback exists so contributors can build and test sweet on machines whose kernels cannot host io_uring; performance and lifecycle budgets (shutdown phases, admission control) are validated against the io_uring path only.
-
-**Amended:** stress-test D3 / owner-ratified 2026-11-28.
-
----
+The [N1 decision](../.kiro/specs/sweet-api-framework/native-migration.md) governs the current linux-64 build. The bootstrap uses Linux x86-64, nonblocking sockets, a monotonic clock and level-triggered epoll. Other platforms are unverified. There is no production readiness claim. Optional io_uring requires direct Mojo OS bindings, kernel tests and measured improvement over the same epoll workload.
 
 ## 2. sweet ↔ Mojo Version-Coupling Matrix
 
@@ -40,13 +25,6 @@ sweet is tightly coupled to the Mojo compiler: memory-lifetime APIs (`Layout`-ba
 
 ---
 
-## 3. Packaging & Distribution — known gap
+## 3. Packaging
 
-Binary distribution, air-gapped installs, and proxied/offline installs are **UNSUPPORTED today**.
-
-- There is no published sweet binary, package artifact, or install feed in V1. The only supported way to obtain and run sweet is cloning the repository and building with `pixi` from the pinned environment (`pixi install` resolves the Mojo toolchain and system dependencies; `pixi run mojo build … -I src` links against vendored/system C libraries).
-- Air-gapped environments (no registry/network access) and proxied environments (pixi/conda traffic forced through a proxy) have no documented, supported install path. There is no offline bundle of the `conda.modular.com/max` channel artifacts or the vendored C libraries.
-- **Roadmap items that close this gap:** the `sweet new` project scaffolder (generate a ready-to-build project pinned to the coupling matrix) and a static vendored-lib build path (link the vendored C libraries at build time so a produced binary does not require system `libuv`/`liburing` at runtime — see docs/research/10 §8 item 3 for the toolchain prerequisite). Neither is scheduled for V1.
-- **Trigger to close the gap: the first external user.** When someone outside the core project attempts to install and use sweet, packaging/distribution work moves from "known gap, roadmap" to a scheduled deliverable with priority.
-
-**Amended:** stress-test D1 / owner-ratified 2026-11-28.
+Use `pixi install --locked` and the local source tree. Application packaging must account for the compiler runtime and system ABI. Distribution, portable binaries and the full link audit remain open. See [the verification guide](../verification/README.md) for optional external tools.

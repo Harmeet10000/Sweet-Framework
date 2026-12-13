@@ -1,8 +1,15 @@
 # Implementation Plan: Sweet Scheduler
 
+**[S1](../sweet-api-framework/mojo-stability.md) · implementation held.** Only design,
+external verification and observation of existing artifacts are active. All Mojo work
+below, including spikes, waits for per-API stable evidence.
+
 ## Overview
 
-This implementation plan breaks sweet-scheduler into 8 phases: the SP-2 comptime-cron gate first (it gates the trigger design and this spec's freeze), then the TimerWheel as property-tested shared substrate, the cron/trigger layer, misfire/concurrency semantics, the MemoryJobStore with dispatch modes, metrics, and the wheel-vs-heap substrate measurement. The wheel lands before the sweet-tasks broker implementation (ratified ordering, R10 §6 Step 9: "timer wheel first … then broker") because retry parking consumes it.
+The SP-2 baseline is selected in writing. The contract is to parse cron once at startup into normalized bitsets and reject invalid expressions before admission.
+Design the shared timer wheel before retry parking. Keep the public constructor
+unchanged if a future specialization qualifies. Task 1 retains the criteria for
+that optional optimization and does not block the design of task 2 onward.
 
 ## Implementation Strategy
 
@@ -20,7 +27,7 @@ This implementation plan breaks sweet-scheduler into 8 phases: the SP-2 comptime
 
 ## Tasks
 
-- [ ] 1. Gate: SP-2 comptime cron bitset materialization (R10 §5; R6 §B.5 risk 4)
+- [ ] 1. Deferred optimization SP-2 comptime cron bitset materialization (R10 §5; R6 §B.5 risk 4)
   - [ ] 1.1 Implement the comptime cron parser + `next_fire` for a fixed literal (`"0 9 * * 1-5"` shape) within comptime-interpreter constraints
     - _Requirements: 2.2_
   - [ ] 1.2 Parse ≥ 10 representative literals at comptime (wildcards, ranges, lists, steps)
@@ -50,7 +57,7 @@ This implementation plan breaks sweet-scheduler into 8 phases: the SP-2 comptime
     - _Requirements: 1.3; Design Property 6_
 
 - [ ] 3. Cron and trigger layer
-  - [ ] 3.1 Wire literal cron expressions to the comptime materialization (SP-2 outcome path) and non-literals to boot-time parse; both produce the same `CronExpr` bitsets
+  - [ ] 3.1 Parse all expressions at startup into the same `CronExpr` bitsets
     - _Requirements: 2.1, 2.2, 2.3_
   - [ ] 3.2 Document Vixie weekday numbering (0 = Sunday) and the APScheduler divergence in the cron docs
     - _Requirements: 2.4_
@@ -68,13 +75,13 @@ This implementation plan breaks sweet-scheduler into 8 phases: the SP-2 comptime
 - [ ] 5. Misfire, concurrency, jitter
   - [ ] 5.1 Implement MisfirePolicy enum (`fire_now | skip | coalesce`) with `grace_ms`; default `fire_now` with `grace_ms = 60_000`
     - _Requirements: 5.1, 5.3_
-  - [ ] 5.2 Implement bounded boot catch-up: enumerate missed fires since last completion, evaluate each exactly once, execute at most once per job, count catch-up
+  - [ ] 5.2 Implement bounded boot catch-up: evaluate one window with a known watermark, count catch-up and skip replay on cold restart
     - _Requirements: 5.2_
   - [ ] 5.3 Implement `max_instances` (default 1) with boot-validated overrides and the overrun counter
     - _Requirements: 6.1, 6.2, 6.3_
   - [ ] 5.4 Implement full-jitter interval placement with the > 100-instance automatic activation
     - _Requirements: 7.1, 7.2_
-  - [ ]* 5.5 Write property tests: misfire classification per policy under saturation; bounded catch-up under injected downtime; herd suppression placement distribution
+  - [ ]* 5.5 Write property tests: misfire classification per policy under saturation; known pause vs cold restart, pinned leader loss during enqueue and duplicate occurrence suppression; herd suppression placement distribution
     - **Property: misfire/bounded-catch-up/jitter semantics (Design Properties 3–5)**
     - **Validates: Requirements 5.1–5.2, 6.1, 7.1**
 

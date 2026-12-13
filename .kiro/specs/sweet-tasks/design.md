@@ -1,5 +1,10 @@
 # Design Document: Sweet Tasks
 
+**Recorded SP-3 decision.** Under [S1](../sweet-api-framework/mojo-stability.md),
+validate the handler registry at startup and freeze dispatch entries before accepting jobs.
+This selects the documented baseline for design. Compile-time alternatives and
+their criteria below are conditional on later admission. No spike has passed.
+
 ## Overview
 
 ### Purpose and Scope
@@ -76,16 +81,17 @@ sequenceDiagram
     participant CB as Commit_Batcher
     participant PG as Postgres (durable)
 
-    H->>IR: enqueue(header, payload bytes copied into slot)
-    IR-->>H: Ok(task_id) [window opens: at-most-once until commit]
-    opt durability required by caller
-        H->>IR: enqueue_sync(task_id) — parks on completion slot
+    alt local acceptance
+        H->>IR: enqueue(header, payload copied)
+        IR-->>H: LocalReceipt (may be lost before commit)
+    else commit required
+        H->>IR: enqueue_sync(header, payload copied) with worker waiter
     end
     CB->>CB: linger window elapses OR batch_max_bytes reached
     CB->>PG: COPY FROM batch insert
     PG-->>CB: commit confirmation
     CB->>IR: fan out per-task completion (arithmetic where possible)
-    Note over IR,H: completion slot fires; enqueue_sync wakes; window closes
+    Note over IR,H: notify a live waiter once with CommittedReceipt, then retire the slot
 ```
 
 ## Components and Interfaces
@@ -95,7 +101,6 @@ sequenceDiagram
 gRPC PROTOCOL-HTTP2 length-prefix precedent; version-tagged per the R8a T1 discipline.
 
 ```mojo
-@register_passable
 struct TaskHeader:
     var magic: UInt16          # 'SW' — broker/interop guard
     var version: UInt16        # envelope version (rolling upgrades)
@@ -106,7 +111,7 @@ struct TaskHeader:
     var attempt: UInt16
     var lease_ms: UInt64
     var payload_len: UInt32    # length prefix; payload follows as Span[UInt8]
-    # fixed 36-byte header
+    # 40 bytes on wire, big endian, encode field by field
 ```
 
 ### Intent Ring and the Resolved Payload Placement (T-2)
@@ -116,19 +121,19 @@ R6's original sketch carried `payload_off: UInt32  # offset into the request are
 ```mojo
 struct TaskIntent:              # ring slot: header + payload bytes (small-task default)
     var header: TaskHeader
-    var payload: Span[UInt8]    # copied at enqueue into the slot; overflow path below
+    var payload: Array[UInt8, INLINE_CAP]  # storage, never a retained caller view
     # payload_off, where a slot cannot inline the bytes, references the
     # producing core's Block_Pool block — NEVER the request arena.
 
 struct IntentRing:
     # fixed-slot SPSC per producer core (Disruptor immortal-slot model)
-    def enqueue(mut self, header: TaskHeader, payload: Span[UInt8]) -> Result[UInt64, TaskError]:
+    def enqueue(mut self, header: TaskHeader, payload: Span[UInt8]) -> Result[LocalReceipt, TaskError]:
         # copies payload bytes into the slot; overflow -> Block_Pool block on
-        # the producing core (receiver copies/frees per INV-M3)
+        # the producing core (producer copies out and frees on its own core)
 
     def enqueue_sync(mut self, header: TaskHeader, payload: Span[UInt8]) \
-        -> Result[UInt64, TaskError]:
-        # parks on a per-task completion slot until the Commit_Batcher confirms
+        -> Result[CommittedReceipt, TaskError]:
+        # suspends the waiter on a worker slot until the Commit_Batcher confirms
         # the durable commit (closes the X1 window for this task)
 ```
 
@@ -141,11 +146,11 @@ trait Broker:
     def enqueue(mut self, header: TaskHeader, payload: Span[UInt8]) -> Result[None, TaskError]
     def fetch(mut self, batch: Int) -> Result[Array[Lease], TaskError]
         # Lease = header + lease deadline
-    def ack(mut self, task_id: UInt64) -> Result[None, TaskError]
-    def fail(mut self, task_id: UInt64, backoff_ms: UInt64) -> Result[None, TaskError]
+    def ack(mut self, task_id: UInt64, generation: UInt64) -> Result[None, TaskError]
+    def fail(mut self, task_id: UInt64, generation: UInt64, backoff_ms: UInt64) -> Result[None, TaskError]
 ```
 
-V1 impls: MemoryBroker (intent ring + inline executor), PostgresBroker (durable). V2 adapters (Redis/NATS) sit behind the same trait; promotion trigger is Requirement 14's throughput gate. The A8b-5.5 batch-level compression option (vendored zstd/lz4 behind one codec trait) attaches at this seam.
+V1 impls: MemoryBroker (intent ring + inline executor), PostgresBroker (durable). V2 adapters (Redis/NATS) sit behind the same trait; promotion trigger is Requirement 14's throughput gate. Use identity encoding first. Defer A8b-5.5 until a bounded Mojo codec passes [N1](../sweet-api-framework/native-migration.md) and batch round-trip tests.
 
 ### Commit Batcher
 
@@ -182,7 +187,8 @@ Retry parking uses the sweet-scheduler per-core TimerWheel (the shared substrate
 | payload | bytea | envelope header + bytes (version-tagged) |
 | attempt | u16 | incremented per delivery |
 | lease_until | timestamptz | redelivery scan key |
-| correlation | u64 | trace id |
+| lease_generation | bigint | monotonic claim token checked on renewal, ack and failure |
+| correlation | u64 | opaque correlation value. Store the full 128-bit trace ID separately for propagation |
 | queued_at / completed_at | timestamptz | state-query surface (no result backend) |
 
 ### Ownership and Lifetimes (INV-M3 conformance)
@@ -190,17 +196,17 @@ Retry parking uses the sweet-scheduler per-core TimerWheel (the shared substrate
 | Object | Owner | Freed when |
 |---|---|---|
 | Intent-ring slot (header + payload bytes) | Ring | Reused after Commit_Batcher/executor consumes |
-| Overflow payload block | Producing core's Block_Pool | Receiver copies bytes, returns block to home core (INV-M3) |
+| Overflow payload block | Producing core's Block_Pool | Producer copies bytes into receiver storage, then frees on its own core (INV-M3) |
 | Lease (fetched batch) | Executor / worker | ack / fail / lease lapse |
 | Task row | PostgreSQL | dead-retention expiry (never silent drop) |
-| Completion slot | Request arena of the `enqueue_sync` caller | Fires at commit confirm or request end (whichever first) |
+| Completion slot | Worker completion pool | Retire at final broker outcome. Request end only detaches the waiter. Check generation before delivery |
 | Dead-set entry | PostgreSQL | retention window or replay |
 
 ## Invariants (normative)
 
 - **INV-TK1 (owned dispatch):** no task intent, payload, or completion slot ever references a request arena after the producing request ends (T-2 resolution; INV-M3).
 - **INV-TK2 (single writer):** at most one writer owns a queue's journal epoch at a time; superseded epochs' writes are evidence, never applied (A8b-6.3).
-- **INV-TK3 (ack honesty):** a task is removed from the redelivery set only by an explicit ack; lease lapse always redelivers (Requirement 1.2).
+- **INV-TK3 (ack honesty):** a successful task requires an ack for its active lease. Lease lapse allows redelivery up to the dead-set threshold (Requirement 1.2).
 - **INV-TK4 (bounded queues):** every queue structure in the task path is fixed-slot; no `List` growth on hot paths (A8b §3.5 fixed-slot rule; R5 defect ledger D2/D10 lesson).
 - **INV-TK5 (window published):** every enqueue on the non-transactional path passes through a state whose durability is published (`enqueue_commit_lag_ms`) — no hidden durability (X1).
 
@@ -208,9 +214,9 @@ Retry parking uses the sweet-scheduler per-core TimerWheel (the shared substrate
 
 *A property is a characteristic or behavior that should hold true across all valid executions of a system — a formal statement bridging human-readable specifications and machine-verifiable correctness guarantees.* (House preamble.)
 
-### Property 1: Crash Window Is Exactly the Published One (X1)
+### Property 1: Crash Window and Commit Evidence (X1)
 
-*For any* crash point between intent-ring enqueue and durable commit, lost tasks are exactly those whose intents were not yet committed, and every such task is reflected in the `enqueue_commit_lag_ms` distribution (R6 E5 harness; fault-injection test).
+Record submitted IDs outside the crashing producer. After recovery verify every confirmed commit survives within the chosen durability policy. Reconcile uncertain IDs against broker state before retry. Pending depth and oldest age describe exposure. Commit latency alone omits intents lost before commit.
 
 **Validates:** Requirements 2.3–2.5 (INV-TK5)
 
@@ -222,7 +228,7 @@ Retry parking uses the sweet-scheduler per-core TimerWheel (the shared substrate
 
 ### Property 3: At-Least-Once Redelivery
 
-*For any* lease that lapses without ack, redelivery occurs exactly once per lapse and attempt increments monotonically; a completed-but-unacked task reruns (documented behavior, tested with an injected clock).
+Expire a lease with an injected clock. At most one new worker claims the next generation. Its attempt increments and late acks for prior generations change no rows. An exhausted job moves to the dead set.
 
 **Validates:** Requirements 1.2, 1.3, 6.3 (INV-TK3)
 

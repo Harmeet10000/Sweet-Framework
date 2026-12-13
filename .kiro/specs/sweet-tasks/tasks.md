@@ -1,10 +1,15 @@
 # Implementation Plan: Sweet Tasks
 
+**[S1](../sweet-api-framework/mojo-stability.md) · implementation held.** Only design,
+external verification and observation of existing artifacts are active. All Mojo work
+below, including spikes, waits for per-API stable evidence.
+
 ## Overview
 
-This implementation plan breaks sweet-tasks into 9 phases: the SP-3 metaprogramming gate first (it gates the dispatch design), then the envelope/intent-ring foundation, the commit batcher, the durable PostgresBroker, the executor with retry/dead-set semantics, worker mode, and observability/admin surfacing. The at-most-once durability window (X1) and the T-2 payload placement are encoded as first-class test phases, not afterthoughts.
-
-The implementation follows the ratified ordering (R10 §6): Step 2 spikes gate this spec's freeze; the timer wheel (sweet-scheduler) lands before the broker (Step 9: "timer wheel first, then broker") because retry parking consumes it.
+The SP-3 baseline is selected in writing. The contract is to validate the handler registry at startup and freeze dispatch entries before accepting jobs.
+Design the shared timer wheel before retry parking. Keep the public constructor
+unchanged if a future specialization qualifies. Task 1 retains the criteria for
+that optional optimization and does not block the design of task 2 onward.
 
 ## Implementation Strategy
 
@@ -22,7 +27,7 @@ The implementation follows the ratified ordering (R10 §6): Step 2 spikes gate t
 
 ## Tasks
 
-- [ ] 1. Gate: SP-3 comptime task-table registry (R10 §5; R6 §A.5 risk 5)
+- [ ] 1. Deferred optimization SP-3 comptime task-table registry (R10 §5; R6 §A.5 risk 5)
   - [ ] 1.1 Build the 100-entry comptime table both ways: comptime list of function values vs parametric tuple; document the failing encoding with the compiler diagnostic if one fails (this answers R1 §5.4 empirically)
     - _Requirements: Design Components → Executor; DR-20_
   - [ ] 1.2 Dispatch 10^6 lookups through the allocation-counting harness; record hash-lookup cost
@@ -33,19 +38,20 @@ The implementation follows the ratified ordering (R10 §6): Step 2 spikes gate t
     - **Proven pattern:** boot-time registration into a hash map — pre-comptime framework precedent, the Fastify plugin registry (R8a §3.2) **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28
 
 - [ ] 2. Foundation: envelope and intent ring
-  - [ ] 2.1 Implement `TaskHeader` (fixed 36-byte layout, magic/version/flags/name_hash/task_id/correlation/attempt/lease_ms/payload_len) with encode/decode round-trip tests
+  - [ ] 2.1 Implement `TaskHeader` (fixed 40-byte big-endian wire layout, magic/version/flags/name_hash/task_id/correlation/attempt/lease_ms/payload_len) with encode/decode round-trip tests
     - _Requirements: 11.1, NFP Compatibility 2_
   - [ ] 2.2 Implement the fixed-slot SPSC `IntentRing` with payload bytes copied into the slot (small-task default) and the Block_Pool overflow path on the producing core
     - _Requirements: 11.1, 11.2, 11.3_
   - [ ]* 2.3 Write property test: payload isolation — after the producing request's arena reset, a debug scan of all intent slots and overflow blocks finds no request-arena-range bytes or pointers
     - **Property: Task payloads never reside in or reference request arenas (T-2)**
     - **Validates: Requirements 11.1–11.4; Design Property 7**
-  - [ ] 2.4 Implement `enqueue_sync()` completion slots (park on commit confirmation; fire or drop at request end)
+  - [ ] 2.4 Implement `enqueue_sync()` completion slots (suspend until commit, detach on cancellation and retire on broker completion)
     - _Requirements: 2.4_
 
 - [ ] 3. Commit batcher (durable path)
   - [ ] 3.1 Implement the per-core `Commit_Batcher` with `linger_ms` (default 0), `batch_max_bytes` (default 256 KiB), and the in-flight accumulation cap; settings-tuple keying with flush-before-enqueue on incompatible settings
     - _Requirements: 2.6, 2.7_
+  - [ ] Test unknown commit outcomes, stale generations after slot reuse, hash collisions and late ack after lease reassignment. Verify no double enqueue and no stale mutation.
   - [ ] 3.2 Implement batch-completion fan-out to parked completion slots (arithmetic per-task results where the protocol allows)
     - _Requirements: 2.9_
   - [ ] 3.3 Publish `enqueue_commit_lag_ms` per the observability spec (per-core cell)

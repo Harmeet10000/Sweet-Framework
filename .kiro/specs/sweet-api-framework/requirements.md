@@ -2,7 +2,9 @@
 
 ## Introduction
 
-Sweet is a high-performance API server framework written in Mojo that targets sub-millisecond latency and 1M+ requests per second throughput. The framework combines AOT compilation, thread-per-core architecture, SIMD acceleration, and Railway Oriented Programming to deliver extreme performance while maintaining type safety and excellent developer ergonomics. This document specifies the functional and non-functional requirements for developers building high-performance APIs with Sweet.
+Sweet is a batteries-included Mojo framework built around typed operations. A developer or agent should see each operation's inputs, success, expected failures, required ports and ownership costs before running it. The [design](design.md) defines how these compose. The [roadmap](implementation-roadmap.md) defines workloads and release gates. Targets here describe intended behavior.
+[S1](mojo-stability.md) and Req 27 take precedence over implementation instructions.
+[Decision N1](native-migration.md) and Req 26 govern every package, optional feature and fallback.
 
 ## Glossary
 
@@ -12,13 +14,13 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 - **Router**: The component that matches incoming request paths to handlers
 - **Reactor**: The async I/O event loop managing network operations
 - **Parser**: The HTTP protocol parser that converts raw bytes to structured requests
-- **Arena**: A memory allocator that provides O(1) bulk deallocation
+- **Arena**: A bounded bump allocator with scoped cleanup
 - **ROP**: Railway Oriented Programming, an error handling pattern using Result types
 - **SIMD**: Single Instruction Multiple Data, vectorized CPU instructions
 - **AOT**: Ahead-of-Time compilation
 - **SPSC**: Single Producer Single Consumer queue
 - **DFA**: Deterministic Finite Automaton
-- **StringRef**: A zero-copy reference to a string in a buffer
+- **StringSpan**: An immutable text view tied to a live buffer epoch
 - **Plugin**: An encapsulated, reusable component that extends framework functionality
 - **Task_Queue**: The background task processing system
 - **Cron_Scheduler**: The time-based job scheduling system
@@ -33,13 +35,13 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 
 #### Acceptance Criteria
 
-1. WHEN a valid HTTP/1.1 request is received, THE Parser SHALL parse it into an HttpRequest structure
-2. WHEN parsing HTTP requests, THE Parser SHALL use zero-copy StringRef to avoid allocations
-3. WHEN parsing HTTP requests, THE Parser SHALL use SIMD instructions for delimiter detection
-4. WHEN an HTTP request is malformed, THE Parser SHALL return a descriptive ParseError
-5. THE Parser SHALL support GET, POST, PUT, DELETE, and PATCH methods
-6. WHEN parsing headers, THE Parser SHALL validate that all header names and values are valid UTF-8
-7. WHEN parsing is complete, THE Parser SHALL extract query parameters from the path
+1. Each connection SHALL own incremental HTTP/1.1 parser state. A read may yield zero, one or many messages. Retain the unconsumed suffix.
+2. THE parser SHALL expose bounded byte views into live receive storage and copy only fragmented or retained fields into budgeted storage.
+3. V1 SHALL use a scalar incremental Mojo implementation of HttpParser. Apply the N1 framing gate before release and G-PARSE before enabling SIMD.
+4. WHEN framing is malformed, return a typed parse failure, reject ambiguous lengths and close the connection. Exercise P-S1–4 in [tasks](tasks.md).
+5. Support GET, POST, PUT, DELETE and PATCH. Preserve the actual method and target through dispatch.
+6. Validate field names and values against HTTP grammar before text decoding. Match names case-insensitively. Enforce byte limits during parsing, including chunked bodies and trailers.
+7. Separate path and query before decoding. Parse requested fields lazily. Keep response order on persistent connections and never reinterpret unread body bytes as a new request. Follow [RFC 9112](https://www.rfc-editor.org/rfc/rfc9112.html).
 
 ### Requirement 2: Route Matching and Dispatching
 
@@ -47,14 +49,14 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 
 #### Acceptance Criteria
 
-1. WHEN a route is registered, THE Router SHALL compile it into a radix trie at build time
-2. WHEN an incoming request path matches a registered route, THE Router SHALL return the corresponding handler and extracted parameters
-3. WHEN a request path does not match any route, THE Router SHALL return a RouteError
-4. THE Router SHALL support static routes (e.g., /users, /posts)
-5. THE Router SHALL support parameterized routes (e.g., /users/:id, /posts/:slug)
-6. THE Router SHALL support wildcard routes (e.g., /static/*)
-7. WHEN extracting path parameters, THE Router SHALL populate the RouteParams dictionary with parameter names and values
-8. THE Router SHALL perform route matching in O(path_length) time complexity
+1. THE builder SHALL freeze an immutable method and path index before serving. Static inputs support specialization. Boot values use the same matching rules.
+2. Match complete paths by literal, parameter, then terminal wildcard precedence independent of registration order.
+3. Return 404 on a path miss and 405 with Allow on a known but disallowed method for the winning path.
+4. Support literal routes including the root.
+5. Support named, nonempty, single-segment parameters such as `/users/:id`.
+6. Support a terminal wildcard such as `/static/*` matching the remaining suffix. Reject conflicting normalized shapes for a method with both source locations.
+7. Store captures as bounded offsets into a live buffer. Decode typed fields on demand without a per-request dictionary.
+8. Bound segment count, captures and search work for each accepted table. Benchmark shared prefixes, worst-case misses and build cost per the roadmap.
 
 ### Requirement 3: Request Validation
 
@@ -63,14 +65,14 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 #### Acceptance Criteria
 
 1. WHEN a validation schema is defined, THE Validator SHALL compile it at build time
-2. WHEN validating a request, THE Validator SHALL check all fields against their constraints
+2. WHEN validating a request, THE Validator SHALL check declared fields within input and error limits
 3. WHEN validation fails, THE Validator SHALL return a ValidationError with field-level details
 4. WHEN validation succeeds, THE Validator SHALL return the validated data structure
 5. THE Validator SHALL support string constraints (min_length, max_length, pattern)
 6. THE Validator SHALL support integer constraints (min_value, max_value)
 7. THE Validator SHALL support nested object validation
 8. THE Validator SHALL support array validation
-9. THE Validator SHALL generate validation code at compile time for zero runtime cost
+9. THE Validator SHALL precompute schema decisions and measure remaining runtime work. Bound error count, depth and rendered bytes per [validator](../sweet-validator/requirements.md)
 
 ### Requirement 4: JSON Serialization
 
@@ -81,9 +83,9 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 1. WHEN serializing a data structure, THE Serializer SHALL produce valid JSON
 2. WHEN deserializing JSON, THE Serializer SHALL parse it into the target data structure
 3. WHEN serializing strings, THE Serializer SHALL properly escape special characters
-4. THE Serializer SHALL use SIMD instructions for delimiter detection during parsing
-5. THE Serializer SHALL use SIMD instructions for string escaping during serialization
-6. FOR ALL valid data structures, THE Serializer SHALL satisfy the round-trip property: deserialize(serialize(obj)) equals obj
+4. V1 SHALL use a Mojo reader and writer with explicit input lifetime, bounded scratch and the [N1 JSON profile](native-migration.md#http-and-json).
+5. THE Serializer SHALL write into bounded owned buffers and handle overflow explicitly. SIMD is optional
+6. FOR ALL values in a declared round-trippable schema, THE Serializer SHALL satisfy the round-trip property: deserialize(serialize(obj)) equals obj
 7. WHEN JSON is invalid, THE Serializer SHALL return a descriptive JsonError
 
 ### Requirement 5: Middleware Pipeline
@@ -96,11 +98,11 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 2. WHEN processing a request, THE Middleware_Chain SHALL invoke on_request hooks before routing
 3. WHEN processing a request, THE Middleware_Chain SHALL invoke pre_handler hooks before the handler
 4. WHEN processing a response, THE Middleware_Chain SHALL invoke on_response hooks in reverse order
-5. WHEN an error occurs, THE Middleware_Chain SHALL invoke on_error hooks to handle the error
+5. WHEN an error occurs, THE Middleware_Chain SHALL unwind entered stages in reverse order and select at most one error response
 6. WHEN middleware returns an error, THE Middleware_Chain SHALL short-circuit and skip remaining middleware
 7. THE Middleware_Chain SHALL allow middleware to transform requests and responses
 8. THE Middleware_Chain SHALL allow middleware to share state via the request context
-9. Middleware SHALL be the request pipeline ONLY: signature `fn(*mut RequestContext) -> Result[void, Response]` (or a short-circuit directive), ordered and comptime-registered; middleware SHALL carry no lifecycle (no init/start/stop) and SHALL cause no registration side effects — **Amended:** 08a §3.2 MP-1 / DR-13 (middleware vs plugins split; middleware never runs outside the request pipeline)
+9. Middleware SHALL be the request pipeline ONLY: typed continue or short-circuit result, ordered and comptime-registered; middleware SHALL carry no lifecycle (no init/start/stop) and SHALL cause no registration side effects — **Amended:** 08a §3.2 MP-1 / DR-13 (middleware vs plugins split; middleware never runs outside the request pipeline)
 
 **Amended:** 08a §3.2 MP-1 / DR-13 — lifecycle moved to Req 14 (plugins); per-route/global attach retained; compile-time auditable ordering.
 
@@ -110,17 +112,17 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 
 #### Acceptance Criteria
 
-1. THE Sweet SHALL use Result types for all operations that can fail
-2. WHEN a Result is Ok, THE Sweet SHALL contain a valid success value
-3. WHEN a Result is Err, THE Sweet SHALL contain an error with a descriptive message
-4. THE Result type SHALL support map operations for transforming success values
-5. THE Result type SHALL support and_then operations for chaining fallible operations
-6. WHEN an error occurs in a handler, THE Sweet SHALL propagate it through the middleware chain
-7. WHEN an error reaches the top level, THE Sweet SHALL convert it to an appropriate HTTP error response
-8. THE Sweet SHALL map ErrorKind.NotFound to HTTP 404
-9. THE Sweet SHALL map ErrorKind.BadRequest to HTTP 400
-10. THE Sweet SHALL map ErrorKind.Unauthorized to HTTP 401
-11. THE Sweet SHALL map ErrorKind.InternalError to HTTP 500
+1. Each operation SHALL declare its success type, closed set of expected error tags and required ports. The hot path uses a single typed Result channel. Legacy raises convert at the adapter.
+2. A result SHALL carry exactly one active alternative, including for move-only values.
+3. Each expected failure SHALL carry a stable tag and bounded typed details. Do not expose arbitrary exception text.
+4. Map transforms only success. Preserve the identity and composition laws.
+5. and_then skips its callback on failure and preserves all unhandled error tags and port requirements.
+6. Middleware SHALL add its own possible failures. Recovery removes only the tags it actually handles.
+7. The build SHALL reject a public failure without a mapper. Apply the closest scoped mapping once, then global fallback for unmatched failures.
+8. NotFound maps to HTTP 404.
+9. BadRequest maps to HTTP 400.
+10. Unauthorized maps to HTTP 401 with the configured challenge.
+11. Internal defects map to a sanitized 500 if still writable. Interruption is a separate exit, never an ordinary domain error. See Req 20.
 
 ### Requirement 7: Memory Management
 
@@ -128,12 +130,12 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 
 #### Acceptance Criteria
 
-1. WHEN processing a request, THE Arena SHALL allocate memory from a pre-allocated buffer
-2. WHEN an allocation exceeds arena capacity, THE Arena SHALL return an error
-3. WHEN request processing completes, THE Arena SHALL reset in O(1) time
-4. THE Arena SHALL prevent buffer overflows by bounds-checking all allocations
-5. WHEN the arena is reset, THE Arena SHALL set its offset to zero
-6. THE Sweet SHALL allocate ≤1KB of **non-arena heap** per typical request (target 0); the request arena SHALL default to an 8KB soft budget / 64KB hard cap — **Amended:** 02-memory-architecture §3.6 MEM-1 / DR-07 (restated budget; cross-link: `.kiro/specs/sweet-memory/`)
+1. Use [sweet-memory](../sweet-memory/requirements.md) as the single allocator and ownership law for all packages.
+2. Allocation beyond an enforced cap SHALL fail explicitly. Reserve a bounded error response outside request scratch.
+3. The request runner SHALL execute cleanup exactly once on success, error or cancellation. Only the empty single-block rewind is constant time.
+4. Bounds-check alignment, addition and remaining capacity before advancing.
+5. Detach or finish all borrowers before reset. Outstanding I/O and queued messages own independent storage.
+6. Default request scratch is 8 KiB soft and 64 KiB hard. Count used bytes separately from reserved backing blocks. Reference requests SHALL incur zero non-arena framework heap calls after warm-up, including enabled telemetry.
 
 ### Requirement 8: Async I/O Operations
 
@@ -141,15 +143,15 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 
 #### Acceptance Criteria
 
-1. WHERE io_uring is available, THE Reactor SHALL use io_uring for async I/O operations
-2. WHERE io_uring is not available, THE Reactor SHALL fall back to epoll
-3. WHEN a socket is ready for reading, THE Reactor SHALL invoke the registered read handler
-4. WHEN a socket is ready for writing, THE Reactor SHALL invoke the registered write handler
-5. WHEN a connection is closed, THE Reactor SHALL invoke the close handler and clean up resources
-6. THE Reactor SHALL submit multiple I/O operations in batches to reduce syscall overhead
-7. THE Reactor SHALL configure sockets with TCP_NODELAY to minimize latency
-8. THE Reactor SHALL configure sockets with TCP_QUICKACK to minimize latency
-9. THE Reactor's multi-core accept strategy: SO_REUSEPORT is the initial V1.3 mechanism (one listener socket per core), and the accept strategy SHALL be decided by a measured A/B on sweet's own workloads (SO_REUSEPORT vs shared-listener EPOLLEXCLUSIVE) during V1.3, with **EPOLLEXCLUSIVE as the post-measurement default** (R7's measured evidence: Flare measured SO_REUSEPORT p99 collapse to ≈1.7 s under bursty arrival and deliberately redesigned to shared-listener EPOLLEXCLUSIVE — docs/research/07 §2.1 #8, §4.3; docs/research/04 F9) — **DEFERRED-UNTIL-MEASURED, DR-29; trigger: V1.3 accept-strategy freeze (docs/research/11 §8 T-1)** — **Amended:** 07-flare-evaluation / DR-29
+1. Each worker SHALL run one reactor. Use Mojo over nonblocking Linux sockets and epoll as the baseline. Gate the direct io_uring adapter separately.
+2. Probe required operations and flags at startup. In automatic mode select epoll if io_uring is unavailable. Reject an explicitly required but unavailable backend. Expose the selected backend and reason.
+3. Keep per-connection read state and backpressure independent.
+4. Handle partial writes, completion errors and slow readers with bounded per-connection pending bytes.
+5. On close, detach request waiters and retire outstanding resources per the original operation's terminal completion.
+6. Bound batches and work per turn so a busy socket cannot starve deadlines.
+7. Expose TCP_NODELAY as a configuration option.
+8. Feature-probe optional transport hints and keep defaults measurable.
+9. Compare SO_REUSEPORT and shared-listener EPOLLEXCLUSIVE at V1.3 on compatible backends. Start with SO_REUSEPORT. Record fairness and tails before freezing the default (DR-29).
 
 ### Requirement 9: Thread-Per-Core Architecture
 
@@ -160,8 +162,8 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 1. WHEN the server starts, THE Sweet SHALL create one worker thread per configured core
 2. WHEN a connection arrives, THE Kernel SHALL distribute it to a worker core via the configured accept strategy (initially SO_REUSEPORT; measured A/B decides the frozen default — Req 8.9 / DR-29)
 3. WHILE processing a request, THE Worker SHALL use only its own memory and resources
-4. THE Sweet SHALL ensure no cross-core synchronization is required for request processing
-5. WHEN multiple cores are active, THE Sweet SHALL scale linearly with core count
+4. ordinary local dispatch SHALL require no cross-core lock. Bound and account for explicit messages
+5. WHEN multiple cores are active, THE framework SHALL report scaling efficiency against one worker under profile D
 6. THE Sweet SHALL maintain per-core Block/Slot pools with per-request arenas carved from them (allocation core == free core; INV-M1..M8 of the memory law bind — `.kiro/specs/sweet-memory/`) — **Amended:** 02-memory-architecture §3.6 MEM-1 / DR-07
 7. THE Sweet SHALL maintain separate connection pools per core
 
@@ -193,14 +195,8 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 
 #### Acceptance Criteria
 
-1. WHEN making an HTTP request, THE Http_Client SHALL reuse connections from the connection pool
-2. WHEN no idle connection exists, THE Http_Client SHALL create a new connection
-3. WHEN a connection is idle beyond the timeout, THE Http_Client SHALL close it
-4. THE Http_Client SHALL limit connections per host to max_connections_per_host
-5. THE Http_Client SHALL support GET, POST, PUT, and DELETE methods
-6. WHEN a request times out, THE Http_Client SHALL return a timeout error
-7. THE Http_Client SHALL perform DNS resolution asynchronously using a thread pool
-8. THE Http_Client SHALL cache DNS results to avoid repeated lookups
+1. Follow [client requirements](../http-client-and-logger-enhancement/requirements.md) for origin isolation, asynchronous DNS, connection limits, backpressure and streaming.
+2. The typed client port SHALL expose expected failures, replay policy and absolute deadline to callers. Blocking calls on the reactor are prohibited.
 
 ### Requirement 13: Structured Logging
 
@@ -208,15 +204,8 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 
 #### Acceptance Criteria
 
-1. WHEN logging a message, THE Logger SHALL include a timestamp
-2. WHEN logging a message, THE Logger SHALL include the log level
-3. WHEN logging a message, THE Logger SHALL include the source location
-4. WHEN logging a message, THE Logger SHALL include any provided key-value fields
-5. THE Logger SHALL support log levels: TRACE, DEBUG, INFO, WARN, ERROR, FATAL
-6. WHEN the log level is below the configured threshold, THE Logger SHALL skip logging
-7. THE Logger SHALL use a memory arena for zero-allocation logging
-8. THE Logger SHALL buffer log writes for performance
-9. THE Logger SHALL support multiple log sinks (stdout, file, network)
+1. Follow the [logger contract](../http-client-and-logger-enhancement/requirements.md) for levels, source, timestamps, redaction, sinks and overload behavior.
+2. The producer SHALL copy dynamic fields to owned slots before request reset. Include trace and operation identity in request logs.
 
 ### Requirement 14: Plugin System
 
@@ -230,10 +219,10 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 4. THE Plugin SHALL be able to register routes during registration (via comptime registration into route tables)
 5. THE Plugin SHALL be able to register middleware into named middleware slots (Req 5) during registration
 6. THE Plugin SHALL be able to provide services through the DI layer (Req 15) and declare comptime `depends_on` dependencies
-7. THE Sweet SHALL provide built-in plugins for CORS, JWT authentication, and rate limiting
+7. Sweet SHALL provide CORS and rate limiting. Enable JWT authentication only with reviewed Mojo signature verification per N1. Reject unsupported configurations before startup.
 8. Plugins SHALL be **build/init-phase composition units**: a plugin SHALL NOT run code inside the request path except through middleware it registered; a plugin's request-path behavior SHALL be fully described by (and auditable at compile time from) its registered middleware — **Amended:** 08a §3.2 MP-1 / DR-13
 9. Fastify-style runtime encapsulation contexts SHALL **not** be ported: a plugin's routes/middleware/services are namespaced at compile time (module system isolation) — **Amended:** 08a §3.2 MP-1 / DR-13
-10. Error-mapper inheritance: a global error mapper SHALL run at pipeline end; a plugin MAY install a scoped error mapper for the comptime-known route subtree it registered (Fastify's root-error-handler inheritance behavior, expressed as comptime route-subtree scoping instead of runtime encapsulation) — **Amended:** 08a §3.2 MP-1 / DR-13
+10. Error-mapper inheritance: a global error mapper SHALL handle only failures left unmapped at pipeline end; a plugin MAY install a scoped error mapper for the comptime-known route subtree it registered (Fastify's root-error-handler inheritance behavior, expressed as comptime route-subtree scoping instead of runtime encapsulation) — **Amended:** 08a §3.2 MP-1 / DR-13
 11. A long-lived resource-providing plugin (pool, cache, scheduler) SHALL conform to the service-shaped capability contract: one `Service` trait (lifecycle: init/start/stop) + one `Plugin` trait (composition) + DI wiring between them, with metadata for the admin surface; no `inject` parameter, no subprocess build — **Amended:** 08a §3.7 / DR-13
 
 **Amended:** 08a §3.2 MP-1 / DR-13 — the middleware/plugins split: middleware = request pipeline (Req 5, no lifecycle); plugins = init/build-phase composition (routes, middleware slots, services, `depends_on`, init/start/stop).
@@ -244,19 +233,16 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 
 #### Acceptance Criteria
 
-1. WHEN a service is registered, THE framework SHALL materialize it once per core during the init waves and freeze it into the per-core `RuntimeContext` (singleton lifecycle; Seastar `sharded` shape — not a process-global) — **Amended:** 06-runtime-services DI-A1 / DR-14
-2. WHEN a dependency declares a factory, THE factory SHALL execute during `init()` of the providing service, and its result SHALL be frozen like a singleton; no factory SHALL execute on the request path — **Amended:** 06-runtime-services DI-A2 / DR-14
-3. WHEN a handler declares a port (directly or via `@inject`), THE compiler SHALL resolve it against the composed `RuntimeContext`; THE build SHALL fail naming the missing port (criterion upgraded: **always**, not "where possible"; Google Wire/shaku precedent) — **Amended:** 06-runtime-services DI-A3 / DR-14
-4. THE framework SHALL support functional composition (`Dependencies` struct / explicit `Env` parameter) and decorator codegen (`@inject`) producing the same call graph; `@inject` SHALL be build-failing codegen (comptime currying over `RuntimeContext` fields), not a runtime wrapper
-5. WHEN a dependency graph contains a cycle, THE compiler SHALL fail naming the cycle path (comptime dependency waves are incomputable for cycles) — **Amended:** 06-runtime-services DI-A5 / DR-14
-6. WHEN resolution would otherwise be dynamic (plugin-registered factories), THE boot registry SHALL be consulted only during init waves and SHALL be drained and asserted empty at `started`; any post-boot dynamic (string-keyed) resolution SHALL be a framework error — **Amended:** 06-runtime-services DI-A1 / DR-14
-7. Request-scoped values SHALL be allocated in the request arena and SHALL NOT pass through any container (the arena reset is the scope's destructor) — **Amended:** 06-runtime-services DI-A4 / DR-14
-8. WHEN a test constructs an `Env` with mock adapters, THE framework SHALL require no container configuration (handlers are plain functions)
-9. THE admin socket SHALL expose the resolved dependency graph and per-service lifecycle state
-10. The comptime and zero-metaprogramming fallback implementations SHALL present the identical user-facing API shape; the spike outcome swaps the constructor only — user code SHALL NOT change between outcomes (SP-1 constructor-swap invariant) **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28
-
-**Amended:** 06-runtime-services §E.3 DI-A1..A5 / DR-14 — comptime-only on the request path; the `Dict[String, Any]` runtime container is superseded by the drained boot registry (build phase only); spike SP-1 gates `@inject` codegen feasibility with the explicit-`Env` fallback (zero-metaprogramming path) if codegen spikes fail (DR-20).
-**Amended:** stress-test risk-mitigation / owner-approved 2026-11-28 — added criterion 10 (constructor-swap invariant). Proven patterns: Google Wire (build-failing codegen DI, Go) with Go's explicit-`Env` passing as the equally-proven fallback — R6 §E already specifies the fallback; this adds the shape-invariant rule.
+1. Providers SHALL declare output port, inputs, startup failures and lifetime. Build a checked graph. Initialize worker instances once per worker.
+2. Construct worker providers in dependency order. No worker factory runs per request.
+3. A missing port SHALL fail the build with the operation ID and full dependency path. Reject conflicting providers unless an explicit override selects one.
+4. Use explicit typed arguments or a narrow Env as the baseline. Defer @inject until S1 and SP-1 pass in that order.
+5. Report cycles at build time with every edge in the cycle.
+6. Freeze bindings before serving. No runtime string resolution or ambient current request is permitted.
+7. Request-local values SHALL remain scoped. Reject a longer-lived provider retaining a shorter-lived value. Finalize external resources before arena reset.
+8. Tests SHALL substitute adapters at composition without editing the handler or acquiring production resources.
+9. Inspect and admin status SHALL expose the same resolved port graph. Only live status adds runtime state.
+10. Constructor changes for SP-1 SHALL preserve the public operation and provider interface (DR-14 and the owner-approved constructor-swap invariant).
 
 ### Requirement 16: OpenAPI Documentation
 
@@ -264,11 +250,11 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 
 #### Acceptance Criteria
 
-1. WHEN routes are registered, THE OpenAPI_Generator SHALL extract route metadata
+1. THE OpenAPI_Generator SHALL use the stable operation ID and the same route metadata as dispatch and inspect
 2. WHEN generating OpenAPI spec, THE OpenAPI_Generator SHALL include all registered routes
 3. WHEN generating OpenAPI spec, THE OpenAPI_Generator SHALL include path parameters
 4. WHEN generating OpenAPI spec, THE OpenAPI_Generator SHALL include request body schemas
-5. WHEN generating OpenAPI spec, THE OpenAPI_Generator SHALL include response schemas
+5. WHEN generating OpenAPI spec, THE OpenAPI_Generator SHALL include success and public failure schemas, including middleware and validation failures
 6. THE Sweet SHALL serve the OpenAPI specification at /openapi.json
 7. THE OpenAPI_Generator SHALL produce valid OpenAPI 3.0 JSON
 8. THE OpenAPI generator, JSON-Schema generator, and validator SHALL derive from **ONE comptime metadata source** (route tables + ORM field metadata); a gateway/composition feature is a no-go for V1 (an optional V2 reverse-proxy capability must fail fast on path collisions, naming both owners) — **Amended:** 08a §3.4 / DR-03 (owner-ratified gateway verdict)
@@ -282,19 +268,19 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 1. WHEN creating a server configuration, THE Sweet SHALL validate all settings
 2. IF the port is outside the range 1-65535, THEN THE Sweet SHALL return a validation error
 3. IF num_workers is less than 1, THEN THE Sweet SHALL return a validation error
-4. IF TLS is enabled but cert/key paths are missing, THEN THE Sweet SHALL return a validation error
+4. Reject TLS configuration without a reviewed Mojo provider or required certificates and keys. Never downgrade to cleartext.
 5. THE Sweet SHALL support configuration of host, port, and num_workers
 6. THE Sweet SHALL support configuration of io_uring_entries, tcp_nodelay, tcp_quickack, so_reuseport, and backlog
-7. THE Sweet SHALL support configuration of TLS certificate and key paths
+7. When the TLS capability is present, support certificate and key paths.
 8. THE configuration cascade SHALL resolve `comptime defaults < .env file < OS environment < CLI args`, merged exactly once at boot; an `env_precedence = "env_wins" | "dotenv_wins"` escape hatch SHALL exist (default `env_wins`) with a loud boot warning in `dotenv_wins` mode — **Amended:** 06-runtime-services C-A1 / DR-08 (verified re-statement of the owner's written cascade — documentation clarity, zero behavior change; docs/research/11 §4)
-9. THE developer SHALL declare a `@config` struct whose fields are the schema; parsing SHALL write values directly into the struct's memory (SIMD `.env` key split; prefix-matched OS env with `SWEET_` prefix and nested `__` delimiter); unknown `.env` keys SHALL produce a boot warning; unknown OS env keys SHALL be ignored (namespaced by prefix) — **Amended:** 06-runtime-services C-A2 / DR-08
+9. THE developer SHALL declare a typed configuration schema. Parse once at boot (prefix-matched OS env with `SWEET_` prefix and nested `__` delimiter); unknown `.env` keys SHALL produce a boot warning; unknown OS env keys SHALL be ignored (namespaced by prefix) — **Amended:** 06-runtime-services C-A2 / DR-08
 10. WHEN validation fails (type mismatch, range, missing `@required`, criteria 2-4), THE engine SHALL return `Err(ConfigError{domain, hint})` and the entrypoint SHALL print the diagnostic and `exit(1)` **before binding any socket** — **Amended:** 06-runtime-services C-A3 / DR-08
-11. WHEN the cascade completes, THE engine SHALL relocate the struct to a page-aligned buffer and `mprotect(PROT_READ)` it; every core SHALL receive a pointer into the frozen page (process-lifetime, never freed); mutation SHALL be a compile-time error against the frozen view — **Amended:** 06-runtime-services C-A4 / DR-08
-12. THE engine SHALL NOT mutate the frozen page after boot; reload (`SIGHUP`/admin `reload`) SHALL run the drain-and-restart path (validate → rollback-or-drain → rebuild) — hot reload by in-place mutation SHALL NOT exist; the no-hot-reload list SHALL be normative documentation (`num_workers`/core count, arena/block-pool sizes, `io_uring_entries`, connection-pool sizes, TLS cert/key paths, scheduler job table, metric label schemas) — **Amended:** 06-runtime-services C-A5 / DR-08
+11. When the cascade completes, publish an immutable process-lifetime configuration view. If using `mprotect(PROT_READ)`, isolate dedicated pages including referenced data. Never protect a shared allocator page. Verify typed immutability separately — **Amended:** 06-runtime-services C-A4 / DR-08
+12. THE engine SHALL NOT mutate the frozen configuration after boot; reload (`SIGHUP`/admin `reload`) SHALL run the drain-and-restart path (validate → rollback-or-drain → rebuild) — hot reload by in-place mutation SHALL NOT exist; the no-hot-reload list SHALL be normative documentation (`num_workers`/core count, arena/block-pool sizes, `io_uring_entries`, connection-pool sizes, TLS cert/key paths, scheduler job table, metric label schemas) — **Amended:** 06-runtime-services C-A5 / DR-08
 13. Fields marked `@secret` SHALL be redacted in: `/config` admin output, validation diagnostics (name only), logger slot-writes (logger sensitive-field serializer), and OpenAPI/debug dumps; `.env` permission guidance (0600) SHALL be documented — **Amended:** 06-runtime-services C-A6 / DR-08
 14. Validation knobs SHALL extend criteria 1-7 with: `io_uring_entries` power-of-two check, arena budgets within sweet-memory limits, task/scheduler table consistency — **Amended:** 06-runtime-services C-A7 / DR-08
 
-**Amended:** 06-runtime-services §C.3 C-A1..A6 / DR-08 — layered config engine design in master design.md "Component 17"; config cross-links to sweet-validator Req 33 (V-4).
+**Amended:** 06-runtime-services §C.3 C-A1..A6 / DR-08 — configuration contract in Req 17; config cross-links to sweet-validator Req 33 (V-4).
 
 ### Requirement 18: Performance Targets
 
@@ -302,13 +288,13 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 
 #### Acceptance Criteria
 
-1. THE Sweet SHALL achieve p99 latency under 1 millisecond for simple API operations
-2. THE Sweet SHALL achieve throughput of 60,000-100,000 requests per second per core
-3. THE Sweet SHALL scale linearly with core count up to 16+ cores
-4. THE Sweet SHALL use less than 1KB of memory per typical request
-5. THE Sweet SHALL parse HTTP requests in 10-20 microseconds using SIMD
-6. THE Sweet SHALL match routes in 5-10 microseconds using radix trie
-7. THE Sweet SHALL serialize JSON responses in 20-50 microseconds using SIMD
+1. Run [profiles A–D](implementation-roadmap.md) at recorded offered rates. Profile A first target is p50 ≤ 1 ms and p99 < 5 ms. Stretch p50 ≤ 250 µs and p99 < 1 ms.
+2. First target is 30k correct completions/s/core on profile A. Stretch is 60–100k/core. Report rejects and timeouts separately.
+3. Measure scaling to 16 physical cores where available. One million aggregate completions/s remains a stretch goal.
+4. Report framework heap calls, pool borrows, arena high-water, bytes copied and process RSS separately per Req 7.
+5. Measure parser CPU cost inside the total core budget. Use G-PARSE before selecting an optimized path over the scalar Mojo parser.
+6. Measure route hit/miss cost, compiler time and binary size together before specializing.
+7. Measure serialization and instrumentation in the same end-to-end workload. Apply the 3% variance gate before accepting performance comparisons.
 
 ### Requirement 19: Security
 
@@ -321,7 +307,7 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 3. WHEN validating input, THE Sweet SHALL enforce maximum path length of 2KB
 4. WHEN validating input, THE Sweet SHALL enforce maximum query string length of 4KB
 5. WHEN validating input, THE Sweet SHALL enforce maximum number of headers of 100
-6. THE Sweet SHALL validate all string inputs are valid UTF-8
+6. THE Sweet SHALL validate UTF-8 for schema-declared text fields and preserve binary data as bytes
 7. THE Sweet SHALL bounds-check all buffer accesses to prevent overflows
 8. WHEN serializing JSON, THE Sweet SHALL escape special characters to prevent injection
 9. THE Sweet SHALL provide middleware hooks for authentication and authorization
@@ -333,15 +319,15 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 
 #### Acceptance Criteria
 
-1. WHEN an HTTP parse error occurs, THE Sweet SHALL return HTTP 400 and continue processing
-2. WHEN a route is not found, THE Sweet SHALL return HTTP 404 and continue processing
-3. WHEN validation fails, THE Sweet SHALL return HTTP 422 with field-level errors
-4. WHEN a handler raises an error, THE Sweet SHALL return HTTP 500 and log the error
-5. WHEN an I/O error occurs, THE Sweet SHALL close the connection and clean up resources
-6. WHEN arena exhaustion occurs, THE Sweet SHALL return HTTP 500 and reset the arena
-7. WHEN a background task fails, THE Sweet SHALL retry it with exponential backoff — superseded by the sweet-tasks retry policy (full jitter, cap 600 s, max_attempts 5; `.kiro/specs/sweet-tasks/` req 4) — **Amended:** 06-runtime-services §A.3 TQ-1 / DR-10
-8. WHEN a cron job fails, THE Sweet SHALL log the error and continue with the schedule
-9. WHEN any error occurs, THE Sweet SHALL reset the memory arena to prevent leaks
+1. Reject malformed framing with 400 and close. Use 413 for body limits, 431 for header limits and 414 for an oversized request target.
+2. Use the path and method behavior in Req 2.
+3. Return 422 with bounded field errors for well-formed input failing schema validation.
+4. Separate expected failures, defects and interruptions per Req 6. Log only safe structured details.
+5. When a response is committed, abort the stream on subsequent failure. Never emit a second response.
+6. Use 503 for unavailable capacity and sanitized 500 for internal scratch exhaustion when writable. Close safely if the fallback cannot be sent.
+7. Retry durable tasks only under [task Req 4](../sweet-tasks/requirements.md). Never replay a handler implicitly.
+8. Record cron failures and follow the job misfire and retry policy.
+9. All terminal paths converge on the owner's cleanup. Cancellation detaches only the waiter. Retire pending resources and suppress stale delivery using generation checks.
 
 ### Requirement 21: Testing Support
 
@@ -357,19 +343,26 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 6. THE Sweet SHALL achieve greater than 85% branch coverage in tests
 7. THE Sweet SHALL test all error paths and recovery scenarios
 
-### Requirement 22: Developer Experience
+### Requirement 22: Developer and Agent Experience
 
 **User Story:** As an API developer, I want intuitive APIs and helpful error messages, so that I can be productive quickly.
 
 #### Acceptance Criteria
 
-1. WHEN a route is registered with an invalid pattern, THE Sweet SHALL provide a descriptive compile-time error
+1. Invalid literal routes SHALL fail the build. Invalid boot inputs SHALL fail before binding a listener. Both diagnostics identify the route
 2. WHEN validation fails, THE Sweet SHALL provide field-level error messages
-3. WHEN a handler returns an error, THE Sweet SHALL include the error message in logs
+3. WHEN a handler returns an error, THE Sweet SHALL log its stable tag and redacted details
 4. THE Sweet SHALL provide clear examples for common use cases
 5. THE Sweet SHALL provide comprehensive API documentation
 6. THE Sweet SHALL use type-safe APIs to prevent runtime errors
 7. THE Sweet SHALL provide helpful compiler errors for misuse
+8. Offline inspect, check, test and diff SHALL satisfy the [agent and developer contract](design.md#agent-and-developer-interface), including source locations, versioned JSON, stable IDs and recheck commands.
+9. Adding one route SHALL require one declaration and no manual edits to generated documentation or agent metadata. Verify this with the roadmap DX/AX exercise.
+10. The in-process test runner SHALL use production dispatch with substitute ports, controlled completions and clocks. Contract inspection SHALL acquire no providers.
+11. Each public package SHALL implement the [AX requirements](../sweet-agent-experience/requirements.md) applicable to its release slice. AX-01–04 govern declarations, offline discovery, diagnostics and impact. AX-05–08 govern editor integration, migrations, simulation and evidence. AX-09–10 govern evaluation and cost.
+12. The operation table SHALL generate both runtime behavior and versioned tooling projections. Require parity on success, errors and declared effects. Preserve uncertainty for dynamic behavior. Metadata-only changes SHALL introduce no work or allocations on the request path.
+13. A change to a shared port, middleware, schema, capability, budget or invariant SHALL identify affected operations and required checks across old and new graphs. Incomplete knowledge SHALL widen verification. Report selected, executed and passed checks separately.
+14. A release SHALL include an [AX evaluation](../sweet-agent-experience/agent-evaluations.md) for changed public workflows, with correctness, replayability, context, edit and time budgets. Preserve the N1 boundary for shipped tools.
 
 ### Requirement 23: Deployment Support
 
@@ -377,7 +370,7 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 
 #### Acceptance Criteria
 
-1. THE Sweet SHALL compile to a single native binary with no runtime dependencies
+1. THE build SHALL emit a native application and list any required shared libraries. Verify static linking separately before claiming standalone deployment
 2. THE Sweet SHALL support running behind a reverse proxy for TLS termination
 3. THE Sweet SHALL support containerized deployment with Docker
 4. THE Sweet SHALL support orchestration with Kubernetes
@@ -391,7 +384,7 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 
 #### Acceptance Criteria
 
-1. Metrics and tracing are specified by the dedicated package spec: **`.kiro/specs/sweet-observability/`** — metrics M1–M10 (per-core metric cells written only by the owning core, merged at scrape with declared aggregation; CardinalityGuard; admin `/metrics`) and tracing T1–T9 (W3C traceparent parsed zero-alloc into the explicit `RequestContext`; span rings; head sampling; NDJSON V1 export). Sweet-observability refinements also apply: sampler-name enum with fail-loud on unknown; OPTIONS/HEAD excluded from noise filters by default; instance/core identity at scrape-merge keys, never hot-path labels; label-schema changes require restart; no client spans for loopback/admin calls; heavy tracing tiers are subscriber-gated.
+1. Metrics and tracing are specified by the dedicated package spec: **`.kiro/specs/sweet-observability/`** — metrics M1–M10 (per-core metric cells written only by the owning core, merged at scrape with declared aggregation; CardinalityGuard; admin `/metrics`) and tracing T1–T9 (W3C traceparent parsed zero-alloc into the explicit `RequestContext`; span rings; head sampling; NDJSON V1 export). Sweet-observability refinements also apply: sampler-name enum with fail-loud on unknown; OPTIONS/HEAD excluded from HTTP RED aggregation by default; instance/core identity at scrape-merge keys, never hot-path labels; label-schema changes require restart; no client spans for loopback/admin calls; heavy tracing tiers are subscriber-gated.
 2. Every "always-on" observability feature SHALL have a measured per-operation cost at or near zero allocations (constitution Principle V).
 
 **Amended:** 05-observability §3.2 OBS-1 / DR-09 — this requirement's former eight inline bullets are superseded by the sweet-observability spec (M1–M10 + T1–T9 + INV-M/T sets + CardinalityGuard).
@@ -402,9 +395,29 @@ Sweet is a high-performance API server framework written in Mojo that targets su
 
 #### Acceptance Criteria
 
-1. THE Sweet SHALL run on Linux with full feature support
-2. THE Sweet SHALL run on macOS with epoll fallback for development
-3. THE Sweet SHALL require x86_64 CPU with AVX2 support for SIMD operations
-4. THE Sweet SHALL require Linux kernel 5.1+ for io_uring support
-5. THE Sweet SHALL fall back to epoll on kernels without io_uring
-6. THE Sweet SHALL require the verified Mojo toolchain, 1.2.0+ (stable channel; pixi pin `>=1.2.0,<1.3.0`) — **Amended:** owner-ratified toolchain pin DR-01 / docs/research/01 §1.3 (was "0.26.3 or later", stale pre-1.0 nightly-era wording)
+1. The reference build SHALL use Linux x86-64 as pinned by pixi.toml.
+2. macOS development requires a supported toolchain and tested Mojo platform backend before claiming support.
+3. CPU-specific optimizations need a tested scalar fallback.
+4. Feature-test io_uring instead of relying on a kernel version alone.
+5. Expose the active reactor and fallback reason in admin status.
+6. Use the DR-01 stable Mojo pin `>=1.2.0,<1.3.0` in pixi.toml.
+
+### Requirement 26: Runtime dependencies
+
+**User Story:** As an application developer, I want to build and deploy Sweet with the pinned Mojo toolchain and supported OS alone.
+
+#### Acceptance Criteria
+
+1. All Sweet runtime code, libraries, adapters, generated code and fallbacks SHALL use Mojo. Prefer native features and implement missing behavior fully in Mojo.
+2. Limit platform calls to reviewed OS operations in private Mojo modules. Inventory compiler runtime support separately. No third-party foreign code via direct, transitive, static, dynamic or subprocess dependencies.
+3. Keep verification tools outside the application build and runtime. A release SHALL pass the [N1 clean-build and dependency audit](native-migration.md#release-audit) for every supported configuration.
+4. Expose supported capabilities offline. Reject unavailable features with a stable diagnostic before use. A failed gate defers the feature.
+
+### Requirement 27: Stable Mojo dependencies
+
+A contributor must be able to tell which tasks may start without relying on a release prediction.
+
+1. Apply [S1](mojo-stability.md) to design choices, experiments, generated code, libraries, tools and all deployment profiles. Require released stable language behavior and Modular markers for each required API and member, including transitive uses.
+2. Hold implementation on any missing marker or unknown edge. Keep the existing bootstrap available for observation. Continue independent specification and external formal work.
+3. Record the affected tasks, exact upstream evidence and compatible locked build before resuming. A successful compile or clean warning scan alone SHALL NOT reopen work.
+4. Keep the [protocol transition](execution-model.md) independent of sockets, framework handlers and any future coroutine integration.

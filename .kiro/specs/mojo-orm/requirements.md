@@ -1,5 +1,12 @@
 # Requirements Document: Mojo ORM
 
+**Transport scope.** Apply [N1](../sweet-api-framework/native-migration.md) to all
+dialects. Implement PostgreSQL wire I/O first. Keep SQL generation and offline dialect
+tests independent from live execution. MySQL and embedded SQLite execution, introspection
+and integration tests are deferred until compatible Mojo implementations pass their
+gates. Gate authentication and TLS separately. Reject unavailable capabilities before
+opening a session, including through connection strings.
+
 ## Introduction
 
 This document specifies the functional and non-functional requirements for a high-performance Object-Relational Mapper (ORM) for Mojo 1.2.0+, designed to integrate with the Sweet web framework. **Amended:** 03-orm-deep-dive A7 / DR-15 (Mojo 1.2.0+ toolchain basis; vocabulary discipline per constitution Principle I). The ORM follows a SQLAlchemy-inspired architecture with a low-level Core layer and high-level ORM layer, leveraging Mojo's systems programming capabilities for zero-allocation query generation, SIMD-accelerated wire parsing, and compile-time type safety.
@@ -11,7 +18,7 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 - **ORM**: Object-Relational Mapper - the complete system including Core and ORM layers
 - **Core_Layer**: Low-level SQL abstraction providing schema definition, expression builder, and connection management
 - **ORM_Layer**: High-level abstraction providing models, sessions, Unit of Work, and identity mapping
-- **Query_Engine**: Component responsible for type-safe SQL generation from compile-time AST macros
+- **Query_Engine**: Component responsible for type-safe SQL generation from typed query descriptors
 - **Hydration_Engine**: Zero-copy binary row parser that constructs model instances from wire protocol buffers
 - **Migration_Engine**: Schema diffing and DDL generation system for database migrations
 - **Session**: Unit of Work coordinator tracking entity state and managing database transactions
@@ -30,7 +37,7 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 - **Query_Budget**: Developer-facing limit on query count per request for performance monitoring
 - **MPMC_Queue**: Multi-Producer Multi-Consumer lock-free queue for connection requests
 - **Parametric_Type**: Compile-time type preserving column names and SQL types
-- **UnsafePointer**: Raw memory pointer for zero-copy string views over buffers
+- **Cursor view**: Scoped read-only view invalidated on fetch or close
 - **Dialect**: Database-specific adapter implementing SQL compilation, type mapping, and feature capabilities
 - **Dialect_Registry**: Central registry for discovering and loading dialect implementations
 - **Type_System**: Generic type mapping layer that translates between Mojo types and dialect-specific SQL types
@@ -50,7 +57,7 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 
 #### Acceptance Criteria
 
-1. THE Query_Engine SHALL generate SQL statements at compile-time using AST macros
+1. THE Query_Engine SHALL precompute static SQL from typed query descriptors and bind values separately
 2. THE Query_Engine SHALL preserve column names and SQL types in parametric types
 3. WHEN a query references a non-existent column, THE Query_Engine SHALL produce a compile-time error
 4. WHEN a query applies an invalid operation to a column type, THE Query_Engine SHALL produce a compile-time error
@@ -68,7 +75,7 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 #### Acceptance Criteria
 
 1. THE Hydration_Engine SHALL parse PostgreSQL binary wire protocol without intermediate allocations
-2. THE Hydration_Engine SHALL use UnsafePointer-based views over wire buffers for string columns
+2. THE Hydration_Engine SHALL expose scoped StringSpan views only within the cursor epoch
 3. THE Hydration_Engine SHALL use SIMD instructions for accelerated field extraction when available
 4. WHEN parsing a result row, THE Hydration_Engine SHALL construct model instances with zero copies of numeric types
 5. THE Hydration_Engine SHALL support INTEGER, BIGINT, REAL, DOUBLE, TEXT, VARCHAR, BOOLEAN, TIMESTAMP, DATE, NUMERIC, and BYTEA types
@@ -213,11 +220,11 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 
 1. THE Query_Engine SHALL allocate query AST nodes from an Arena_Allocator
 2. THE Session SHALL allocate entity tracking structures from an Arena_Allocator
-3. WHEN a query completes, THE ORM SHALL deallocate the entire arena in O(1) time
+3. After query borrowers retire, release only query scratch. The session owns identity-map storage until session teardown. Apply [memory Req 2](../sweet-memory/requirements.md) to both
 4. THE Arena_Allocator SHALL pre-allocate memory blocks to avoid repeated system calls
 5. THE Arena_Allocator SHALL support configurable block size for different workload patterns
-6. WHEN arena memory is exhausted, THE Arena_Allocator SHALL allocate additional blocks
-7. THE ORM SHALL reuse arenas across requests in thread-local storage
+6. Additional blocks SHALL come from the owning worker within the configured limit. Return a typed capacity error at the cap
+7. THE ORM SHALL borrow exclusive arenas from its owning worker. Concurrent sessions on a worker cannot share a reset epoch
 
 ### Requirement 10: SIMD-Accelerated Wire Protocol Parsing
 
@@ -342,13 +349,13 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 #### Acceptance Criteria
 
 1. THE ORM SHALL provide async methods for all query operations (execute_async, fetch_all_async, fetch_one_async)
-2. THE ORM SHALL integrate with Sweet's libuv event loop for non-blocking I/O
+2. THE ORM SHALL integrate with Sweet's Mojo reactor for non-blocking I/O
 3. THE ORM SHALL support pipelining multiple queries on a single connection
 4. WHEN a query is executing, THE ORM SHALL yield control to the event loop
 5. THE ORM SHALL support async context managers for transaction management
 6. THE ORM SHALL propagate cancellation signals to abort in-flight queries
 
-**Amended:** 03-orm-deep-dive A7 / DR-15 — first-class Mojo async is roadmap-in-progress on the verified toolchain; this requirement binds to Sweet's event-loop abstraction (the `.kiro/specs/sweet-api-framework/` reactor, Component 1) rather than naming libuv directly, and a port plan to native Mojo async follows the toolchain async roadmap.
+Bind operations to the Sweet reactor contract. Native language async syntax remains a separate toolchain decision.
 
 ### Requirement 20: Connection Leak Detection and Prevention
 
@@ -630,7 +637,7 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 2. THE Connection_Pool SHALL parse mysql:// schemes for MySQL connections
 3. THE Connection_Pool SHALL parse sqlite:// and file: schemes for SQLite connections
 4. THE PostgreSQL_Dialect SHALL use a **native Mojo transport**: PostgreSQL Extended Query protocol, SCRAM-SHA-256 authentication, TLS, and CancelRequest on a separate connection (replaces the Python DBAPI driver list — psycopg3/asyncpg are not available to Mojo) — **Amended:** 03-orm-deep-dive A5 / DR-15
-5. THE SQLite transport SHALL bind libsqlite3 via C FFI (pragmatic exception to the no-FFI preference; embedded, stable ABI) — **Amended:** 03-orm-deep-dive A5 / DR-15
+5. Embedded SQLite execution SHALL require a compatible Mojo engine with transaction, locking, durability and recovery tests. Until then return unsupported_capability for execution and allow offline SQL generation.
 6. MySQL support SHALL be deferred to V2; the Dialect trait SHALL be designed so MySQL's text/binary protocol fits without Core changes — **Amended:** 03-orm-deep-dive A5 / DR-15
 7. THE Connection_Pool SHALL validate connection parameters specific to each dialect
 8. THE PostgreSQL_Dialect SHALL support SSL/TLS configuration parameters (sslmode, sslcert, sslkey, sslrootcert)
@@ -831,7 +838,7 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 
 1. THE ORM_Layer SHALL require explicit field whitelisting for bulk assignment operations
 2. THE ORM_Layer SHALL reject updates to fields not in the explicit allowlist by default
-3. WHEN defining models, THE ORM_Layer SHALL provide @fillable() and @guarded() decorators for field access control
+3. WHEN defining models, THE ORM_Layer SHALL provide explicit allow and deny metadata for field access control
 4. THE Session SHALL never bind HTTP request bodies directly to model instances without explicit field selection
 5. THE ORM_Layer SHALL provide an update_only() method that accepts an explicit list of field names
 6. WHEN mass assignment includes protected fields (is_admin, role, permissions), THE Session SHALL raise a security error
@@ -911,7 +918,7 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 
 1. THE Session SHALL enforce configurable statement timeout (default 10 seconds) for all query executions
 2. THE Session SHALL enforce statement timeout < function/request timeout to prevent orphaned transactions
-3. WHEN a query exceeds statement timeout, THE Session SHALL send query cancellation to database and raise TimeoutError
+3. WHEN a query exceeds statement timeout, THE Session SHALL request database cancellation and return a typed timeout to the operation
 4. THE Session SHALL provide separate timeout thresholds: slow_query_log_threshold (500ms), slow_query_kill_threshold (5s)
 5. THE Session SHALL log slow queries exceeding log threshold with query text, parameters (redacted), execution time, and stack trace
 6. THE Session SHALL automatically cancel queries exceeding kill threshold using the PostgreSQL CancelRequest protocol on a **separate connection** with the backend PID + cancel key captured at startup; `pg_cancel_backend` fallback requires superuser/`pg_signal_backend` and SHALL be documented as such — **Amended:** 03-orm-deep-dive A11 / DR-15
@@ -927,6 +934,13 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 
 **Amended:** 03-orm-deep-dive A11 / DR-15 — server-side timeout composition + cancellation plumbing (also closes the missing-requirements gaps of R3 F11).
 
+**Cancellation and pool ownership.** Use the earlier of the request and database
+deadlines. A timeout detaches the waiter. A [PostgreSQL CancelRequest](https://www.postgresql.org/docs/current/protocol-flow.html#PROTOCOL-FLOW-CANCELING-REQUESTS)
+does not confirm cancellation. Quarantine the connection until the cancellation channel
+is finished, the original response is drained through ReadyForQuery, any failed transaction
+is rolled back and reset succeeds. Discard on uncertainty or cleanup deadline. Never replay
+an uncertain commit automatically. Test a late reply racing another checkout.
+
 ### Requirement 55: Binary Protocol Optimization
 
 **User Story:** As a developer, I want binary wire protocol usage, so that my application achieves maximum throughput for data transfer between application and database.
@@ -940,7 +954,7 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 3. THE Hydration_Engine SHALL use SIMD instructions for numeric deserialization when data is properly aligned
 4. THE Query_Engine SHALL send parameters in binary format for INTEGER, BIGINT, REAL, DOUBLE, BOOLEAN, DATE, TIMESTAMP types
 5. THE MySQL_Dialect SHALL use binary protocol (COM_STMT_PREPARE, COM_STMT_EXECUTE) for prepared statements
-6. THE SQLite_Dialect SHALL use native C API without text conversion for numeric types
+6. When enabled, the Mojo SQLite engine SHALL accept typed numeric parameters without a text round-trip.
 7. THE Hydration_Engine's SIMD numeric parser SHALL achieve a 15x speedup **for the parse stage** versus the scalar parse stage on the design's own figures (10M scalar → 150M/s AVX2); the 15x figure is a parse-stage SIMD speedup, NOT an end-to-end binary-vs-text protocol claim (end-to-end "binary vs text" factors are workload-specific and contested) — **Amended:** 03-orm-deep-dive Axis 8 / DR-15+DR-23
 8. THE Connection_Pool SHALL negotiate binary protocol support during connection establishment
 9. THE Hydration_Engine SHALL fall back to text protocol only when binary format is unavailable or data type is unsupported
@@ -1159,9 +1173,9 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 
 ### Compatibility
 
-1. THE ORM SHALL support PostgreSQL 12+, MySQL 8+ (V2 transport), SQLite 3.35+
+1. Target PostgreSQL 12+ first. MySQL 8+ and SQLite 3.35+ are deferred compatibility targets for Mojo execution.
 2. THE ORM SHALL compile with Mojo 1.2.0+ (stable channel, verified toolchain) — **Amended:** 03-orm-deep-dive A7 / DR-15
-3. THE ORM SHALL integrate with Sweet framework's libuv event loop
+3. THE ORM SHALL integrate with Sweet's Mojo reactor
 4. THE ORM SHALL support x86_64 and ARM64 architectures
 
 ### Maintainability

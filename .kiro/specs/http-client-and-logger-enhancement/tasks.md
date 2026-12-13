@@ -1,6 +1,15 @@
 # Implementation Plan: HTTP Client and Logger Enhancement
 
+**[S1](../sweet-api-framework/mojo-stability.md) · implementation held.** Only design,
+external verification and observation of existing artifacts are active. All Mojo work
+below, including spikes, waits for per-API stable evidence.
+
 ## Overview
+
+**Release scope.** Follow [N1](../sweet-api-framework/native-migration.md). Build HTTP/1.1,
+Mojo DNS and identity encoding first. HTTP/2, TLS, compression and their tests apply only
+when the corresponding Mojo capability passes its gate. Reject unsupported requests
+before sending bytes. Never advertise unavailable protocols or codecs.
 
 This implementation plan builds production-grade HTTP client and structured logging components for the Sweet web framework in Mojo. The approach prioritizes foundational components first, then layers on advanced features. HTTP/1.1 support is implemented before HTTP/2, and the logger core is built before advanced features like sampling and custom serializers.
 
@@ -75,7 +84,7 @@ This implementation plan builds production-grade HTTP client and structured logg
   
   - [ ] 3.3 Add HTTP/1.1 pipelining support — **DEFERRED behind task 12 (basic client) per 04-http-transport A2.5 / DR-05; pipelining is opt-in, default-off, with bounded-in-flight machinery per A8b-2 (max_inflight default 5, desync ⇒ destroy-and-rekey)**
     - Implement HTTP1Pipeline for request queuing
-    - Add FIFO response matching
+    - Add FIFO response matching, interim responses and cancellation after send
     - Enforce pipeline depth limit
     - Handle Connection: close header
     - _Requirements: 2.1, 2.2, 2.3, 2.4, 2.5, 2.6_
@@ -99,7 +108,7 @@ This implementation plan builds production-grade HTTP client and structured logg
     - Test error conditions
     - _Requirements: 2.1, 2.2, 2.3, 2.4, 2.5_
 
-- [ ] 4. Implement HTTP/2 support
+- [ ] 4. Implement deferred Mojo HTTP/2 support after the HTTP/1.1 path and TLS prerequisites
   - [ ] 4.1 Implement HTTP2Handler with ALPN negotiation
     - Create HTTP2Handler struct implementing ProtocolHandler
     - Add ALPN negotiation during TLS handshake
@@ -197,11 +206,15 @@ This implementation plan builds production-grade HTTP client and structured logg
   
   - [ ] 7.4 Write unit tests for timeouts
     - Test each timeout type with specific durations
-    - Test timeout cancellation
+    - Test timeout cancellation, late completion after slot reuse and non-replayable bodies
     - Test timeout error messages
     - _Requirements: 5.1, 5.2, 5.3, 5.4, 5.5_
 
 - [ ] 8. Implement DNS resolver with caching
+  - [ ] 8.0 Replace the hostname echo with a Mojo resolver on the shared reactor
+    - Parse address literals, hosts and configured servers. Resolve A and AAAA.
+    - Exercise mismatched replies, compression cycles, truncated UDP, split TCP, family races and cancellation
+    - _Requirements: 6.7–6.10_
   - [ ] 8.1 Create DNSResolver with TTL-based caching
     - Implement DNSCache with TTL tracking
     - Add cache hit/miss logic
@@ -214,9 +227,9 @@ This implementation plan builds production-grade HTTP client and structured logg
     - Evict least recently used entries
     - _Requirements: 6.4, 6.5_
   
-  - [ ] 8.3 Add negative caching for failed lookups
-    - Cache failed DNS lookups with TTL
-    - Return cached failures without new queries
+  - [ ] 8.3 Add scoped negative caching
+    - Bound NXDOMAIN and NODATA by SOA and the configured cap
+    - Test TTL zero, absent SOA, type scope, timeouts and transient failures
     - _Requirements: 6.6_
   
   - [ ] 8.4 Write property test for DNS cache round-trip
@@ -302,15 +315,15 @@ This implementation plan builds production-grade HTTP client and structured logg
     - _Requirements: 8.1, 8.2, 8.3, 8.4, 8.5, 8.6, 8.7_
 
 - [ ] 12. Implement high-level HTTPClient API
-  - [ ] 12.1 Create HTTPClient with sync and async methods
+  - [ ] 12.1 Create HTTPClient with synchronous and submission methods
     - Implement synchronous get, post, request methods
-    - Implement asynchronous get_async, post_async, request_async methods
+    - Submit owned requests and return a completion ticket or immediate refusal
     - Wire together pool, DNS resolver, retry policy, interceptors
     - _Requirements: 9.1, 9.2_
   
-  - [ ] 12.2 Integrate HTTPClient with Sweet async runtime
-    - Connect async methods to Sweet framework runtime
-    - Ensure proper async/await semantics
+  - [ ] 12.2 Integrate HTTPClient with the worker reactor
+    - Reserve completion storage and validate generations on delivery
+    - Handle timeout, detached waiters and late completion without blocking the worker
     - _Requirements: 9.4_
   
   - [ ] 12.3 Write property test for shared connection pool
@@ -357,7 +370,7 @@ This implementation plan builds production-grade HTTP client and structured logg
 
 - [ ] 14. Implement asynchronous logging with queue and worker
   - [ ] 14.1 Create lock-free LogQueue
-    - Implement SPMC queue with atomic head/tail
+    - Implement one bounded SPSC ring per producer core with a dedicated Flusher
     - Add enqueue and dequeue methods
     - Support drop-on-full and block-on-full modes
     - Track dropped message count

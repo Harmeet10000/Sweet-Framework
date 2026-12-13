@@ -1,126 +1,116 @@
-# HTTP Server Implementation
-# Combines TCP server with HTTP parser
-
+"""HTTP/1.1 server with ordered responses and owned request bytes."""
 from sweet.server.tcp import TcpServer
-from sweet.ffi.llhttp import HttpParser, HTTP_REQUEST, HTTP_GET, HTTP_POST
+from sweet.http.parser import RequestParser, COMPLETE, NEED_INPUT, MAX_BODY, token
 from sweet.http.request import HttpRequest
-from sweet.http.response import HttpResponse
+from sweet.http.response import HttpResponse, FAILED
 from sweet.core.result import Result, Ok
 from sweet.core.error import Error
+from sweet.reactor.epoll import Protocol
 from std.memory import Pointer
 
-# Route handler type. The thin spelling is required because Mojo 1.2 thin
-# functions only assign to thin function-type fields (Dict values here).
-comptime RouteHandler = def(HttpRequest) raises Error thin -> Result[HttpResponse, Error]
+comptime RouteHandler = def(HttpRequest) raises Error thin -> Result[
+    HttpResponse, Error
+]
 
-struct HttpServer:
-    """
-    HTTP/1.1 server built on TCP server and llhttp parser.
-    
-    Example:
-        var server = HttpServer("0.0.0.0", 8000)
-        server.route("/", hello_handler)
-        server.run()
-    """
-    
-    var tcp_server: TcpServer
-    var parser: HttpParser
-    var routes: Dict[String, RouteHandler]
-    
-    def __init__(out self, host: String, port: Int) raises Error:
-        """Create HTTP server bound to host:port."""
-        self.tcp_server = TcpServer(host, port)
-        self.parser = HttpParser(HTTP_REQUEST)
-        self.routes = Dict[String, RouteHandler]()
 
-    def route(mut self, path: String, handler: RouteHandler) raises Error:
-        """
-        Register a route handler.
-        
-        Args:
-            path: URL path (e.g., "/", "/users")
-            handler: Function to handle requests to this path
-        """
-        self.routes[path] = handler
+struct Routes(Protocol):
+    var table: Dict[String, RouteHandler]
 
-    def handle_request(mut self, data: Pointer[UInt8, _], length: Int) raises Error -> HttpResponse:
-        """
-        Parse HTTP request and route to handler.
-        
-        Args:
-            data: Raw HTTP request bytes
-            length: Number of bytes
-            
-        Returns:
-            HTTP response to send back
-        """
-        _ = self.parser.parse(data, length)
+    var limit: Int
 
-        var method_code = self.parser.get_method()
-        var version_major = self.parser.get_version_major()
-        var version_minor = self.parser.get_version_minor()
+    def __init__(out self, limit: Int = MAX_BODY):
+        self.limit = limit
+        self.table = Dict[String, RouteHandler]()
 
-        var method = "UNKNOWN"
-        if method_code == HTTP_GET:
-            method = "GET"
-        elif method_code == HTTP_POST:
-            method = "POST"
-
-        # Keep the path explicit until llhttp path extraction is added in a later slice.
-        var request = HttpRequest(method, "/")
-        request.version = (version_major, version_minor)
-
-        # Dict.get + Optional check avoids DictKeyError, which is a different
-        # error type than the sweet Error this function is declared to raise.
-        var route_handler = self.routes.get(request.path)
-        if route_handler is not None:
-            var result = route_handler.value()(request)
+    def dispatch(self, parser: RequestParser) -> HttpResponse:
+        if parser.status != COMPLETE:
+            return HttpResponse.error(parser.status, "Request rejected")
+        var path = parser.request.path
+        var method = parser.request.method
+        var handler = self.table.get(method + " " + path)
+        if handler is None and method == "HEAD":
+            handler = self.table.get("GET " + path)
+        if handler is None:
+            handler = self.table.get(path)
+        if handler is None:
+            var allow = List[String]()
+            for key in self.table.keys():
+                var parts = key.split(" ", maxsplit=1)
+                if len(parts) == 2 and String(parts[1]) == path:
+                    allow.append(String(parts[0]))
+            if len(allow):
+                if "GET" in allow and "HEAD" not in allow:
+                    allow.append("HEAD")
+                var denied = HttpResponse.error(405, "Method Not Allowed")
+                denied.set_header("Allow", ", ".join(allow))
+                return denied^
+        if handler is None:
+            return HttpResponse.error(404, "Not Found")
+        try:
+            var result = handler.value()(parser.request)
             if result.is_ok():
                 return result.unwrap()
+        except:
+            pass
+        return HttpResponse.error(500, "Internal Server Error")
 
-            var route_error = result.unwrap_err()
-            return HttpResponse.error(500, route_error.describe())
+    def consume(
+        self, mut parser: RequestParser, mut buf: List[UInt8], start: Int, n: Int
+    ) raises Error -> String:
+        if parser.consumed == 0:
+            parser.limit = self.limit
+        var step = parser.consume(Span(buf)[start:n])
+        if step.status != NEED_INPUT:
+            var wire = self.dispatch(parser).to_bytes(parser.request.method == "HEAD", parser.persistent)
+            if wire == FAILED:
+                parser.persistent = False
+            return wire^
+        return ""
 
-        return HttpResponse.error(404, "Not Found")
+
+struct HttpServer:
+    var tcp_server: TcpServer
+    var routes: Routes
+
+    def __init__(out self, host: String, port: Int, body_limit: Int = MAX_BODY) raises Error:
+        if not 0 <= body_limit <= 2147483647:
+            raise Error("Invalid HTTP body limit")
+        self.tcp_server = TcpServer(host, port)
+        self.routes = Routes(body_limit)
+
+    def route(mut self, path: String, handler: RouteHandler, method: String = "") raises Error:
+        if not path.startswith("/") or " " in path or (method != "" and not token(method)):
+            raise Error("Invalid route")
+        var key = path if method == "" else method + " " + path
+        if key in self.routes.table:
+            raise Error("Duplicate route")
+        self.routes.table[key] = handler
+
+    def handle_request(
+        self, data: Pointer[UInt8, _], length: Int
+    ) -> HttpResponse:
+        var parser = RequestParser(self.routes.limit)
+        for i in range(length):
+            parser.feed(data[unsafe_offset=i])
+            if parser.status != NEED_INPUT:
+                break
+        parser.eof()
+        return self.routes.dispatch(parser)
 
     def run(mut self) raises Error:
-        """Start the HTTP server (blocking)."""
-        print("🌐 HTTP Server starting...")
+        self.tcp_server.run_with(self.routes)
 
-        # Mojo 1.2: passing a mut-self-capturing closure alongside a receiver
-        # derived from the same object is rejected by the aliasing checker, so
-        # the handler reaches the server through a raw pointer captured by
-        # value (same reference semantics as the original implicit capture).
-        var self_ptr = Pointer(to=self).unsafe_origin_cast[MutUntrackedOrigin]()
-
-        def connection_handler(data: Pointer[UInt8, MutUntrackedOrigin], length: Int) raises Error {imm self_ptr} -> String:
-            self_ptr[].parser.reset()
-            var response = self_ptr[].handle_request(data, length)
-            return response.to_bytes()
-
-        self.tcp_server.listen(connection_handler)
-        self.tcp_server.run()
-
-    def stop(self) raises Error:
-        """Stop the HTTP server."""
+    def stop(mut self):
         self.tcp_server.stop()
 
 
-# Helper function to create a simple HTTP server
 def create_simple_server(host: String, port: Int) raises Error -> HttpServer:
-    """
-    Create a simple HTTP server with a hello world handler.
-    
-    Example:
-        var server = create_simple_server("0.0.0.0", 8000)
-        server.run()
-    """
     var server = HttpServer(host, port)
-    
-    def hello_handler(request: HttpRequest) raises Error -> Result[HttpResponse, Error]:
-        var response = HttpResponse(200)
-        response.body = "Hello from Sweet!"
-        return Ok[HttpResponse, Error](response^)
-    
-    server.route("/", hello_handler)
+
+    def hello_handler(
+        request: HttpRequest,
+    ) raises Error -> Result[HttpResponse, Error]:
+        return Ok[HttpResponse, Error](HttpResponse.ok("Hello from Sweet!"))
+
+    server.route("/", hello_handler, "GET")
     return server^

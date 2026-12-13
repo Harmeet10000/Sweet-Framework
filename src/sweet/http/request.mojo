@@ -1,42 +1,29 @@
-# HTTP Request struct
+"""Owned request data. Decode text only at the application boundary."""
 
-from std.memory import Pointer
 
 struct HttpRequest:
-    """
-    HTTP request representation.
-    
-    Contains method, path, headers, and body.
-    """
-    
     var method: String
     var path: String
+    var query: String
     var headers: Dict[String, String]
-    var body: String
+    var trailers: Dict[String, String]
+    var body: List[UInt8]
     var version: Tuple[Int, Int]
-    
-    def __init__(out self):
-        """Create empty HTTP request."""
-        self.method = "GET"
-        self.path = "/"
-        self.headers = Dict[String, String]()
-        self.body = ""
-        self.version = (1, 1)
-    
-    def __init__(out self, method: String, path: String):
-        """Create HTTP request with method and path."""
+
+    def __init__(out self, method: String = "GET", path: String = "/"):
         self.method = method
         self.path = path
+        self.query = ""
         self.headers = Dict[String, String]()
-        self.body = ""
+        self.trailers = Dict[String, String]()
+        self.body = List[UInt8]()
         self.version = (1, 1)
-    
-    def get_header(self, name: String) raises -> Optional[String]:
-        """Get header value by name."""
-        if name in self.headers:
-            return self.headers[name]
-        return None
-    
+
+    def text(self) raises -> String:
+        return String(from_utf8=self.body)
+
+    def get_header(self, name: String) -> Optional[String]:
+        return self.headers.get(name.lower())
+
     def set_header(mut self, name: String, value: String):
-        """Set header value."""
-        self.headers[name] = value
+        self.headers[name.lower()] = value

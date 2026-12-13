@@ -1,0 +1,79 @@
+{
+  "effects": {
+    "Database": [
+      "INV-DB1"
+    ],
+    "Db": [
+      "INV-DB1"
+    ],
+    "Broker": [
+      "INV-TK1",
+      "INV-TK3"
+    ],
+    "Clock": [
+      "INV-TIME"
+    ],
+    "Transaction": [
+      "INV-DB1"
+    ],
+    "DurableEnqueue": [
+      "INV-TK1",
+      "INV-TK3"
+    ],
+    "RequestScope": [
+      "INV-M4",
+      "INV-M5",
+      "INV-M7"
+    ],
+    "Errors": [
+      "AX-FAILURE"
+    ],
+    "Users": [
+      "AX-PORT"
+    ],
+    "Reactor": [
+      "INV-READY",
+      "INV-WRITE"
+    ],
+    "Lifecycle": [
+      "INV-LIFO",
+      "INV-DRAIN"
+    ],
+    "Retry": [
+      "INV-DEADLINE",
+      "INV-REPLAY"
+    ],
+    "Arena": [
+      "INV-M5"
+    ],
+    "Waiter": [
+      "AX-WAITER"
+    ],
+    "Verifier": [
+      "AX-PORT",
+      "AX-FAILURE"
+    ]
+  },
+  "operations": {
+    "CreateUser": [
+      "Database",
+      "Broker",
+      "Clock",
+      "Transaction",
+      "DurableEnqueue",
+      "RequestScope",
+      "Errors"
+    ]
+  },
+  "release_gaps": [
+    "implementation refinement for safety-critical claims",
+    "worker cancellation and lifecycle conformance",
+    "HTTP framing and pipeline conformance with ten-million-input differential gate",
+    "shared-worker outbound transport, DNS family racing and authenticated PostgreSQL",
+    "complete static provenance and runtime loading across feature and error paths",
+    "validator and settings parity",
+    "AX application-scale and real-agent evaluations",
+    "performance profiles and allocation measurements",
+    "Modular stable markers for every required Mojo API and member"
+  ]
+}

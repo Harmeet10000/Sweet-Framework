@@ -18,3 +18,8 @@ Thumbs.db
 
 # Dependencies
 /node_modules/
+
+# Local source references retained after the native cutover
+/vendor/llhttp/
+/vendor/yyjson/
+/vendor/c-ares/
