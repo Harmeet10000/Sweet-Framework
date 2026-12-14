@@ -2341,3 +2341,15 @@ Benchmark suite for:
 
 Performance tests should detect > 10% regression in any metric.
 
+---
+
+## Stage 8 Addendum — Canonical IR Integration, Direct-to-Wire Projection & Sans-I/O `PgPoolLedger` (2026-12-13)
+
+*Aligns `mojo-orm` with [Canonical Operation IR](../sweet-api-framework/operation-ir.md), [Request Lifecycle Performance Architecture](../sweet-api-framework/request-lifecycle-perf.md) (Stage 8), [Sweet Memory](../sweet-memory/design.md), and the source audit of Flare's pure-Mojo PostgreSQL internals (`flare/pg/_pool_ledger.mojo`, `flare/pg/wire.mojo`). All Mojo implementation remains held under [S1](../sweet-api-framework/mojo-stability.md).*
+
+1. **Single-Source `SchemaNode` Field Metadata:** ORM model column types, constraints, `@secret` redaction bits, and operator allowlists derive from the same `CanonicalOpIR` `SchemaNode` table used by `sweet-validator` and OpenAPI 3.1. Queries projecting columns absent from the operation's `Exact Mirror` response schema trigger diagnostic **`SW405`** (preventing `SELECT *` over-hydration waste per Nasser, *Root Cause*).
+2. **Direct-to-Wire Read Projection (`read_only_projection`):** When an `OperationSpec` declares a read-only direct projection from a prepared query, the PG wire decoder streams PostgreSQL **binary-format column bytes** straight into the outbound HTTP `HeadroomSlab`'s JSON encoder (`Jeaiii`/Ryū + SIMD escape check + `.rodata` key fragments) — bypassing intermediate entity hydration, `Session` arena copies, and the Identity Map (`0` intermediate copies on read-only endpoints).
+3. **Pure Sans-I/O `PgPoolLedger` Per Core (`INV-M1`, `INV-M6`, `INV-M8`):** Each worker core owns a clock-injected, syscall-free `PgPoolLedger` sub-pool (adapted from Flare `flare/pg/_pool_ledger.mojo` with `open == idle + leased`, monotonic non-reused call IDs preventing double-release, `slot_broken` poisoning, exponential reconnect backoff `50 ms -> 1,000 ms`, and combined `idle_timeout_ms` + `max_lifetime_ms` retirement), upgraded in Sweet with **`UInt64` idle bitmasks** (`cttz` O(1) checkout) and **fixed circular ring waiter queues** (eliminating Flare's O(W) `List.pop(0)` shifts).
+4. **Single-Pass Patch-Length Binary PG Wire & Sync-Delimited Pipelining:** Encode extended-query frames (`Parse/Bind/Describe/Execute/Sync`) directly into connection-tier `HeadroomSlab`s using Flare's single-pass `_begin_msg` / `_patch32` back-patching (replacing text-only `0` format codes and heap `String(int)` parameters with binary format codes and stack itoa), queued across 3 fixed per-connection rings (`pending / sent / active`) with per-unit `Sync` error isolation and `submittedNamedStatements` in-flight `Parse` deduplication (R8b A8b-4).
+5. **Resource-Safe `Pull[Row, SessionScope]` Cursors (FP in Scala 2e Ch. 15):** Streaming result cursors execute as pull-based continuations inside `PendingSlot` whose guaranteed `release(reason)` finalizer issues `PortalClose` / `Sync` and returns or poisons the PG connection on early HTTP disconnect, timeout, or `Outcome::Abort`, enforcing `SW404` long-running transaction alerts.
+

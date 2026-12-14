@@ -2,11 +2,13 @@
 
 ## Introduction
 
-This document specifies the metrics and tracing requirements for the sweet framework: a compile-time metric registry with per-core metric cells merged at scrape, the CardinalityGuard against label explosion, the admin `/metrics` endpoint in Prometheus text format, W3C Trace Context parsing with zero allocation, deterministic head sampling, arena-owned span records, per-core span rings, and NDJSON V1 span export through the logging pipeline. The binding constraint is inherited from the research program: **observability must never break the zero-alloc hot path** (R5 preamble).
+This document specifies the metrics, tracing, and canonical wide-event requirements for the sweet framework: a compile-time metric registry with per-core metric cells merged at scrape, the CardinalityGuard against label explosion, the admin `/metrics` endpoint in Prometheus text format, W3C Trace Context parsing with zero allocation, deterministic head sampling, arena-owned span records, per-core span rings, NDJSON V1 export through the logging pipeline, and **Component W** — arbitrarily-wide canonical structured request events (`WideEvent`) with zero-alloc local tail-biased target-rate sampling, event-driven SLO classification, and offline BubbleUp-style dimension-diffing (`sweet analyze`) adapted from Charity Majors, Liz Fong-Jones & George Miranda (*Observability Engineering*). The binding constraint is inherited from the research program: **observability must never break the zero-alloc hot path** (R5 preamble; Constitution v3.2.0 Principles II, III, V).
 
-The spec supersedes master-spec Req 24's eight bullets (Req 24 becomes a pointer at the amendment pass, mirroring the pointer pattern; R10 §3.3 OBS-1) and integrates three refinements ratified in the synthesis: R8a §3.6 observability configuration rules (sampler enum fail-loud, noise filters, instance identity at scrape-merge, boot-time-only label changes), R8b F-L6 subscriber-gated heavy tracing, and R8b A8b-9 dev-mode profiling surface (design.md, Component P). OTLP export and in-process tail sampling are explicit non-goals with triggers (R5 §3.2 non-goals; DR-28).
+The spec supersedes master-spec Req 24's eight bullets (Req 24 becomes a pointer at the amendment pass, mirroring the pointer pattern; R10 §3.3 OBS-1) and integrates three refinements ratified in the synthesis: R8a §3.6 observability configuration rules (sampler enum fail-loud, noise filters, instance identity at scrape-merge, boot-time-only label changes), R8b F-L6 subscriber-gated heavy tracing, and R8b A8b-9 dev-mode profiling surface (design.md, Component P). OTLP export and in-process cross-service distributed tail sampling are explicit non-goals with triggers (R5 §3.2 non-goals; DR-28).
 
-**Source precedence:** house-format encoding of `docs/research/05-observability.md` §3.2 (R5), approved for merge by R10 §3.0 item N2 / decision DR-09. Source IDs (M1–M10, T1–T9, INV-M1..M4, INV-T1..T5, P-M1..P-M4, P-T1..P-T5) are preserved verbatim and are the canonical reference used across the synthesis and sibling specs.
+**Source precedence:** house-format encoding of `docs/research/05-observability.md` §3.2 (R5), approved for merge by R10 §3.0 item N2 / decision DR-09. Source IDs (`M1–M10`, `T1–T9`, `INV-M1..M4`, `INV-T1..T5`, `P-M1..P-M4`, `P-T1..P-T5`) are preserved verbatim and are the canonical reference used across the synthesis and sibling specs. Additive requirements `W1–W6`, invariants `INV-W1..W5`, and properties `P-W1..P-W5` extend this contract without modifying any existing `M*` or `T*` guarantee.
+
+**S1 Stability & Implementation Hold (Constitution v3.2.0 Principle I):** All Mojo implementation of these requirements is held under [S1](../sweet-api-framework/mojo-stability.md) pending Modular `@stable` API marker inventory on the ratified `mojo >=1.2.0,<1.3.0` pin. Wire schemas, invariants, sampling math, and offline CLI contracts remain normative now.
 
 ## Glossary
 
@@ -23,6 +25,12 @@ The spec supersedes master-spec Req 24's eight bullets (Req 24 becomes a pointer
 - **NDJSON**: newline-delimited JSON; the V1 span export format
 - **OTLP**: OpenTelemetry Line Protocol (protobuf) — V2 export tier
 - **Subscriber-gated**: instrumentation tier whose cost is zero unless a subscriber (exporter/profiler) is attached (R8b F-L6)
+- **WideEvent**: a single canonical, arbitrarily-wide structured NDJSON event emitted once per completed request, accumulating high-cardinality and high-dimensionality execution context across every pipeline stage (Majors et al., Ch. 5–7)
+- **WideEventSlot**: core-local fixed-capacity slab (default 2 KiB or 4 KiB configurable cap `[design]`) drawn from `SlotPool[WideEventSlot]` at request edge; zero heap allocations, survives `PendingSlot` I/O parks
+- **Tail-Biased Target-Rate Sampling**: zero-alloc local exit-gate sampling that promotes 100% of anomalous requests (`sample_rate = 1`) and dynamically samples baseline traffic per `(op_id, status_class)` key using a core-local sliding-window counter, stamping the exact integer `sample_rate` on every emitted event (Majors et al., Ch. 17)
+- **BubbleUp / Dimension-Diffing**: offline statistical comparison (`sweet analyze`) ranking every wide-event key by distribution divergence between a baseline cohort and an anomaly cohort (Majors et al., Ch. 8)
+- **Event-Driven SLI / SLO**: per-request boolean classification (`sli_eligible`, `sli_good`) derived from `OperationSpec` latency/status budgets in `CanonicalOpIR`, enabling exact sample-rate-weighted error-budget burn-rate calculation directly from wide events (Majors et al., Ch. 12–13)
+- **ODD (Observability-Driven Development)**: engineering practice of treating wide-event context, SLI classification, and redaction verification as part of feature definition and CI gating (Majors et al., Ch. 14)
 
 ## Requirements
 
@@ -132,7 +140,7 @@ The spec supersedes master-spec Req 24's eight bullets (Req 24 becomes a pointer
 
 #### Acceptance Criteria
 
-1. THE framework SHALL expose its own health metrics: log dropped totals, log queue depth, sink error totals, oversized-datagram drops, span-ring drops, metric scrape counts, label rejections, registry size (series count)
+1. THE framework SHALL expose its own health metrics: log dropped totals, log queue depth, sink error totals, oversized-datagram drops, span-ring drops, wide-event ring drops (`sweet_wide_events_dropped_total`), wide-event truncations (`sweet_wide_events_truncated_total`), wide-event tail promotions (`sweet_wide_events_promoted_total`), wide-event dynamic sample-outs (`sweet_wide_events_sampled_out_total`), metric scrape counts, label rejections, registry size (series count)
 
 ### Requirement M10: Performance and Correctness Tests
 
@@ -226,6 +234,7 @@ The spec supersedes master-spec Req 24's eight bullets (Req 24 becomes a pointer
 1. THE framework SHALL decide sampling deterministically at trace start: `sampled = (trace_id low bits mod 10000) < rate_basis_points`, with the decision stored in flags and propagated
 2. THE same trace id SHALL receive the same decision in every service using this rule (cross-service consistency property P-T5)
 3. WHEN sampling is disabled (rate=10000), all traces SHALL be recorded
+4. WHEN propagating outbound trace context or receiving inbound `Upstream-Sample-Rate` metadata, THE framework SHALL preserve upstream sampling rate provenance so downstream services and wide-event aggregators reconstruct consistent cross-service totals (Majors et al., Ch. 17)
 
 ### Requirement T7: Span Export
 
@@ -256,13 +265,14 @@ The spec supersedes master-spec Req 24's eight bullets (Req 24 becomes a pointer
 
 ### Requirement T9: Tail Sampling Boundary
 
-**User Story:** As an operator, I want tail sampling delegated to external collectors, so that sweet never buffers whole traces in memory under load.
+**User Story:** As an operator, I want cross-service distributed tail sampling delegated to external collectors, so that sweet never buffers whole multi-service traces in memory under load.
 
-**Source:** R5 §3.2 Requirement T9 (out-of-process constraint is permanent).
+**Source:** R5 §3.2 Requirement T9 (out-of-process constraint is permanent); harmonized with Component W local single-hop exit promotion (W3).
 
 #### Acceptance Criteria
 
-1. Tail sampling SHALL be out of scope in-process (it requires all spans of a trace on one collector instance and buffers whole traces in memory) and SHALL be delegated to an external collector in V2 deployments
+1. Cross-service distributed tail sampling SHALL be out of scope in-process (it requires all spans of a trace on one collector instance and buffers whole traces in memory) and SHALL be delegated to an external collector in V2 deployments
+2. Local single-hop tail-biased exit promotion on a request's already-live `WideEventSlot` (Requirement W3) SHALL NOT buffer additional spans or cross-request trace state and SHALL remain strictly bounded by per-core `SlotPool[WideEventSlot]` capacity
 
 ### Requirement T10: Subscriber-Gated Heavy Tracing and Loopback Suppression
 
@@ -285,46 +295,170 @@ The spec supersedes master-spec Req 24's eight bullets (Req 24 becomes a pointer
 
 #### Acceptance Criteria
 
-1. EVERY NDJSON record emitted through the logging pipeline — log events AND sampled span exports (T7.1) — SHALL carry a `schema_version` field whose value identifies the wire format version of that record
+1. EVERY NDJSON record emitted through the logging pipeline — log events, sampled span exports (T7.1), AND canonical wide events (W1) — SHALL carry a `schema_version` field whose value identifies the wire format version of that record
 2. WHEN the NDJSON record format evolves within a schema version, THE change SHALL be additive-only: new fields MAY be added; existing fields SHALL NOT be renamed, repurposed, or removed
 3. WHEN a field is deprecated, THE framework SHALL continue emitting it unchanged for a documented deprecation window (minimum one minor release cycle) before removal; removal of a previously emitted field SHALL require a `schema_version` bump
 4. WHEN the NDJSON wire format changes (including `schema_version` increments and deprecation announcements), THE change SHALL be release-noted per the Release & Compatibility policy: per-release changelog entry, migration notes, and upgrade guide
 5. THE `schema_version` field SHALL be the first field considered by the serializer when rendering a record, so ingest pipelines can dispatch on it before interpreting the rest of the payload
 
+### Requirement W1: Canonical Arbitrarily-Wide Structured Request Events (`WideEvent`)
+
+**User Story:** As an engineer or coding agent debugging a production anomaly, I want one rich, canonical structured event emitted per completed request instead of scattered log lines, so that all request, transport, auth, database, cache, memory, and outcome context is correlated in a single zero-alloc record.
+
+**Source:** Majors, Fong-Jones & Miranda (*Observability Engineering*, Ch. 5–7); [request-lifecycle-perf.md](../sweet-api-framework/request-lifecycle-perf.md) Stage 10; Constitution v3.2.0 Principles II, V, XIV.
+
+#### Acceptance Criteria
+
+1. AT request edge, THE framework SHALL initialize ONE bounded `WideEventSlot` drawn from a core-local fixed `SlotPool[WideEventSlot]` (configurable `wide_event_max_bytes`, default 2 KiB or 4 KiB `[design]`) and attach its handle to `RequestContext.wide_event` with zero heap allocations (`INV-W1`)
+2. EVERY pipeline stage SHALL append structured key-value context into that single `WideEventSlot` in place, covering at minimum: `schema_version`, `event_kind` (`"wide"`), `transport` (`h1|h2|h3|ws|sse`), `op_id` (from `CanonicalOpIR`, or bounded unmatched sentinel before routing), `build_fingerprint`, `code_digest`, `trace_id`, `span_id`, `parent_span_id`, `core_id`, `conn_slot`, `stream_id`, auth `principal_id` and `tenant_id` (redacted per `CanonicalOpIR` `@secret` bitmap), `park_count`, `db_query_count`, `db_total_us`, `pool_wait_us`, `cache_hit`, `retry_count`, `bytes_in`, `bytes_out`, `arena_peak_bytes`, `outcome_exit` (`Ok|Fail|Abort`), `error_tag`, `http_status`, `total_duration_us`, `sli_eligible`, `sli_good`, `sample_rate`, and bounded custom app-attached context fields
+3. WHEN a request parks on async I/O (`PendingSlot`, Law L6), THE `WideEventSlot` handle SHALL travel inside `PendingSlot` rather than `RequestArena`, so `RequestArena` resets immediately before parking while the wide event survives across parks and increments `park_count` (`INV-W2`)
+4. AT request completion (on the single shared completion path covering `Ok`, `Fail`, and `Abort`, BEFORE `RequestArena` reset per `INV-M2`/`INV-M7`), THE framework SHALL evaluate the exit sampling gate (W3) and, if kept, flush ONE canonical NDJSON wide event into the core's SPSC ring (`INV-L1..L6`), copying all dynamic bytes into the ring slot and never borrowing `RequestArena` pointers (`INV-W2`)
+5. WHEN custom fields exceed `wide_event_max_bytes`, THE `WideEventSlot` SHALL truncate deterministically (marking `wide_event_truncated: true` and incrementing `sweet_wide_events_truncated_total`) without heap allocation, panic, or request failure
+6. WHEN the core SPSC ring is full, THE flush path SHALL drop the wide event, increment `sweet_wide_events_dropped_total`, release the `WideEventSlot`, and NEVER block or raise on the request thread (`INV-W5`)
+
+### Requirement W2: Reconciling High-Cardinality Debugging vs. `CardinalityGuard`
+
+**User Story:** As a platform operator and developer, I want an explicit architectural boundary between low-cardinality Prometheus metrics and high-cardinality wide events, so that dashboards stay bounded while unknown-unknown production bugs remain debuggable without pre-declared labels.
+
+**Source:** Majors et al. (*Observability Engineering*, Ch. 2, 5, 8); R5 §3.2 M8; [operation-ir.md](../sweet-api-framework/operation-ir.md) §3.2–3.3.
+
+#### Acceptance Criteria
+
+1. THE Prometheus / `CoreMetrics` subsystem SHALL remain strictly low-cardinality and comptime-bounded via `CardinalityGuard` (M8: default 512 series cap per metric; no `user_id`, `tenant_id`, raw paths, `request_id`, or `trace_id` labels)
+2. THE canonical `WideEvent` subsystem SHALL explicitly support **high-cardinality, high-dimensionality** fields (`user_id`, `tenant_id`, `request_id`, `sql_plan_hash`, `peer_asn`, `build_sha`, `stream_id`, `feature_flags`, custom business keys) so engineers and coding agents can slice arbitrary combinations to diagnose unknown-unknowns without pre-declaring metric labels or dashboards
+3. HIGH-CARDINALITY wide-event fields SHALL be bounded per event by `wide_event_max_bytes` and governed by `CanonicalOpIR` `@secret` redaction bitmaps before ring copy (`INV-W3`), NEVER by series-cardinality caps
+4. NO field marked `@secret` in `CanonicalOpIR` (`SchemaNode` or `OperationSpec`) SHALL ever be written unredacted into a `WideEventSlot` or copied into an SPSC ring slot, regardless of subscriber attachment (`INV-W3`, harmonizing with T10.1)
+
+### Requirement W3: Zero-Alloc Consistent Dynamic Tail-Biased Target-Rate Sampling
+
+**User Story:** As an operator running high-throughput services, I want 100% of errors, aborts, and slow outliers preserved while baseline traffic is dynamically target-rate sampled per endpoint with exact weighting, so that telemetry cost stays bounded without losing rare failures or distorting aggregates.
+
+**Source:** Majors et al. (*Observability Engineering*, Ch. 17); R5 §3.2 T6 & T9.
+
+#### Acceptance Criteria
+
+1. THE framework SHALL preserve deterministic head-based consistent sampling on `trace_id` low bits (T6) and propagate `Upstream-Sample-Rate` across hops so child spans remain consistent across services
+2. AT `WideEvent` exit (zero extra RAM, zero cross-request buffering), THE framework SHALL apply local single-hop tail-biased promotion with `sample_rate = 1` (100% kept) whenever ANY of the following hold:
+   - `http_status >= 500`
+   - `outcome_exit == Abort`
+   - `error_tag` indicates `Fail(Defect)` or reactor stall
+   - `total_duration_us > op_slow_threshold_us` (derived from `OperationSpec` p99 SLO threshold or global `wide_events.slow_threshold_ms` default)
+3. FOR non-promoted baseline traffic (`2xx` and fast `4xx`), THE framework SHALL apply per-key target-rate dynamic sampling keyed on `(op_id, status_class)` using a core-local sliding-window request counter (plain integer arithmetic, zero locks, zero heap allocations) so high-volume endpoints (e.g., healthchecks) sample down (e.g., `1:1000`) while low-volume endpoints remain at `1:1`
+4. EVERY emitted `WideEvent` SHALL stamp the exact integer `sample_rate` (`>= 1`) under which it was kept (`1` for tail-promoted anomalies; the active integer dynamic rate for baseline traffic), enabling downstream queries and `sweet analyze` to reconstruct unbiased totals, error rates, and latency distributions (`INV-W4`)
+5. WHEN `Upstream-Sample-Rate` is present on an inbound head-sampled request and no local tail promotion overrides it, THE stamped `sample_rate` SHALL reflect the consistent effective rate without double-counting
+
+### Requirement W4: Offline Core Analysis Loop & Dimension-Diffing (`sweet analyze`)
+
+**User Story:** As a developer or coding agent investigating a tail-latency spike or error burst, I want an offline pure-Mojo CLI analyzer that ranks every wide-event dimension by divergence between baseline and anomaly cohorts, so that root-cause dimensions surface automatically without runtime worker overhead.
+
+**Source:** Majors et al. (*Observability Engineering*, Ch. 8 "BubbleUp"); Constitution v3.2.0 Principles VII (pure Mojo) & XIV (AX).
+
+#### Acceptance Criteria
+
+1. THE framework SHALL ship an offline pure-Mojo CLI command `sweet analyze <wide-events.ndjson> --baseline "<expr>" --anomaly "<expr>"` that operates strictly on recorded NDJSON wide-event streams with zero runtime cost on worker cores
+2. THE analyzer SHALL compute BubbleUp-style ranked dimension divergence across ALL keys present in the wide events (categorical distribution divergence such as Total Variation Distance / Jensen-Shannon divergence; numeric quantile/range shift), weighting every event by its stamped `sample_rate` (`INV-W4`)
+3. THE analyzer SHALL emit deterministic, machine-readable JSON (and an optional human-readable summary table) listing for each ranked dimension: key name, divergence score, baseline top values/distribution, anomaly top values/distribution, cohort weighted event counts, and `schema_version` compatibility diagnostics
+4. `sweet analyze` SHALL remain completely inert (no network I/O, no server boot, no database access) per Constitution Principle XIV and SHALL reject malformed or unsupported `schema_version` records explicitly
+
+### Requirement W5: Event-Driven SLO Classification & Burn-Rate Support
+
+**User Story:** As an SRE or service owner, I want every wide event to carry deterministic SLI eligibility and goodness flags derived from `OperationSpec` SLO budgets, so that error budgets and burn rates are computed directly from request events rather than coarse time-bucketed metrics.
+
+**Source:** Majors et al. (*Observability Engineering*, Ch. 12–13); [operation-ir.md](../sweet-api-framework/operation-ir.md) §3.3.
+
+#### Acceptance Criteria
+
+1. `OperationSpec` in `CanonicalOpIR` MAY declare an SLO budget (`slo_latency_us`, `slo_eligible_statuses` / `slo_good_statuses`, `slo_target` e.g. `0.999`); when omitted, declared defaults apply (explicit knob per Constitution Principle VI)
+2. AT `WideEvent` completion, THE framework SHALL deterministically compute and stamp `sli_eligible: Bool` and `sli_good: Bool` directly from the operation's `CanonicalOpIR` SLO budget, `http_status`, `outcome_exit`, and `total_duration_us` with zero heap allocations
+3. `sweet analyze` (and external NDJSON consumers) SHALL be able to compute exact event-based SLI ratios and multi-window burn rates directly from emitted wide events by weighting each event by `sample_rate`: `good_events = Σ(sample_rate where sli_eligible && sli_good)` and `eligible_events = Σ(sample_rate where sli_eligible)`
+
+### Requirement W6: Observability-Driven Development (ODD) & Wide-Event Verification
+
+**User Story:** As a framework developer and service author, I want wide-event instrumentation, `@secret` redaction, sampling weighting, and SLI classification verified in automated tests and CI gates, so that observability stays coupled to feature correctness rather than bolted on after an incident.
+
+**Source:** Majors et al. (*Observability Engineering*, Ch. 14); Constitution v3.2.0 Principles XI, XIV.
+
+#### Acceptance Criteria
+
+1. THE test harness SHALL support in-memory wide-event capture on the single completion path so unit and integration tests can assert emitted `WideEvent` keys, `sli_eligible`/`sli_good` classification, `outcome_exit`, and `sample_rate` for any operation without starting external collectors
+2. THE property test suite SHALL verify `INV-W1..W5` (zero heap allocations, no `RequestArena` pointer escapes across immediate arena reuse or `PendingSlot` park, `@secret` redaction before ring copy, exact `sample_rate` stamping and 100% anomaly promotion, non-blocking drop-and-count on ring saturation)
+3. THE CI allocation-counting regression gate (M10.3) SHALL run with `WideEvent` assembly and dynamic tail-biased sampling enabled on the reference workload and verify **0 heap allocations** on the hot path
+
+## Operational Use Cases (Cockburn Format)
+
+### Use Case UC-OBS-1: Diagnosing an Unknown-Unknown p99.9 Regression via `WideEvent` + `sweet analyze`
+
+- **Primary Actor:** On-call engineer or coding agent (AX workflow).
+- **Goal in Context:** Isolate the root-cause dimension(s) behind an unexpected p99.9 latency regression on `orders.create` without having pre-declared Prometheus labels for the culprit attribute.
+- **Preconditions:** Service runs with Component W enabled (W1–W5); NDJSON wide events are drained to local file or collector sink; `orders.create` declares `slo_latency_us = 50000` (`50 ms`) in `CanonicalOpIR`.
+- **Minimal Guarantees:** Production worker cores pay zero extra heap allocations and zero locks; `@secret` fields remain redacted in all captured events; baseline traffic stays rate-bounded while 100% of `> 50 ms` outliers are retained with `sample_rate = 1`.
+- **Main Success Scenario:**
+  1. Prometheus alert fires on `sweet_http_request_duration_seconds` p99.9 breach or event-driven SLO burn rate.
+  2. Actor selects the recent NDJSON wide-event slice and runs `sweet analyze events.ndjson --baseline "op_id=orders.create AND sli_good=true" --anomaly "op_id=orders.create AND total_duration_us>50000" --json`.
+  3. `sweet analyze` weights every record by `sample_rate`, diffs distributions across all wide-event keys (`tenant_id`, `build_fingerprint`, `core_id`, `park_count`, `db_query_count`, `db_total_us`, `pool_wait_us`, `sql_plan_hash`, `feature_flags`, etc.), and returns ranked divergence scores.
+  4. Top-ranked dimensions immediately reveal e.g. `tenant_id="acme-corp"` (94% of anomaly cohort vs 0.4% of baseline) paired with `pool_wait_us > 42000` and `db_query_count = 14`.
+  5. Actor correlates the exact `trace_id` and `code_digest` from the anomaly cohort to fix the query/pool contention and adds an ODD regression assertion (W6.1) covering `db_query_count` and `sli_good`.
+- **Extensions:**
+  - *2a. Ring saturation occurred during the incident:* `sweet analyze` flags `sweet_wide_events_dropped_total` metadata / gap notice; because anomalies were promoted at `sample_rate = 1` and baseline traffic was dynamically throttled, anomaly visibility degrades gracefully rather than vanishing.
+  - *3a. Malformed or mixed `schema_version` lines exist in the input file:* `sweet analyze` reports explicit `schema_version` diagnostics and skips malformed lines without crashing.
+  - *4a. Anomaly is an unmapped `5xx` / `Abort(Defect)`:* Actor filters `--anomaly "outcome_exit=Abort OR http_status>=500"`, inspecting `error_tag` and `build_fingerprint` (sanitized on wire per RFC 9457, full diagnostic in wide event).
+
+### Use Case UC-OBS-2: Operating Under Wide-Event / Span Ring Saturation Without Hot-Path Stalls
+
+- **Primary Actor:** Worker core reactor loop (under sustained traffic burst or slow sink backpressure).
+- **Goal in Context:** Complete HTTP/H2/H3/WS/SSE requests within latency and memory budgets even when the Flusher core or downstream log sink falls behind.
+- **Preconditions:** Worker core has fixed-capacity `SlotPool[WideEventSlot]` and bounded SPSC `WideEvent_Ring` / `Span_Ring` (`INV-M8`).
+- **Minimal Guarantees:** Request processing never blocks, never allocates from the global heap, never leaks a `WideEventSlot` or `RequestArena` block, and always records accurate drop counts in `CoreMetrics`.
+- **Main Success Scenario:**
+  1. Downstream sink stalls (e.g., slow disk or full pipe), causing the Flusher core to stop draining the per-core SPSC ring.
+  2. Worker core completes a request on the single shared completion path, evaluates the exit sampling gate (W3), and attempts a non-blocking SPSC push into the ring.
+  3. Ring reports full; worker core does NOT spin or wait — it increments `sweet_wide_events_dropped_total` (plain core-local add, 1–2 ns `[est.]`), releases the `WideEventSlot` back to `SlotPool[WideEventSlot]`, and proceeds to reset `RequestArena` (`INV-M2`, `INV-M7`).
+  4. Admin `/metrics` scrape surfaces the rising `sweet_wide_events_dropped_total` and `sweet_log_queue_depth` gauges immediately for operator alerting (M9).
+  5. When the sink recovers, the Flusher drains the ring and normal wide-event emission resumes automatically with zero restart or state corruption.
+- **Extensions:**
+  - *1a. `SlotPool[WideEventSlot]` is exhausted at request edge (concurrent parked requests exceed pool cap):* Worker sets `RequestContext.wide_event` to a null/sentinel handle, increments `sweet_wide_events_dropped_total`, and serves the request normally without blocking or allocating.
+  - *2a. Request aborts via peer disconnect or deadline timeout:* Shared completion path runs identical release-and-drop logic; zero slot leaks (`INV-M7`, `INV-W5`).
+
 ## Non-Functional Requirements
 
 ### Performance
 
-1. THE metric record path SHALL complete a counter add in 1–2 ns [est., core-private; R5 §3.2 Component M]
-2. THE traceparent parse SHALL complete in 20–40 ns [est., R5 E7] with zero allocations on any input (INV-T2)
-3. THE scrape render SHALL complete in < 1 ms for 10k series [est., R5 E6]; full scrape < 5 ms at target registry size
-4. THE subscriber-gated tier cost SHALL be zero when no subscriber is attached [design, R8b F-L6]
+1. THE metric record path SHALL complete a counter add in 1–2 ns `[est., core-private; R5 §3.2 Component M]`
+2. THE traceparent parse SHALL complete in 20–40 ns `[est., R5 E7]` with zero allocations on any input (INV-T2)
+3. THE scrape render SHALL complete in < 1 ms for 10k series `[est., R5 E6]`; full scrape < 5 ms at target registry size
+4. THE subscriber-gated tier cost SHALL be zero when no subscriber is attached `[design, R8b F-L6]`
+5. THE `WideEventSlot` field append path SHALL execute in < 15 ns per fixed-field write `[est.]` with **0 heap allocations** `[design]` (`INV-W1`)
+6. THE dynamic tail-biased exit sampler SHALL execute in < 25 ns `[est.]` using core-local plain integer sliding-window counters with zero locks and **0 heap allocations** `[design]`
 
 ### Reliability
 
 1. THE seqlock snapshot SHALL never block the hot path longer than the bounded retry budget; skipped cores SHALL be counted (P-M4)
-2. THE metrics/tracing subsystems SHALL degrade by dropping-and-counting, never by blocking or raising into the request path (INV-T5)
+2. THE metrics/tracing/wide-event subsystems SHALL degrade by dropping-and-counting, never by blocking or raising into the request path (`INV-T5`, `INV-W5`)
 
 ### Security
 
 1. THE /metrics endpoint SHALL live on the admin plane (network segregation assumed; TLS is a non-goal in V1)
 2. Metric labels SHALL never carry user-controlled raw values (M8.3)
+3. `WideEvent` fields marked `@secret` in `CanonicalOpIR` SHALL be redacted before ring copy (`INV-W3`); arbitrary custom keys SHALL be bounded by `wide_event_max_bytes` to prevent memory or log-flood amplification
 
 ### Compatibility
 
-1. THE implementation SHALL compile with Mojo 1.2.0 stable under the ratified pin (constitution Principle I; DR-01)
+1. THE implementation SHALL compile with Mojo 1.2.0 stable under the ratified pin (Constitution v3.2.0 Principle I; DR-01), subject to the S1 stability hold (`mojo-stability.md`)
 2. THE exposition format SHALL be Prometheus text (OpenMetrics-compatible), parseable by standard tooling
 3. THE trace context SHALL conform to W3C Trace Context (traceparent) including the Level 2 validation rules
+4. THE `WideEvent` NDJSON wire format SHALL obey T11 (`schema_version` first, additive-only evolution, deprecation windows)
 
 ### Maintainability
 
 1. THE registry series-count CI test (M10.4) SHALL run on every registry change
 2. The profiling surface (design.md Component P) SHALL be dev/CI-first; production use of the sampling tier is governed by its documented overhead budget (A8b-9.3)
+3. Wide-event schemas and SLI budgets SHALL derive solely from `CanonicalOpIR` (Law L2, zero shadow manifests)
 
 ## Evidence & Traceability
 
 - **Primary source:** `docs/research/05-observability.md` §3.2 (full metrics + tracing spec draft: M1–M10, T1–T9, Component M/T, ownership table, INV-M1..M4, INV-T1..T5, P-M1..P-M4, P-T1..P-T5, non-goals); §3.1 (logger invariants INV-L1..L6 — normative for the ring machinery this spec reuses; logger amendments live in the enhancement spec, not here).
 - **Refinements merged (mandatory with N2 per R10 §3.0):** R8a §3.6.1–.5 → M4.3, M8.4, M11, T10.3; R8b F-L6 / §4 principle 6 → T10.1–T10.2; R8b A8b-9 → design.md Component P (Profiling); M10.3–M10.4 (DR-22).
 - **Synthesis decisions:** DR-09 (new spec; Req 24 becomes pointer — the pointer edit itself is MERGE-B), DR-22 (profiling surface), DR-23 (benchmark methodology gates referenced by M10), DR-28 (OTLP V2 + trigger; tail sampling out-of-process).
-- **Cross-references:** observability risk R-08 (cardinality) is R10 §7 risk 11 with M8 as mitigation; shutdown flush behavior (rings drained within the `flush` budget) is owned by the sweet-lifecycle spec.
-- **Amended:** stress-test D4 / owner-ratified 2026-11-28 — added Requirement T11 (NDJSON stream schema versioning: `schema_version` on every log and sampled-span record; additive-only evolution with deprecation windows; release-noted wire-format changes per the Release & Compatibility policy, stress-test D6).
+- **Cross-references:** observability risk R-08 (cardinality) is R10 §7 risk 11 with M8 as mitigation; shutdown flush behavior (rings drained within the `flush` budget) is owned by the sweet-lifecycle spec; `CanonicalOpIR` (`operation-ir.md` §3.2–3.3) supplies `op_id`, `@secret` redaction bitmaps, `build_fingerprint`, `code_digest`, and SLO budgets; `request-lifecycle-perf.md` Stage 7 & Stage 10 govern `PendingSlot` park survival and wide-event exit emission.
+- **Amended (2026-11-28):** stress-test D4 / owner-ratified 2026-11-28 — added Requirement T11 (NDJSON stream schema versioning: `schema_version` on every log and sampled-span record; additive-only evolution with deprecation windows; release-noted wire-format changes per the Release & Compatibility policy, stress-test D6).
+- **Amended (2026-12-13):** Integrated *Observability Engineering* (Charity Majors, Liz Fong-Jones & George Miranda — Ch. 2, 5–8, 12–14, 17) as Component W (`W1–W6`, `INV-W1..W5`, `UC-OBS-1`, `UC-OBS-2`), preserving 100% of existing `M1–M11`, `T1–T11`, `Component P`, `INV-M1..M4`, `INV-T1..T5`, `INV-L1..L6`, and `CardinalityGuard` contracts under Constitution v3.2.0 and S1 hold.

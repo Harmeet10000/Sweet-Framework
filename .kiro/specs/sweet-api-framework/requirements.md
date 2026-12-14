@@ -2,7 +2,7 @@
 
 ## Introduction
 
-Sweet is a batteries-included Mojo framework built around typed operations. A developer or agent should see each operation's inputs, success, expected failures, required ports and ownership costs before running it. The [design](design.md) defines how these compose. The [roadmap](implementation-roadmap.md) defines workloads and release gates. Targets here describe intended behavior.
+Sweet is a batteries-included Mojo framework built around typed operations governed by [Sweet Engineering Philosophy](philosophy.md) and ONE [Canonical Operation IR](operation-ir.md). A developer or agent should see each operation's inputs, success, closed expected failures, required ports, transport kind (`Unary | ServerStream | Duplex`), and ownership costs before running it. The [design](design.md) defines how these compose. The [roadmap](implementation-roadmap.md) defines workloads and release gates. Targets here describe intended behavior.
 [S1](mojo-stability.md) and Req 27 take precedence over implementation instructions.
 [Decision N1](native-migration.md) and Req 26 govern every package, optional feature and fallback.
 
@@ -112,13 +112,13 @@ Sweet is a batteries-included Mojo framework built around typed operations. A de
 
 #### Acceptance Criteria
 
-1. Each operation SHALL declare its success type, closed set of expected error tags and required ports. The hot path uses a single typed Result channel. Legacy raises convert at the adapter.
-2. A result SHALL carry exactly one active alternative, including for move-only values.
-3. Each expected failure SHALL carry a stable tag and bounded typed details. Do not expose arbitrary exception text.
-4. Map transforms only success. Preserve the identity and composition laws.
-5. and_then skips its callback on failure and preserves all unhandled error tags and port requirements.
-6. Middleware SHALL add its own possible failures. Recovery removes only the tags it actually handles.
-7. The build SHALL reject a public failure without a mapper. Apply the closest scoped mapping once, then global fallback for unmatched failures.
+1. Each operation SHALL declare its success type `A`, closed set of expected error tags `E`, and required ports `R` in ONE `OperationSpec` ([operation-ir.md](operation-ir.md)). The hot path uses a closed three-exit `Outcome[A, E]` (`Ok(A) | Fail(E) | Abort(AbortCause)`). Legacy raises convert at the adapter.
+2. `Outcome[A, E]` SHALL store a single tag and in-place active alternative, including for move-only values (`OUT-1`, `OUT-2`). Dual-`Optional` `Result` layouts permitting empty or simultaneous payloads are prohibited.
+3. Each expected failure SHALL carry a stable tag, RFC 9457 Problem Details mapping (`application/problem+json`), and bounded typed details (validation echoes capped at 4 KiB). Do not expose arbitrary exception text, stack traces, or `cause` in production.
+4. Map transforms only `Ok(A)`. Preserve the identity and composition laws.
+5. `and_then` skips its callback on `Fail(E)` or `Abort` and preserves all unhandled error tags and port requirements.
+6. Middleware SHALL add its own possible failures. Recovery (`.recover()`) removes only the `Fail(E)` tags it actually handles and SHALL NEVER swallow `Abort` (cancellation, timeout, shedding, or defect; `OUT-4`).
+7. `AppPlan.freeze()` SHALL reject any public failure tag without a mapper (`SW201`) and any operation attaching more than one body-consuming `FromRequest` extractor (`SW202`). Apply the closest scoped mapping once, then global fallback for unmatched failures.
 8. NotFound maps to HTTP 404.
 9. BadRequest maps to HTTP 400.
 10. Unauthorized maps to HTTP 401 with the configured challenge.
@@ -421,3 +421,15 @@ A contributor must be able to tell which tasks may start without relying on a re
 2. Hold implementation on any missing marker or unknown edge. Keep the existing bootstrap available for observation. Continue independent specification and external formal work.
 3. Record the affected tasks, exact upstream evidence and compatible locked build before resuming. A successful compile or clean warning scan alone SHALL NOT reopen work.
 4. Keep the [protocol transition](execution-model.md) independent of sockets, framework handlers and any future coroutine integration.
+
+### Requirement 28: Unified Multi-Protocol Transports & Single-Source Lowering
+
+**User Story:** As a backend architect, I want one typed operation declaration to serve HTTP/1.1, HTTP/2, HTTP/3, WebSocket, and SSE without duplicated schemas, shadow manifests, or L1i cache blowups at 500+ routes.
+
+#### Acceptance Criteria
+
+1. ALL routes, schemas, error mappings, provider edges, OpenAPI 3.1 projections, AX semantic graphs, and derived verification obligations SHALL lower from ONE `CanonicalOpIR` frozen by `AppPlan.freeze()` ([operation-ir.md](operation-ir.md)).
+2. `Unary` operations SHALL dispatch identically across HTTP/1.1, [HTTP/2](../sweet-http2/requirements.md), and [HTTP/3](../sweet-http3/requirements.md) with zero handler changes.
+3. `ServerStream` operations SHALL stream wire-agnostically as [SSE](../sweet-sse/requirements.md) over HTTP/1.1 chunked, HTTP/2 `DATA`, and HTTP/3 `DATA` with zero idle-connection CPU spin (`EPOLLOUT` disarm + `TimerWheel` keep-alive).
+4. `Duplex` operations SHALL serve [WebSocket](../sweet-websocket/requirements.md) over HTTP/1.1 Upgrade (RFC 6455), HTTP/2 Extended CONNECT (RFC 8441), and HTTP/3 Extended CONNECT (RFC 9220) with pre-buffer size rejection (`1009`), fused SIMD unmask+UTF-8 validation, and format-once shared broadcast slabs.
+5. Lowering SHALL apply **Profile-Stratified Hybrid Lowering** (compact `.rodata` descriptor tables + permanently L1i-resident `< 4 KiB` SIMD codec core + selective `@hot`/PGO specialization within a hard `.text.sweet.hot` 2 MiB HugePage budget) and **Detached-Arena `PendingSlot` Compaction** (resetting the 64 KiB `RequestArena` before parking on any I/O wait).

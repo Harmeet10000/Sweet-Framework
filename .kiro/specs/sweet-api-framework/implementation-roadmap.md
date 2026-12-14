@@ -50,11 +50,7 @@ is recorded as passing by this choice.
 * **G-PG-PIPE and SP-4.** Honor the ORM pipeline and task journal gates before batching
   across failure boundaries or narrowing the durability window. Client HTTP/1.1 pipelining
   follows a working bounded client and stays opt-in.
-* Revisit Flare at H2/H3 planning. Gate Mojo H2 on G-H2 and Mojo H3 on G-QUIC.
-  WebSocket/SSE, new dialects, alternate brokers, distributed job stores, OTLP, native
-  async, SIMD, NUMA placement and compiler passes each need their own evidence.
-  No scheduled rewrite or mandatory Seastar dependency. Honor the broker promotion
-  trigger in tasks Req 14 and DR-03's V1 gateway exclusion.
+* Revisit Flare at H2/H3 planning (design-study reference per DR-02). Dedicated protocol specifications now govern [HTTP/2](../sweet-http2/design.md) (gated on `G-H2` + `TlsProvider` / `h2c`), [HTTP/3](../sweet-http3/design.md) (gated on `G-QUIC` + pure-Mojo TLS 1.3/AEAD Wycheproof/CAVP audit), [WebSocket](../sweet-websocket/design.md), and [SSE](../sweet-sse/design.md). New dialects, alternate brokers, distributed job stores, OTLP, native async, SIMD, NUMA placement, eBPF steering, and compiler passes each need their own evidence under [philosophy.md](philosophy.md) Tier-0 vs Tier-1 gates. No scheduled rewrite or mandatory Seastar dependency. Honor the broker promotion trigger in tasks Req 14 and DR-03's V1 gateway exclusion.
 
 ## Agent experience gates
 
@@ -105,13 +101,7 @@ serialization, enabled telemetry and framework error paths. Track application an
 runtime use separately and report end-to-end totals. Compare process RSS with the memory
 ledger. Pooled reservation and active slices of that same pool count once.
 
-**Dispatch and build cost.** Compare a direct handwritten route, compact segment index
-and optional unrolled specialization at 1, 10, 100 and 1,000 routes. Include late hits,
-shared prefixes, misses, method mismatch and uniform versus skewed traffic. Record clean
-build time, one-handler edit time, peak compiler RSS, executable text size, branch and
-instruction-cache misses where available. Keep the simplest implementation meeting the
-target. Reject a faster microbenchmark if full-load p99 or compile/edit cost regresses
-without an explicit measured tradeoff.
+**Dispatch, L1i frontend & parked-I/O cost.** Compare a direct handwritten route, hybrid `.rodata` MPH + flat-radix index, Profile-Stratified Hybrid Lowering (Tier-A L1i-resident `< 4 KiB` descriptor core + Tier-B selective `@hot` specialization packed into a 2 MiB HugePage `.text.sweet.hot`), and full monomorphization at **1, 10, 100, 500, and 1,000 routes** (each with a 5-field schema + auth). Include late hits, shared prefixes, misses, method mismatch and uniform versus skewed traffic. Record clean build time, one-handler edit time, peak compiler RSS, `.text.sweet.hot` size, L1i/µop-cache/BTB/iTLB misses via `perf stat`, and 10,000-concurrent parked `PendingSlot` worker RSS (`B-IR-1..B-IR-4` in [operation-ir.md](operation-ir.md)). Keep the simplest implementation meeting the target. Reject a faster microbenchmark if full-load p99, 500-route L1i behavior, or compile/edit cost regresses without an explicit measured tradeoff.
 
 **DX and AX.** From a clean checkout add one route, replace its repository in a test,
 then remove a provider and introduce an unmapped error. Require one declaration, zero

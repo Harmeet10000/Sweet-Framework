@@ -48,8 +48,8 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 3. WHEN a struct has a validation schema, THE Validator SHALL expose validation through the typed schema
 4. THE Validator SHALL defer @validate and other custom decorators under [S1](../sweet-api-framework/mojo-stability.md)
 5. THE Validator SHALL support explicit schema definition using typed schema values
-6. WHEN validation code is generated, THE Validator SHALL measure code size and share cold error formatting
-7. THE Validator SHALL eliminate dead code for unused validation paths
+6. WHEN validation code is generated, THE Validator SHALL enforce a two-tier code-size gate (`< 4 KiB` `.text.sweet.hot` fast-path nucleus verified by CI ELF symbol inspection, spilling cold validators and RFC 9457 error formatting to `.text.sweet.cold`) and bound `max_schema_fields` at `4096` (`SW213`)
+7. THE Validator SHALL eliminate dead code and unreferenced domain tables (YAML/TOML, HTML/XSS, SQL, E.164 phone, CLDR locale) for unused validation paths
 8. THE Validator SHALL provide compile-time errors for invalid constraint combinations
 9. THE Validator SHALL support validation schema composition and inheritance
 10. Invalid field combinations SHALL fail before serving. Each codec SHALL expose the same accepted input types and constraints to the generated schema
@@ -66,9 +66,9 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 4. THE Validator SHALL support strip_whitespace option to remove leading/trailing whitespace before validation
 5. THE Validator SHALL support to_lower and to_upper transformations applied before validation
 6. THE Validator SHALL reuse known byte length on ASCII strings
-7. THE Validator SHALL prepare patterns before serving and bound matching work
-8. WHEN pattern validation fails, THE Validator SHALL include the regex pattern in the error message
-9. THE Validator SHALL count Unicode grapheme clusters for accurate character counting
+7. THE Validator SHALL compile `pattern` constraints at `AppPlan.freeze()` into linear-time $O(n)$ Thompson NFA / bounded lazy DFA state machines (`max_dfa_bytes = 64 KiB`), rejecting backtracking constructs (lookaround, backreferences) with `SW211` and checking `max_bytes` / `max_length` before regex execution
+8. WHEN pattern validation fails, THE Validator SHALL include the declared schema pattern (never the rejected input string) in the error metadata
+9. THE Validator SHALL enforce `max_bytes` preflight, reject embedded NUL (`\x00`/`\u0000`) and unpaired UTF-16 surrogates in text fields by default, reject Trojan-Source bidirectional control characters (`U+202A..U+202E`, `U+2066..U+2069`) in identifiers/keys/emails/URLs, count Unicode scalar values (code points) by default for `min_length`/`max_length`, and provide opt-in `min_graphemes`/`max_graphemes` (UAX #29) and `unicode_norm="NFC"` constraints
 10. THE Validator SHALL provide predefined patterns for common formats (alphanumeric, slug, identifier)
 
 ### Requirement 3: Numeric Constraint Validation
@@ -81,10 +81,10 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 2. THE Validator SHALL support ge (greater than or equal) constraint for numeric fields
 3. THE Validator SHALL support lt (less than) constraint for numeric fields
 4. THE Validator SHALL support le (less than or equal) constraint for numeric fields
-5. THE Validator SHALL support multiple_of constraint to validate divisibility
-6. THE Validator SHALL support finite constraint to reject infinity and NaN for floating-point types
-7. THE Validator SHALL support allow_inf_nan option to explicitly permit infinity and NaN
-8. THE Validator SHALL validate numeric constraints for Int8, Int16, Int32, Int64, Float32, Float64, and Decimal types
+5. THE Validator SHALL support multiple_of constraint to validate divisibility using exact integer or scaled `Decimal128` arithmetic rather than lossy IEEE-754 `fmod`
+6. THE Validator SHALL enforce `finite` (`allow_inf_nan = False`) by default to reject infinity and NaN for floating-point types, and wire JSON parsing SHALL unconditionally reject non-RFC 8259 bare `NaN`, `Infinity`, and `-Infinity` tokens
+7. THE Validator SHALL support `allow_inf_nan` option on non-JSON native/string inputs to explicitly permit infinity and NaN when required by compatibility mode
+8. THE Validator SHALL validate numeric constraints for Int8, Int16, Int32, Int64, Float32, Float64, and fixed 128-bit `Decimal128` (`<= 38` digits, zero heap allocation, `abs(exponent) <= 1024`), capping raw numeric token length (`<= 64` bytes scalar, `<= 128` bytes decimal) prior to conversion and isolating cold `BigDecimal` (`max_digits <= 1024`) to explicit compatibility schemas
 9. WHEN multiple numeric constraints conflict, THE Compile_Time_Generator SHALL produce an error
 10. THE Validator SHALL optimize range checks using branchless comparison when possible
 
@@ -100,7 +100,7 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 4. THE Validator SHALL validate total email length (maximum 320 characters)
 5. THE Validator SHALL reject emails with consecutive dots in local part
 6. THE Validator SHALL reject emails with leading/trailing dots in local part
-7. THE Validator SHALL support DNS validation mode to verify domain existence (optional)
+7. THE Validator SHALL isolate optional DNS domain-existence verification strictly as an explicit nonblocking external port under Requirement 37 (disabled by default; never executed during synchronous structural validation)
 8. THE Validator SHALL support strict mode that rejects IP address literals in domain part
 9. WHEN email validation fails, THE Validator SHALL provide specific reason (invalid local part, invalid domain, DNS lookup failed)
 10. THE Validator SHALL use SIMD-accelerated parsing for email validation when available
@@ -118,7 +118,7 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 5. THE Validator SHALL validate percent-encoding correctness in URLs
 6. THE Validator SHALL support host_required option to reject URLs without authority
 7. THE Validator SHALL support tld_required option to require top-level domain in host
-8. THE Validator SHALL parse and validate IPv4 and IPv6 address literals in URLs
+8. THE Validator SHALL parse and validate IPv4 and IPv6 address literals in URLs and support an `ssrf_safe` option rejecting loopback, link-local (`169.254.0.0/16`), RFC 1918 private, CGNAT (`100.64.0.0/10`), IPv6 ULA (`fc00::/7`), IPv4-mapped IPv6 (`::ffff:0:0/96`), and embedded userinfo (`user:pass@host`) credentials
 9. WHEN URL validation fails, THE Validator SHALL provide specific component that failed validation
 10. THE Validator SHALL normalize URLs by removing default ports (80 for http, 443 for https) before validation
 
@@ -170,7 +170,7 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 6. THE Validator SHALL support coercion from Int to String
 7. THE Validator SHALL support coercion from Bool to String ("true"/"false")
 8. THE Validator SHALL provide strict mode where type coercion is disabled entirely
-9. WHEN coercion fails, THE Validator SHALL provide error message with expected type and received value
+9. WHEN coercion fails, THE Validator SHALL provide error message with expected type and received wire type tag (omitting raw supplied values by default)
 10. FOR ALL successful coercions, the coerced value SHALL satisfy the target type's constraints
 
 ### Requirement 9: Collection Validation
@@ -203,7 +203,7 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 5. THE Validator SHALL accumulate errors from all nested levels
 6. THE Validator SHALL support forward references for circular struct definitions
 7. THE Validator SHALL detect infinite recursion in self-referential structs and limit depth
-8. THE Validator SHALL provide max_depth constraint to prevent deep nesting attacks
+8. THE Validator SHALL enforce `max_depth` (wire default `32`, configurable up to `64`) and a unified per-request `max_visited_nodes` budget (default `4096`) shared across nested structs, collections, Smart Union branches, and `AliasChoices` probes to prevent amplification attacks
 9. WHEN nested validation fails at multiple levels, THE Error_Accumulator SHALL collect errors up to the configured limit
 10. FOR ALL nested structs, validation SHALL complete in depth-first order
 
@@ -218,11 +218,11 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 3. WHEN validation fails for all variants, THE Validator SHALL return errors from all attempted validations
 4. THE Validator SHALL support Union[Int, String, None] for multi-type fields
 5. THE Validator SHALL support discriminated unions with a type field determining the variant
-6. THE Validator SHALL optimize discriminated union validation by checking discriminator field first
-7. THE Validator SHALL support smart union validation using the pinned valid-field count, exactness and tie rules. Preserve an exact string in Int | String
+6. THE Validator SHALL optimize discriminated union validation via Pass-0 `8 B TapeSlot` structural sibling jumps so both leading and RFC 8259 out-of-order discriminator keys resolve in $O(1)$ without DOM allocation or re-parsing
+7. THE Validator SHALL support smart union validation in `.text.sweet.cold` using the pinned valid-field count, exactness, and tie rules under the shared `max_visited_nodes` budget. Preserve an exact string in Int | String
 8. THE Validator SHALL provide union_mode constraint to control validation strategy (smart, left_to_right)
 9. WHEN discriminator field is missing or invalid in discriminated union, THE Validator SHALL reject with specific error
-10. FOR ALL union validations, variant selection SHALL be deterministic and documented
+10. FOR ALL union validations, variant selection SHALL be deterministic, and if any union variant carries `@secret` (or `CreditCard`), contagious `@secret` taint SHALL suppress value and length hints across all failed sibling branch errors
 
 ### Requirement 12: Custom Validator Functions
 
@@ -270,9 +270,9 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 4. WHEN a required field is missing, THE Validator SHALL return RequiredFieldError
 5. THE Validator SHALL support exclude_none option to omit None values during serialization
 6. THE Validator SHALL support exclude_unset option to omit fields that were not provided in input
-7. THE Validator SHALL track field set state to distinguish None from missing
+7. THE Validator SHALL track `seen_fields` and `fields_set` state via stack/struct-inline `InlineBitSet[ceildiv(N, 64)]` (`0` heap allocations, supporting `> 64` fields seamlessly up to `max_schema_fields = 4096`, `SW213`) to distinguish None from missing
 8. THE Validator SHALL support forbid extra fields mode to reject unknown fields
-9. THE Validator SHALL support allow mode to retain unknown fields in typed extra storage and dumps
+9. THE Validator SHALL default wire schemas to `ignore` (`forbid` recommended for auth/settings) and bound explicit `allow` mode with `max_extra_fields` (default `32`), per-process seeded hash keys, rejection of poison/internal keys (`__proto__`, `constructor`, `prototype`, leading `_`, or names colliding with `@computed_field`s), and mandatory `INV-M5` deep-copy promotion on `PendingSlot` escape (`SW106`)
 10. THE Validator SHALL support ignore mode to omit unknown fields. Strip is a Sweet alias
 
 ### Requirement 15: Error Accumulation and Reporting
@@ -282,15 +282,15 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 #### Acceptance Criteria
 
 1. THE Validator SHALL accumulate errors up to both count and byte limits, then mark the report truncated
-2. THE Validator SHALL return a Result with a validated value or bounded ValidationReport
-3. THE ValidationError SHALL contain field path, stable code and safe message. Omit supplied values and secrets
-4. THE Validator SHALL format error paths using dot notation (e.g., "user.address.city")
+2. THE Validator SHALL return a linear `Outcome[T, ValidationReport]` (`OUT-1..OUT-5`, `SW204`) with a validated value or bounded `ValidationReport`
+3. THE ValidationError SHALL use a **structurally value-blind** layout containing compact field-ordinal path, stable `SW2xx`/constraint code, `received_wire_kind`, and safe constraint metadata—with zero fields capable of storing raw supplied values or echoing request bodies
+4. THE Validator SHALL format error paths lazily on the cold `422` rendering path using dot notation (e.g., "user.address.city")
 5. THE Validator SHALL format array index errors (e.g., "items[2].price")
 6. THE Validator SHALL support custom error messages for constraints
 7. THE Validator SHALL support message templates with safe constraint metadata only
-8. THE Validator SHALL limit error accumulation to prevent DoS from excessive errors (default 100 errors or 4 KiB of rendered details, whichever comes first)
-9. THE Pretty_Printer SHALL format validation errors in human-readable and JSON formats
-10. FOR ALL validation runs, the error list SHALL be deterministically ordered by field path
+8. THE Validator SHALL limit error accumulation to prevent DoS from excessive errors (default `32` errors or `4 KiB` of rendered Problem Details, whichever comes first)
+9. THE Pretty_Printer SHALL format validation errors in human-readable and RFC 9457 JSON formats without echoing raw request payloads
+10. FOR ALL validation runs, the error list SHALL be deterministically ordered by canonical field-ordinal / index path
 
 ### Requirement 16: JSON Parsing and Validation
 
@@ -300,8 +300,8 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 
 1. THE Parser SHALL parse JSON into a scoped, budgeted representation or directly into declared fields
 2. THE Validator SHALL validate fields against the declared schema
-3. THE Parser SHALL detect and reject malformed JSON before validation
-4. THE Parser SHALL use the framework JSON adapter and enforce byte, nesting and collection limits
+3. THE Parser SHALL detect and reject malformed JSON, unpaired UTF-16 surrogates, bare `NaN`/`Infinity`, unpermitted `\u0000`, and—in the Sweet wire profile—both post-unescape duplicate object keys (`"a"` and `"\u0061"`) and alias-vs-name / multi-`AliasChoices` canonical-field collisions (`422 duplicate_key`) via `seen_fields`
+4. THE Parser SHALL use a Pass-0 bounded `8 B TapeSlot` structural scan in `RequestArena` (`max_visited_nodes = 4096`) and enforce byte, nesting (`max_depth = 32`), number-length, and collection limits before invoking hooks
 5. THE Parser SHALL support parsing from String, StringSpan and scoped byte spans
 6. THE Parser SHALL handle JSON null values by setting Optional fields to None
 7. THE Parser SHALL validate JSON types match expected field types before coercion
@@ -317,8 +317,8 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 
 1. THE Parser SHALL parse YAML strings into untyped intermediate representation
 2. THE Validator SHALL validate YAML data against struct schema using the same logic as JSON
-3. THE Parser SHALL support YAML-specific features (anchors, aliases, multi-line strings)
-4. THE Parser SHALL handle YAML's flexible type system (implicit booleans, numbers, null)
+3. THE Parser SHALL support YAML anchors, aliases, and multi-line strings while rejecting cyclic anchors and enforcing `max_alias_expansion_ratio = 8×` input bytes (`max_expanded_nodes = 10,000`) to prevent billion-laughs DoS
+4. THE Parser SHALL enforce YAML 1.2 Core Schema typing (`true`/`false` booleans only—never coercing bare YAML 1.1 `yes`/`no`/`on`/`off`/`NO` tokens into booleans)
 5. THE Parser SHALL reject ambiguous YAML constructs in strict mode
 6. THE Parser SHALL support YAML 1.2 specification
 7. THE Parser SHALL detect and reject malformed YAML before validation
@@ -373,7 +373,7 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 5. THE Security_Validator SHALL reject paths with null bytes
 6. THE Security_Validator SHALL reject paths with trailing spaces or dots (Windows-specific attacks)
 7. THE Security_Validator SHALL validate file extensions against an allowlist
-8. THE Security_Validator SHALL resolve symlinks and validate resolved paths
+8. THE Security_Validator SHALL confine file access using a pinned root directory descriptor (`openat2` `RESOLVE_BENEATH` on Linux, or `O_DIRECTORY | O_CLOEXEC` + `O_NOFOLLOW | O_NONBLOCK`) and verify `fstat` `S_ISREG` before reading to eliminate symlink TOCTOU races and named-pipe (FIFO) hangs
 9. WHEN path traversal is detected, THE Security_Validator SHALL reject with specific component that violated constraints
 10. FOR ALL validated paths, access SHALL be confined to intended directory tree
 
@@ -595,10 +595,10 @@ In the Pydantic Settings profile, use [S1–S5](design.md#settings) for source p
 1. THE Validator SHALL parse and validate YAML config files
 2. THE Validator SHALL parse and validate TOML config files
 3. THE Validator SHALL parse and validate JSON config files
-4. THE Validator SHALL provide environment variable substitution in config files
+4. THE Validator SHALL provide opt-in **single-pass, non-recursive** `${VAR}` environment variable substitution in structural config files (never re-scanning expanded values, never running on `.env` or `secrets_dir` values, and propagating `@secret` taint from referenced secret sources)
 5. THE Validator SHALL validate environment variable values match expected types
-6. THE Validator SHALL support nested config validation with section inheritance
-7. THE Validator SHALL provide config merging from multiple sources (file, env vars, CLI args)
+6. THE Validator SHALL support nested config validation using schema-guided top-down `env_nested_delimiter` resolution and reject schemas at `AppPlan.freeze()` (`SW212`) when a field or alias containing `env_nested_delimiter` creates a prefix collision with a nested sub-model path
+7. THE Validator SHALL provide config merging from multiple sources (file, env vars, `secrets_dir` pinned via `RESOLVE_BENEATH` + `S_ISREG` + `64 KiB` cap, CLI args)
 8. THE Validator SHALL validate config at application startup before initialization
 9. WHEN config validation fails, return a redacted typed failure. Only an explicit command entry point may print it and exit nonzero
 10. FOR ALL config files, validation SHALL produce type-safe config structs
@@ -687,7 +687,7 @@ In the Pydantic Settings profile, use [S1–S5](design.md#settings) for source p
 7. THE Validator SHALL validate postal codes according to country format
 8. THE Validator SHALL support locale-aware string comparison for uniqueness checks
 9. WHEN locale is not provided, THE Validator SHALL use default locale (en_US)
-10. FOR ALL locale-aware validations, behavior SHALL match ICU locale rules
+10. FOR ALL locale-aware validations, behavior SHALL match CLDR locale rules via zero-C++-dependency static tables in an opt-in dead-strippable cold module (`SW301` forbids runtime `libicu` linkage under `N1`)
 
 ### Requirement 39: Performance Benchmarking
 
@@ -748,7 +748,7 @@ In the Pydantic Settings profile, use [S1–S5](design.md#settings) for source p
 
 1. THE Validator SHALL support error message templates with i18n placeholders
 2. THE Validator SHALL load error messages from locale-specific resource files
-3. THE Validator SHALL interpolate field names, values, and constraints into localized messages
+3. THE Validator SHALL interpolate field names, received wire type tags, and safe constraint bounds (never raw supplied input values) into localized messages
 4. THE Validator SHALL provide default English error messages when locale is unavailable
 5. THE Validator SHALL support developer-provided custom error message translations
 6. THE Validator SHALL format numbers and dates in error messages according to locale
@@ -820,8 +820,8 @@ In the Pydantic Settings profile, use [S1–S5](design.md#settings) for source p
 4. THE Validator SHALL redact sensitive field values in JSON Schema generation
 5. THE Validator SHALL preserve sensitive field validation behavior while redacting values
 6. THE Validator SHALL show [REDACTED] for sensitive fields in errors
-7. THE Validator SHALL support partial redaction (show first/last N characters)
-8. THE Validator SHALL support hash-based anonymization for sensitive fields in logs
+7. THE Validator SHALL disable partial redaction by default and forbid prefix/suffix exposure on `@secret` values shorter than `24` bytes (or `4 × visible_chars`)
+8. THE Validator SHALL support keyed-HMAC (never unkeyed hash) anonymization for non-secret PII correlation in logs when explicitly configured
 9. THE Validator SHALL provide audit trail for when sensitive fields were accessed during validation
 10. FOR ALL sensitive fields, actual values SHALL never appear in logs or error messages
 
@@ -831,16 +831,16 @@ In the Pydantic Settings profile, use [S1–S5](design.md#settings) for source p
 
 #### Acceptance Criteria
 
-1. THE Validator SHALL support validation result caching with configurable TTL
-2. THE Validator SHALL use input hash as cache key
-3. THE Validator SHALL return cached result when input hash matches
+1. THE Validator SHALL support optional core-local (`INV-M3`) validation result memoization with configurable TTL strictly for pure schemas
+2. THE Validator SHALL use a per-process seeded hash (`rapidhash`/`SipHash`) over `(schema_structural_digest, input_bytes)` as cache key
+3. THE Validator SHALL return an arena/owned copy of the cached result when both hash and exact input bytes match (never trusting hash equality alone)
 4. THE Validator SHALL invalidate cache when validation schema changes
-5. THE Validator SHALL support cache size limits with LRU eviction
+5. THE Validator SHALL enforce fixed bounded slot capacity (`INV-M8`) with O(1) eviction (unbounded `Dict` caches are forbidden)
 6. THE Validator SHALL provide cache statistics (hit rate, miss rate, evictions)
-7. THE Validator SHALL support cache bypass for validations with side effects
-8. THE Validator SHALL support per-request cache to deduplicate identical validations
-9. WHEN validation includes async validators, THE Validator SHALL cache only after all async operations complete
-10. FOR ALL cached validations, results SHALL be identical to non-cached execution
+7. THE Validator SHALL reject enabling validation caching at `AppPlan.freeze()` (`SW214`) on any schema containing `@secret` / `CreditCard` fields (preventing timing oracles), `Validation_Context` dependencies (preventing cross-tenant auth bypass), temporal constraints (`gt_now`/`lt_now`), mutable `default_factory` hooks, or async validators
+8. THE Validator SHALL support per-request deduplication within the owning `RequestArena`
+9. THE Validator SHALL never share validation cache lines mutably across reactor cores (`INV-M3`)
+10. FOR ALL cached validations, results SHALL be observationally identical to fresh execution
 
 ### Requirement 48: Validation Middleware for Sweet
 
@@ -905,6 +905,15 @@ Use one schema for settings and application data. Require explicit source author
 
 Track the [pinned public surface](../../../verification/differential/pydantic/surface.json) and [implementation sequence](tasks.md). Expand the inventory for submodules and documented interactions. Block a complete parity claim on any unreviewed difference, missing negative control or skipped mandatory provider. Upstream upgrades require a separate versioned diff of behavior, diagnostics, defaults and schemas.
 
+### Requirement 54 · Phase 0 Security and Production Hardening
+
+1. **Duplicate-Key & Alias-Collision Defense:** In the Sweet wire profile, `seen_fields` (`InlineBitSet[ceildiv(N, 64)]`) SHALL reject both post-unescape duplicate JSON keys and canonical-field collisions (`alias` + `field_name` or multiple `AliasChoices` targeting the same `field_ordinal`) with `422 duplicate_key`.
+2. **Linear-Time Regex Guarantee (`SW211`):** Every `pattern` constraint SHALL compile at `AppPlan.freeze()` to a backtracking-free Thompson NFA / bounded lazy DFA (`max_dfa_bytes = 64 KiB`); lookaround and backreferences SHALL fail freeze (`SW211`), and `max_bytes`/`max_length` SHALL run before regex matching.
+3. **Numeric & `Decimal128` Bounds:** Wire JSON SHALL reject bare `NaN`/`Infinity`/`-Infinity` per RFC 8259; `Decimal` SHALL default to fixed 128-bit `Decimal128` (`<= 38` digits, zero heap allocation), with raw numeric tokens bounded (`<= 64 B` scalar, `<= 128 B` decimal) before conversion.
+4. **Unified Amplification Budget:** Nested structs, collections, Smart Union branches, and `AliasChoices` probes SHALL share a single monotonic `max_visited_nodes` budget (default `4096`, `max_depth = 32`); YAML config loading SHALL reject cyclic anchors, cap alias expansion at `8×` input bytes, and enforce YAML 1.2 Core Schema booleans.
+5. **Value-Blind Diagnostics & Contagious `@secret` Taint:** `ValidationError` and RFC 9457 `422` responses SHALL never store or echo raw supplied values or request bodies; unions containing any `@secret` variant SHALL suppress candidate length/value hints across all sibling branch errors; `SettingsSnapshot` SHALL redact `@secret` leaves across all debug, dump, CLI `--help`, and boot-failure surfaces.
+6. **`secrets_dir` & `env_nested_delimiter` Safety (`SW212`):** `secrets_dir` reads SHALL use a pinned directory descriptor (`RESOLVE_BENEATH` / `O_NOFOLLOW | O_NONBLOCK`) verifying `S_ISREG` and `max_secret_file_bytes = 64 KiB`; `AppPlan.freeze()` SHALL reject ambiguous `env_nested_delimiter` field/prefix collisions (`SW212`).
+
 ## Non-Functional Requirements
 
 ### Performance
@@ -915,33 +924,33 @@ to decide whether a specialization ships.
 
 1. THE Validator SHALL achieve validation throughput of 1M+ simple validations per second per core
 2. THE Validator SHALL add less than 50 microseconds overhead to JSON parsing for typical requests
-3. THE Validator SHALL generate validation code with zero runtime allocation for constraint checks
+3. THE Validator SHALL generate validation code with zero runtime allocation for constraint checks and keep the Tier-A fast-path nucleus `< 4 KiB` in `.text.sweet.hot`
 4. Report SIMD speedup against the same scalar workload, including short strings and error paths
 5. THE Validator SHALL compile validation schemas in less than 100ms per schema
-6. THE Validator SHALL support validation of 10K+ field structs with sub-millisecond latency
+6. THE Validator SHALL support validation of structs up to `max_schema_fields = 4096` (`InlineBitSet[ceildiv(N, 64)]`, `SW213`) with sub-millisecond latency and zero heap bitmask allocation
 7. THE Validator SHALL achieve zero-copy validation for 90% of string operations
-8. THE Validator SHALL limit memory usage to O(input_size) for all validation operations
+8. THE Validator SHALL limit memory usage to O(input_size) bounded by `RequestArena` and `max_visited_nodes` for all validation operations
 
 ### Scalability
 
-1. THE Validator SHALL validate deeply nested structures up to 100 levels deep
-2. THE Validator SHALL validate collections with 1M+ elements without stack overflow
-3. THE Validator SHALL support 10K+ validation schemas loaded simultaneously
-4. THE Validator SHALL scale linearly with number of fields in parallel validation scenarios
+1. THE Validator SHALL validate nested structures up to `max_depth = 32` by default on wire routes (configurable up to `64` / `100` for trusted offline schemas) without stack overflow
+2. THE Validator SHALL validate collections within configured `max_bytes` and `max_length` budgets without stack overflow
+3. THE Validator SHALL support 10K+ validation schemas loaded simultaneously via `Ref:Rain` structural deduplication
+4. THE Validator SHALL scale linearly across shared-nothing reactor cores (`INV-M3`) with zero cross-core mutable state
 
 ### Security
 
 1. THE Validator SHALL enforce declared input constraints. Downstream consumers remain responsible for context-specific encoding, parameter binding and authorization
 2. THE Validator SHALL validate all external inputs before use in security-critical operations
-3. THE Validator SHALL provide constant-time comparison for sensitive fields to prevent timing attacks
-4. THE Validator SHALL sanitize all error messages to prevent information leakage
-5. THE Validator SHALL limit recursion depth and input size to prevent DoS attacks
-6. THE Validator SHALL validate UTF-8 encoding correctness to prevent encoding attacks
+3. THE Validator SHALL enforce constant-time comparison (`ct_eq`, `SW205`) for `Secret[T]` fields and zeroize secret bytes on `PendingSlot` release
+4. THE Validator SHALL use structurally value-blind `ValidationError` records (never echoing supplied values or request bodies) and contagious `@secret` union taint to prevent information leakage
+5. THE Validator SHALL enforce preflight byte, depth (`32`), `max_visited_nodes` (`4096`), `max_extra_fields` (`32`), regex DFA (`SW211`), and YAML alias-expansion (`8×`) limits to prevent CPU and memory DoS attacks
+6. THE Validator SHALL validate strict RFC 3629 scalar UTF-8 correctness (rejecting lone surrogates and overlong encodings), reject embedded NUL bytes in text fields by default, and block Trojan-Source bidi controls in identifiers and wire keys
 
 ### Reliability
 
 1. THE Validator SHALL provide deterministic validation results for identical inputs
-2. THE Validator SHALL never crash on invalid input (all errors returned as Result types)
+2. THE Validator SHALL never crash or panic on invalid input (all validation failures returned via linear `Outcome[T, ValidationReport]`, `OUT-1..OUT-5`)
 3. THE Validator SHALL validate error-free through compiler static analysis where possible
 4. THE Validator SHALL provide comprehensive error messages for all validation failures
 5. THE Validator SHALL maintain backward compatibility for validation schema serialization format

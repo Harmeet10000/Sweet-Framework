@@ -1,13 +1,11 @@
 # Sweet operation and runtime design
 
-**Current work.** Follow [S1](mojo-stability.md) and the [worker execution model](execution-model.md).
+**Current work.** Follow [S1](mojo-stability.md), [philosophy](philosophy.md), [Canonical Operation IR](operation-ir.md), and the [worker execution model](execution-model.md).
 This design specifies behavior while implementation waits for stable APIs. The compiled
 example below is historical feasibility evidence. Its `Variant`, `isa` and numeric
 dependencies fail admission. Leave the representation undecided.
 
-**Decision, 2026-12-12.** Make the operation the unit of composition, testing and discovery.
-Build its wiring once. Execute simple operations as direct calls. Only work that actually
-waits for I/O needs a resumable state and a completion slot.
+**Decision, 2026-12-12 (unified 2026-12-13).** Make ONE canonical `OperationSpec` + `SchemaNode` IR ([operation-ir.md](operation-ir.md)) the single source of truth for routing, validation, serialization, error mapping, DI, OpenAPI 3.1, AX discovery, and derived verification obligations across all five transports (`HTTP/1.1`, [HTTP/2](../sweet-http2/design.md), [HTTP/3](../sweet-http3/design.md), [WebSocket](../sweet-websocket/design.md), and [SSE](../sweet-sse/design.md)). Build and freeze wiring once via `AppPlan.freeze()`, materialize core-private `!Send` state per worker (Actix-web model), execute simple operations directly, and detach 64 KiB `RequestArena`s into 256-byte `PendingSlot`s before parking on I/O.
 
 ## One endpoint from declaration to test
 
@@ -121,49 +119,31 @@ or hidden globals in application code are outside what this type contract can pr
 
 ## How a declaration becomes hot code
 
-1. At build time normalize method, path segments, named captures, ordered middleware,
-   port edges, result codecs, failure mappings and budgets into one immutable operation
-   table. Derive validation, OpenAPI, JSON Schema, typed client metadata, route labels,
-   provider waves, test fixtures and the inspection view from it. Require explicit stable
-   operation IDs. Dense runtime indices are local to a build and never durable IDs.
-2. A fluent builder is setup syntax. A runtime string cannot become a compile-time
-   constant by calling build. Use typed declarations for static routes, and a validated
-   boot constructor over the same frozen format when specialization is unavailable.
-   The public handler stays the same. No runtime plugin mutations after start.
-3. Compile a compact segment index with shared literal prefixes and numbered capture
-   offsets into the request target. Match the most specific **complete path** first,
-   comparing literal, nonempty parameter, then terminal wildcard at each segment.
-   A dead literal branch may fall back to a complete parameter match. Reject ambiguous
-   shapes for the same method, duplicate capture names and nonterminal wildcards.
-   Select method from that path's method set. Emit 405 plus Allow for disallowed known
-   methods ([RFC 9110 §15.5.6](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.5.6)).
-   Never fall back to a less specific route after method or validation failure.
-4. Split raw path from query first. Match delimiters before decoding, preserve case and
-   trailing slash, validate escapes, decode a capture once into bounded storage if needed.
-   Reject encoded separators and NUL in path segments by default. All consumers including
-   auth use the same normalized route and captures. No per-request capture dictionary.
-5. Use direct calls inside the selected operation. Share cold code for error rendering,
-   schemas and metrics. A fully unrolled table may still compare every route on a miss.
-   Compare it to the compact index using the [roadmap gate](implementation-roadmap.md).
-   Do not promise constant-time dispatch or identical code size across route sets.
+See [operation-ir.md](operation-ir.md) for the normative `CanonicalOpIR`, `Outcome[A, E]`, `AppPlan.freeze()`, and Profile-Stratified Hybrid Lowering contracts.
+
+1. **Single-source build-time freeze (`AppPlan.freeze()`):** Normalize method, path segments, named captures, `FromRequestParts` metadata extractors, at-most-one `FromRequest` body consumer (Axum single-body law), Sucrose static field-usage bitmask (Elysia v2: skip query/cookie/body work when unread), ordered middleware, `FromRef`-narrow port edges, `Ref:Rain`-deduplicated `SchemaNode`s (`structural_digest` separated from `doc_digest`), `Exact Mirror` output projections, RFC 9457 Problem Details error mappings, and budgets into ONE immutable `AppPlan`. Derive runtime dispatch, validation, OpenAPI 3.1, JSON Schema, typed client metadata, `CardinalityGuard` route labels, provider waves, test fixtures, AX `semantic-graph.v1.json`, and capability-derived verification obligations from it. Require explicit stable operation IDs. Dense runtime indices are local to a build and never durable IDs.
+2. **Pre-handler contract ergonomics & per-worker `!Send` materialization:** A fluent builder is setup syntax (preferring Elysia v2's contract-before-handler readability). `AppPlan.freeze()` validates the whole graph once; `Runtime.start()` materializes core-private `!Send` `RuntimeContext` instances per worker (Actix-web model) — zero `Arc`, zero cross-core locks on the hot path. No runtime plugin mutations after start.
+3. **Hybrid `.rodata` Router (Static MPH + Flat DFS Radix):** Partition exact static routes into a `.rodata` Minimal Perfect Hash (or length-bucketed SWAR switch) for O(1) dispatch, and parameterized/wildcard routes into a **pointer-free, DFS-packed flat `Array[CompactNode]`** (16 bytes/node = 4 nodes/cache line, `UInt16` child offsets). Match the most specific **complete path** first (literal > nonempty parameter > terminal wildcard). Reject ambiguous shapes, duplicate capture names, and nonterminal wildcards at freeze time (`SW203`). Select method via bitmask; emit `405` + `Allow` for disallowed known methods ([RFC 9110 §15.5.6](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.5.6)). Never fall back to a less specific route after method or validation failure.
+4. **Zero-Dict Captures & SWAR Header Indexing:** Split raw path from query first. Store captures as bounded `(offset: UInt16, len: UInt16)` spans on the stack; decode numeric params via SWAR straight into registers. Index the ~32 hot RFC headers (`Host`, `Content-Length`, `Authorization`, `Content-Type`, `Traceparent`, `Cookie`, `Last-Event-ID`, `Upgrade`, etc.) during framing via 8-byte SWAR lowercase masks into a fixed 32-slot array + `UInt32` presence bitmask (1-cycle L1 read, zero `Dict`). Reject encoded separators and NUL in path segments by default.
+5. **Profile-Stratified Hybrid Lowering & 2 MiB HugePage Packing (L1i / µop-Cache / iTLB Defense):** Do NOT blindly monomorphize 500–1,000 routes into 4–12 MiB of `.text` (which thrashes the 32 KiB L1i, µop-cache, BTB, and iTLB).
+   - **Tier-A Default (all routes):** Lower `SchemaNode` validation, fused single-pass validate-while-parse JSON decoding, `Exact Mirror` projection, and serialization into compact `.rodata` descriptor tables executed by ONE permanently L1i-resident (`< 4 KiB`) SIMD/SWAR core.
+   - **Tier-B Selective Specialization:** Specialize top-K `@hot` or PGO/BOLT-identified routes into direct machine code with pre-baked `.rodata` HTTP header & JSON fragments within a hard `.text.sweet.hot` size budget (default ≤ 1.5 MiB).
+   - **Cold Outlining & HugePage Packing:** Mark RFC 9457 error formatting, schema diagnostics, and slow paths `@noinline` (`.text.sweet.cold`), and pack `.text.sweet.hot` onto a single **2 MiB HugePage** (`MADV_HUGEPAGE`, 1 iTLB entry).
+   - Compare direct, compact-index, and stratified lowering at 1–1,000 routes under the [roadmap gate](implementation-roadmap.md).
 
 ## Ownership through a request
 
-Each worker owns one Mojo reactor, connection state, incremental scalar HTTP parsers,
-receive buffers, bounded request slots, a timer wheel, write queues and counters.
-The Linux epoll adapter reports readiness. The connection advances after an actual
-read or write. The optional direct io_uring adapter owns submitted operations until
-retirement. Both implement the [N1 contracts](native-migration.md) and run the same
-partial-read, short-write and cancellation scenarios. Limit platform calls to private
-Mojo modules. Keep HTTP, typed JSON, DNS and error handling independent of the OS ABI.
+Each worker owns one Mojo reactor, SoA connection tables (**64-byte cache-line-aligned `HotConnMeta`** separate from `ColdConnState`), incremental sans-I/O protocol engines (HTTP/1.1, [HTTP/2](../sweet-http2/design.md), [HTTP/3](../sweet-http3/design.md), [WebSocket](../sweet-websocket/design.md), [SSE](../sweet-sse/design.md)), receive slabs, a core-local `BlockPool` & `SlotPool`, a 256-byte `PendingSlot` pool, a core-local intrusive `TimerWheel` with lazy `IdleDeadline`, 128-byte headroom TX slabs, core-local cached `Date:` slab, and `CoreMetrics`.
+The Tier-0 Linux `epoll` adapter uses optimistic inline `send()` + 3-cycle keep-alive drain to minimize syscalls. The Tier-1 `io_uring` adapter uses `SINGLE_ISSUER | DEFER_TASKRUN | COOP_TASKRUN`, direct-to-fixed-file multishot accept (`IORING_FILE_INDEX_ALLOC`), multishot `recv` with provided buffer rings (`RECVSEND_BUNDLE`), tick-coalesced submission, `SEND_ZC` for large/broadcast slabs, and optional `SO_ATTACH_REUSEPORT_EBPF` symmetric RSS + QUIC SCID steering. Both implement [N1 contracts](native-migration.md) and share identical sans-I/O transition semantics.
 
 | Stage | Live owner | At interruption or failure |
 |---|---|---|
-| Receive and frame | Connection retains parser state and unread suffix across reads | Close on ambiguous framing. Return input buffers after the last consumer |
-| Route and validate | Request borrows input and uses capped scratch | Reject before handler. Drain a framed body within limits or close |
-| Acquire and run | Scope registers cleanup after each successful acquisition | Stop new children, revoke waiters, join borrowers, run cleanup in reverse |
-| Encode and commit | Worker write pool owns bytes before submission | Before commit send at most one safe response. After commit terminate the stream |
-| Complete | Runner records one terminal result, copies telemetry, resets once | Late completions release only resources they own |
+| Receive and frame | Connection retains sans-I/O codec state and unread suffix across reads; SWAR known-header bitmask + LUT framing | Close on ambiguous framing before allocating. Return input slabs after last consumer |
+| Parts (`FromRequestParts`) | Request borrows input views (`StringSpan`) and uses capped `RequestArena` scratch; Sucrose mask skips unread parts | Reject (401/403/422) before buffering or decoding body; drain framed body within limits or close |
+| Body (`FromRequest`, ≤ 1) | Single-consumer fused validate-while-parse into target struct; unescaped strings stay zero-copy `StringSpan` | Reject with bounded RFC 9457 `422` (echo ≤ 4 KiB) or `413` before handler runs |
+| Acquire, Park & Run | Scope registers reverse cleanup; **before parking on I/O, compact surviving owned args into a 256 B `PendingSlot` and reset the 64 KiB `RequestArena` immediately** (Law 6); read-only DB ops may direct-transcode PG binary → TX slab | `Abort` unwinds entered stages in reverse (never swallowed by `.recover()`); `PendingSlot.release(reason)` runs once via generational `Waker(slot, gen)` |
+| Encode and commit | Write payload into 128 B headroom TX slab (`Exact Mirror` filter, budget checked *during* write), prepend H1/H2/H3/WS framing backwards (or 2-entry `iovec` for shared broadcast slabs) | Before first sent byte, emit at most one pre-baked `.rodata` fallback if writable. After commit terminate stream |
+| Complete | Runner records one terminal `Outcome`, updates plain-add `CoreMetrics`, copies 128 B log/span slot, resets once | Late completions verify `(slot, gen)` and release only kernel/pool storage they own |
 
 A request ending and an I/O operation retiring are distinct events. Use a worker-local
 (slot, generation) for each waiter. An old completion checks the generation before
@@ -238,6 +218,4 @@ the actual backend and reason. A diff flags new OS requirements or lost capabili
 
 ## Design limits
 
-The [original design](history/design.md) retains detailed WebSocket, SSE and future
-optimization sketches. Its sample code, property numbers and alternate algorithms are
-historical. Package requirements and [active gates](tasks.md) govern implementation.
+The [original design](history/design.md) retains historical sketches from `2efae77`. Its WebSocket and SSE drafts are now superseded by the dedicated, Constitution-v3.2.0-compliant protocol specifications: [sweet-http2](../sweet-http2/design.md), [sweet-http3](../sweet-http3/design.md), [sweet-websocket](../sweet-websocket/design.md), and [sweet-sse](../sweet-sse/design.md). Its sample code, property numbers, and stale 0.26 syntax are retired. Package requirements, [philosophy.md](philosophy.md), [operation-ir.md](operation-ir.md), and [active gates](tasks.md) govern implementation.

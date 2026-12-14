@@ -74,114 +74,181 @@ graph TB
 ```mermaid
 sequenceDiagram
     participant Core as Owning Core
-    participant Runner as Request Runner (owner)
-    participant Arena as Request_Arena
-    participant Pool as Block_Pool
+    participant Runner as Request Runner (owner, ASAP-pinned)
+    participant Arena as Request_Arena (arena_id, epoch)
+    participant Pool as Block_Pool (out-of-band UInt32 stack)
     participant Ring as Provided_Buffer_Ring
 
-    Core->>Runner: request accepted
-    Runner->>Arena: create (acquire base block from Pool)
+    Core->>Runner: request accepted (Pin Arena + ReceiveSlab leases)
+    Runner->>Arena: init lazy (0 blocks until first alloc; color_off = (idx & 7)*64)
     Runner->>Runner: run pipeline (parse → route → handler → serialize)
-    alt success / error / cancel
-        Runner->>Arena: completion path (identical for all three)
-        Arena->>Arena: run Cleanup_Handlers in reverse order
-        Arena->>Arena: epoch += 1
-        Arena->>Pool: release surplus blocks
-        Arena->>Arena: offset = 0
+    alt park on async DB / HTTP / Timer I/O (Law L6)
+        Runner->>Runner: compact ParkSafe state (<= 256 B) into Pending_Slot (SW106/SW210)
+        Runner->>Arena: immediate reset BEFORE wait (0 pinned blocks while parked)
     end
-    Runner->>Ring: return consumed buffers (buf_ring_add + advance)
+    alt success / error / cancel
+        Runner->>Arena: completion path (identical for all three; borrowers == 0)
+        Arena->>Arena: latch Resetting + epoch += 1 (pre-cleanup fence)
+        Arena->>Arena: run Cleanup_Handlers in reverse order (no re-entry)
+        Arena->>Arena: if secret_dirty_end > 0, compiler-fenced wipe [0..secret_dirty_end)
+        Arena->>Pool: release surplus blocks (out-of-band index push)
+        Arena->>Arena: offset = color_off, clear Resetting & Secret_Taint
+    end
+    Runner->>Ring: return consumed buffers (return_buf == has_buf + RELEASE tail)
     Note over Ring: ring buffers are never freed while the ring exists
 ```
 
-Cancellation mid-handler reuses the identical completion path: partially submitted io_uring writes use pool/connection-tier buffers and complete safely; response buffers return only after the original terminal completion and any buffer-release notifications. The cancel acknowledgement may arrive first. See [the completion model](../experiments/README.md) and master Req 20.9.
+Cancellation mid-handler reuses the identical completion path: partially submitted io_uring writes use pool/connection-tier buffers and complete safely; response buffers return only after the original terminal completion and all `IORING_CQE_F_NOTIF` zero-copy release notifications (`inflight_sqes == 0 and pending_zc_notifs == 0`). An `IORING_OP_ASYNC_CANCEL` acknowledgement may arrive first and NEVER releases target storage. See [the completion model](../experiments/README.md) and master Req 20.9.
 
 ## Components and Interfaces
 
-### Block Pool
+### Block Pool (Flat Worker-Prefaulted Slab + Out-of-Band Index Free List)
 
 Per-core, fixed-shape, free-list object cache (Bonwick slab / mimalloc theap precedent). Not `Copyable`; not movable across cores.
 
+- **Worker-Local First-Touch & `PROT_NONE` Bookends:** Each worker thread — *after* `sched_setaffinity` pins it to its physical core — `mmap`s one 2 MiB-aligned contiguous slab flanked on both ends by 4 KiB `PROT_NONE` guard pages and pre-faults every page once before socket admission opens. Under Linux's default local-first-touch policy, this achieves socket-local NUMA physical page placement in V1 without `mbind`, gets 2 MiB dTLB coverage without runtime THP compaction stalls, and eliminates minor page faults on the hot path.
+- **Out-of-Band `UInt32` Free-List Stack:** Free-list indices live in a separate metadata array (`free_stack: InlineArray/SlabArray[UInt32]`) rather than intrusive `next` pointers inside free 64 KiB data blocks, making free-list pointer corruption exploits structurally impossible.
+- **64-Byte Base Alignment, L1d Set-Coloring & `SIMD_Tail_Pad`:** Every 64 KiB `Block` is 64-byte base-aligned, starts usable bump storage at `color_offset(block_idx) = (block_idx & 7) * 64` (preventing 32 KiB L1d cache-set-0 conflict storms across concurrent arenas), and reserves a permanently zeroed 64-byte `SIMD_TAIL_PAD` at `[65_472 .. 65_536)` so 32/64-byte AVX2/AVX-512/NEON framing and JSON loads never overread into adjacent blocks or guard pages.
+
 ```mojo
+struct BlockHandle(Copyable, Movable):
+    var block_idx: UInt32                   # validated index into owning BlockPool slab
+
 struct BlockPool:
-    # owns a pre-reserved slab of 64 KiB Blocks + free list
-    def pop(mut self) -> Result[Pointer[UInt8], ArenaError]: ...
-    def push(mut self, block: Block) -> None:
-        # block ownership moves into the pool; same-core only (INV-M3)
-    def stats(mut self) -> PoolStats: ...
-        # hit rate, high-water mark, capacity (observability spec M5 gauges)
+    # SWBK forensic header + pre-faulted 64 KiB slab + out-of-band UInt32 free stack
+    var core_id: UInt16
+    var next_arena_seq: UInt64              # monotonic 48-bit counter; mints non-zero arena_id
+    def mint_arena_id(mut self) -> UInt64:
+        # (UInt64(self.core_id) << 48) | self.next_arena_seq (never 0, never wraps)
+        ...
+    def pop(mut self) -> Result[BlockHandle, ArenaError]: ...
+    def push(mut self, block: BlockHandle) -> None:
+        # validates block_idx < capacity & same-core; out-of-band index push (INV-M3)
+    def stats(imm self) -> PoolStats: ...
+        # hit rate, retiring count, high-water mark, capacity (observability M5 gauges)
 ```
 
-### Arena (block-list bump allocator)
+### Reservation and Arena (Block-List Bump Allocator)
 
-Supersedes master-spec Model 3 and the mojo-orm ArenaAllocator (R2 §3.6). Lives in the connection (connection tier) or request state (request tier).
+Supersedes master-spec Model 3 and the mojo-orm ArenaAllocator (R2 §3.6). Lives in the connection (connection tier) or request state (request tier). Both `Request_Arena` and `Connection_Arena` initialize **lazily with zero Blocks** (`blocks_len == 0`) so stack-only `GET`/`HEAD`/auth-reject paths acquire zero Blocks, and `Connection_Arena.reset_and_shrink()` returns even Block 0 when an idle keep-alive connection drains clean.
 
 ```mojo
+@fieldwise_init
+struct Reservation(Copyable, Movable):
+    var block_idx: UInt16                   # arena-local block slot (0..MAX_ARENA_BLOCKS-1)
+    var start: UInt32                       # validated byte start within block
+    var end: UInt32                         # validated byte end (<= USABLE_BLOCK_BYTES)
+    var epoch: UInt64                       # arena epoch at reservation time (1..UInt64.MAX)
+    var arena_id: UInt64                    # (core_id << 48) | seq — anti-spoofing identity
+
 struct Arena:
-    var pool: Pointer[BlockPool]            # owning core's pool (origin core)
-    var blocks: Array[Pointer[UInt8]]       # retained blocks; block 0 is base
-    var offset: Int                         # bump offset within current block
-    var block: Int                          # current block index
-    var handlers: Array[CleanupHandler]     # reverse-order run at reset
-    var epoch: UInt64                       # bumped on every reset; debug view checks
-    var peak: Int                           # high-water mark (metrics)
+    # SWAR forensic header; not Copyable; explicitly pinned by RequestRunner (no ASAP drop)
+    comptime BLOCK_BYTES: UInt32 = 65_536
+    comptime SIMD_TAIL_PAD: UInt32 = 64
+    comptime USABLE_BLOCK_BYTES: UInt32 = 65_472   # 65_536 - 64 B zeroed SIMD tail pad
+    comptime BLOCK_BASE_ALIGN: UInt64 = 64
+    comptime MAX_INLINE_BLOCKS: Int = 16           # zero heap List reallocations (INV-M6)
+    comptime MAX_CLEANUPS: UInt16 = 16
 
-    def __init__(out self, pool: Pointer[BlockPool], max_blocks: Int) raises: ...
+    var pool: Pointer[BlockPool]                   # owning core's pool
+    var arena_id: UInt64                           # non-zero (core_id << 48) | monotonic_seq
+    var epoch: UInt64                              # starts at 1; bumped BEFORE cleanups on reset
+    var blocks: InlineArray[BlockHandle, 16]       # inline bounded block table (lazy: len == 0 at init)
+    var blocks_len: UInt16
+    var max_blocks: UInt16
+    var current_block: UInt16
+    var offset: UInt32                             # bump cursor in current block
+    var borrowers: UInt32                          # active scoped leases; blocks reset while > 0
+    var flags: UInt16                              # bit 0: Resetting, bit 1: Quarantined
+    var secret_dirty_end: UInt32                   # > 0 when @secret / SecretBytes touched arena
+    var cleanup_head: Reservation                  # intrusive LIFO cleanup chain inside arena
+    var cleanup_count: UInt16
+    var peak: Int                                  # high-water mark (metrics)
 
-    def alloc[T: AnyType](mut self, count: Int, alignment: Int = align_of[T]()) \
-        -> Result[Span[T], ArenaError]:
-        # 1) round offset to alignment
-        # 2) check overflow and capacity, including alignment padding
-        # 3) acquire a block only if the validated size fits and budget permits
-        # 4) bump; 5) debug: write canary
+    def __init__(out self, mut pool: BlockPool, max_blocks: UInt16) raises: ...
 
-    def as_span[T](mut self, ptr: Pointer[T], count: Int) -> Span[T]:
-        # named view producer — the ONLY public way to obtain arena views (Req 5.5)
+    def reserve(
+        mut self, count: Int, stride: UInt64, alignment: UInt64, is_secret: Bool = False
+    ) -> Result[Reservation, ArenaError]:
+        # 1) reject if Resetting/Quarantined, count < 0, stride == 0, alignment == 0,
+        #    (alignment & (alignment - 1)) != 0, or alignment > BLOCK_BASE_ALIGN -> .invalid_layout
+        # 2) if count == 0: return empty Reservation stamped with (arena_id, epoch) (0 capacity used)
+        # 3) checked unsigned mul (UInt64(count) * stride) + alignment pad + debug_canary_bytes (8 B)
+        #    validated against USABLE_BLOCK_BYTES (65_472 B, preserving 64 B SIMD_TAIL_PAD)
+        # 4) lazily acquire Block 0 (or next Block within max_blocks) at color_offset = (idx & 7) * 64
+        # 5) bump offset; if is_secret: secret_dirty_end = max(secret_dirty_end, offset); debug: canary
 
-    def on_reset(mut self, handler: CleanupHandler) -> None:
-        # nginx ngx_pool_cleanup_add precedent; handlers cannot raise
+    def alloc[T: AnyType](
+        mut self, count: Int, alignment: UInt64 = UInt64(align_of[T]()), is_secret: Bool = False
+    ) -> Result[ArenaSpan[T], ArenaError]:
+        # reserve(...) -> mint ArenaSpan[T] stamped with (arena_id, epoch); zero raw Pointer input
 
-    def reset(mut self) -> None:
-        # run handlers reversed -> release surplus blocks to pool -> offset = 0
-        # epoch += 1
+    def resolve[T: AnyType](imm self, r: Reservation) -> Result[ArenaSpan[T], ArenaError]:
+        # O(1) anti-spoofing check: (flags & Resetting) == 0 and r.arena_id == self.arena_id
+        # and r.epoch == self.epoch and r.block_idx < self.blocks_len and r.start <= r.end
+
+    def on_reset(mut self, handler: CleanupHandler) -> Result[None, ArenaError]:
+        # allocates CleanupNode intrusively in arena (0 heap allocs), capped at MAX_CLEANUPS
+
+    def reset(mut self) -> Bool:
+        # 1) fail closed if borrowers != 0 or Resetting or epoch == UInt64.MAX (quarantine)
+        # 2) latch Resetting; epoch += 1 BEFORE running handlers (blocks re-entry & invalidates views)
+        # 3) walk intrusive cleanup_head in reverse (LIFO) registration order
+        # 4) if secret_dirty_end > 0: compiler-fenced volatile zeroize touched bytes; secret_dirty_end = 0
+        # 5) push surplus blocks (1..blocks_len-1) back to pool; rewind Block 0 to color_offset; clear Resetting
+
+    def reset_and_shrink(mut self) -> Bool:
+        # identical to reset(), plus returns Block 0 to BlockPool (used by idle Connection_Arena)
 
     def __deinit__(deinit self):
-        # final: ALL blocks return to pool
+        # runs reset_and_shrink() path so cleanups, @secret wipe, and ALL blocks settle cleanly
 ```
 
-Error policy: exhaustion on the request arena returns `ArenaError(.out_of_memory)` as a `Result` (Requirement 2.4). The `raises` path is reserved for programmer error (construction failure), matching R2 D1.
+Error policy: exhaustion on the request arena returns `ArenaError(.out_of_memory)` as a `Result` (Requirement 2.4); invalid layout/alignment returns `ArenaError(.invalid_layout)`. The `raises` path is reserved for startup/construction programmer error, matching R2 D1.
 
-### CorePool Trait and Slot Pool
+### CorePool Trait and Generational Slot Pool
 
 ```mojo
 trait CorePool:
-    def capacity(self) -> Int
-    def in_use(self) -> Int           # feeds observability gauges (M5)
+    def capacity(imm self) -> Int
+    def in_use(imm self) -> Int       # feeds observability gauges (M5)
+    def retiring(imm self) -> Int     # quarantined slots awaiting kernel/ZC drain (INV-M4)
     def clear(mut self) -> None       # teardown only
 
+@fieldwise_init
+struct SlotHandle[T: AnyType](Copyable, Movable):
+    var slot_idx: UInt32              # validated index < capacity
+    var generation: UInt32            # non-zero (1..0xFFFFFFFF); 0 == invalid/unallocated
+
 struct SlotPool[T: AnyType](CorePool):
-    # free list of T slots; optional pre-construction (slab object caching)
-    def acquire(mut self) -> Result[Pointer[T], ArenaError]: ...
-    def release(mut self, slot: SlotRef[T]) -> None:
-        # same-core only; debug: canary check + poison
+    # Out-of-band UInt32 free-list stack + parallel UInt32 generation array + retiring bitset.
+    # Mandatory 32-bit generation eliminates the 655 ms 16-bit LIFO wraparound at 100k ops/s.
+    def acquire(mut self) -> Result[SlotHandle[T], ArenaError]: ...
+    def release(mut self, handle: SlotHandle[T], inflight_io: UInt32 = 0) -> None:
+        # 1) validate same-core, slot_idx < capacity, live generation match
+        # 2) compiler-fenced @secret wipe if T carries secret taint; debug: canary + 0xA5 poison
+        # 3) if inflight_io > 0 or generation == 0xFFFFFFFF: mark Retiring_Quarantine (off free list)
+        #    else: bump generation (skipping 0) and push slot_idx onto out-of-band free stack
 ```
 
 A general size-class allocator inside sweet (re-implementing mimalloc) is explicitly rejected: mimalloc is ~12K lines C [measured, MSR blog], solving a problem sweet's architecture already avoids — most allocations are core-local and arena-bounded; the residue goes to the system allocator (R2 §2.2).
 
-### Baseline readiness and optional io_uring buffer rules
+### Baseline readiness and optional io_uring / `SEND_ZC` buffer rules
 
-On epoll, read directly into reserved slots and pause at the high-water mark. A slot can
-contain several messages. Release it after consuming the unread suffix and retiring all
-views. Keep outbound slots until their final successful write or explicit disposal on
-close. Check event generations even in release builds. The following submission and
-completion rules apply to the optional direct io_uring backend.
+On epoll, read directly into reserved slots (ending with a 64-byte zeroed `SIMD_TAIL_PAD`) and pause at the high-water mark. A slot can contain several messages. Release it after consuming the unread suffix, wiping any `@secret` slice (`Authorization`/`Cookie`), and retiring all views. Keep outbound slots until their final successful write or explicit disposal on close. Check non-zero 32-bit event generations even in release builds. The following submission and completion rules apply to the optional direct io_uring backend:
 
-Receive side: provided buffer rings sized `ring_depth = C × expected_concurrency_per_conn`; buffers never freed at runtime; `-ENOBUFS` is a counted signal feeding admission control, never a hidden retry (R2 §2.7). Submit side: SQE target buffers come from the Connection_Arena or pools, never the request arena (INV-M4). Registered buffers (fixed set) for SQPOLL steady state have ring-lifetime, making the `useful_info.md` io_uring memory-lifetime trap structurally impossible. The epoll fallback keeps downstream lifetimes identical by copying kernel reads into the same ring discipline (R2 §3.5).
+- **Receive side & `_bufring_ledger` Conservation Law:** Provided buffer rings sized `ring_depth = C × expected_concurrency_per_conn`; buffers never freed at runtime; `-ENOBUFS` is a counted signal feeding admission control, never a hidden retry (R2 §2.7). Every CQE arm (including error, cancel, and stale-generation completions) passes through a sans-I/O conservation check (`return_buf == has_buf`) so `IORING_CQE_F_BUFFER` descriptors are returned to the ring via batched RELEASE tail publish with zero leaks.
+- **Submit side, Two-Phase `SEND_ZC` & `Retiring_Quarantine` (`INV-M4`):** SQE target buffers come from the `Connection_Arena` or pools, never the `Request_Arena`. Every TX/RX slab tracks `(inflight_sqes: UInt32, pending_zc_notifs: UInt32)`. For `IORING_OP_SEND_ZC` / `SENDMSG_ZC`, the primary CQE (`IORING_CQE_F_MORE`) only confirms socket enqueue while NIC DMA continues reading host pages; the buffer MUST stay pinned until the kernel's `IORING_CQE_F_NOTIF` CQE decrements `pending_zc_notifs` to `0`. An `IORING_OP_ASYNC_CANCEL` CQE never releases the cancelled SQE's buffer; closing connections transition slabs with `inflight_sqes > 0 || pending_zc_notifs > 0` into `Retiring_Quarantine` off the free list until the final kernel CQE arrives.
+- **64-Bit ABA-Proof `user_data` Layout:** Pack `io_uring` `user_data` as `(op: 8b | gen: 32b | slab_idx: 24b)` (`gen != 0`, addressing up to 16.7M slots/core while giving 11.9 hours of continuous single-slot 100k/s LIFO headroom before 32-bit quarantine, vs 655 ms for a 16-bit generation).
 
-### View Discipline and Debug Layer
+### View Discipline, Mojo 1.2 ASAP Pinning, and Debug/Security Layer
 
-Views are produced only by named APIs (`Arena.as_span`, scoped cursors, parse-scoped accessors) so the debug layer intercepts every view access. Debug mode: poison-on-reset (0xA5), per-allocation canaries verified at reset, epoch stamped into long-lived handles and checked by view APIs. Release mode keeps checked bounds and generation checks for pending operations. Debug view checks compile out. Precedents: ASAN redzones, slab poisoning, PostgreSQL's optional valgrind instrumentation, Zig's debug arena fill (R2 §2.6). The honest statement: Mojo 1.2.0 cannot prove use-after-reset for `Pointer`-rooted arena views (interior origins experimental); the design therefore (a) prefers origin-tracked views, (b) makes violations fail loudly in debug, (c) narrows the surface to named APIs. Experiment E2 publishes the per-misuse-program honest guarantee table; experimental interior-origin guarantees remain held under [S1](../sweet-api-framework/mojo-stability.md) even if E2 succeeds (R-M7).
+Views are produced only from `Arena.alloc` / `Arena.resolve(Reservation)` (never from caller-supplied raw pointers), scoped cursors, or parse-scoped accessors so the debug layer intercepts every view access:
 
-Generation stamps (Risk-2 mitigation; **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28): arena-backed views carry `(arena_id, epoch)` stamps in the view type, validated on use in debug builds and compiled out / branchless in release (zero overhead); a stale view fails deterministically with a diagnostic naming the arena and the view's epoch vs the arena's current epoch. The slotmap generational-handle pattern is the canonical proven mechanism (R2 §2.6 debug epoch/canary rules); sqlx's `Decode<'r>` trait is the compile-time ideal; Rust's bumpalo/typed-arena ecosystems are the destination once Mojo interior origins stabilize (Phase-2 roadmap item, verified in docs/research/01 §1 — "Finalizing internal origins" not started at 1.2.0).
+- **Mojo 1.2 ASAP-Destruction Pinning:** Because Mojo 1.2 destroys local `var` bindings immediately after their last lexical mention rather than at C++/Rust scope exit — and `Pointer`-rooted `Span`/`StringSpan` views do not carry compiler-verified interior origins back to `Arena` or `ReceiveSlab` handles under [S1](../sweet-api-framework/mojo-stability.md) — `RequestRunner` explicitly pins `Arena` and `ReceiveSlab` ownership past `serialize` into the single post-pipeline completion call, reinforced by `Arena.borrowers` lease counting (`reset()` fails closed if `borrowers != 0`).
+- **Cross-Arena Anti-Spoofing (`arena_id = (core_id << 48) | seq`):** Generation stamps (Risk-2 mitigation; **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28) carry both `arena_id: UInt64` and `epoch: UInt64` on every `Reservation` and debug `ArenaSpan`. Encoding `core_id` in the top 16 bits of a never-reused 64-bit `arena_id` rejects stale-epoch use-after-reset, cross-arena handle spoofing (`Request_Arena` A vs `Request_Arena` B or `Connection_Arena` both at `epoch == 1`), and accidental cross-core smuggling in a single 64-bit comparison (`P-M9`, `P-M10`). Debug view checks compile out in release builds; mandatory 32-bit `SlotHandle` async delivery checks remain active in all builds.
+- **Tainted-Watermark `@secret` Zeroization & Forensic Hygiene:** Rather than paying ~400 ns to `memset` 64 KiB on every healthy request or leaking Tenant A's credentials into Tenant B's `unsafe_uninit_length` buffers, `Arena` tracks `secret_dirty_end: UInt32`. Untainted requests (`secret_dirty_end == 0`) pay one predicted branch (~0.3 ns) on `reset()`; tainted arenas execute a compiler-fenced volatile wipe over `[0 .. secret_dirty_end)` before releasing surplus blocks or rewinding `offset`. `PendingSlot.release()` unconditionally wipes `@secret` bytes, long-lived key pages set `MADV_DONTDUMP`, and `sweet dump` honors `SWBK`/`SWAR`/`SWPD` tags with `@secret` redaction (`P-M12`).
+- **Honest Compile-Time Statement:** Mojo 1.2.0 cannot prove use-after-reset for `Pointer`-rooted arena views at compile time; Experiment E2 publishes the per-misuse-program honest guarantee table, and experimental interior-origin guarantees remain held under [S1](../sweet-api-framework/mojo-stability.md) even if E2 succeeds (R-M7).
 
 ## Data Models
 
@@ -189,14 +256,17 @@ Generation stamps (Risk-2 mitigation; **Amended:** stress-test risk-mitigation /
 
 | Object | Owner | Allocated from | Freed when | Error/cancel path |
 |---|---|---|---|---|
-| Process-static tables (callsites, config, routes) | Process | comptime/static | Never | n/a |
-| Block_Pool reservation | Core (per core) | Startup reservation | Core teardown | Startup failure fatal |
-| Block | Arena holding it | Block_Pool | Arena reset (surplus) / arena deinit / connection close | Reset path identical on cancel |
-| Request_Arena | Reactor's request runner (the ONE owner) | Its own base Block from pool | Reset at completion: success, error, or cancel — same code path | Same |
-| Connection_Arena | Reactor (connection owner) | Block_Pool | After close and retirement of outstanding operations | Same as close |
-| Connection struct | Slot_Pool slot | Slot_Pool | Released after last reference retires | Same |
+| Process-static tables (callsites, config, routes) | Process | comptime/static (`MADV_DONTDUMP` on key pages) | Never | n/a |
+| Block_Pool reservation | Core (worker first-touch post-`sched_setaffinity`) | 2 MiB-aligned `mmap` + `PROT_NONE` bookends | Core teardown | Startup failure fatal |
+| Block | Arena holding it (`BlockHandle`) | Block_Pool (out-of-band `UInt32` stack) | Arena reset (surplus) / idle shrink / deinit | Tainted `@secret` wipe + identical reset path |
+| Request_Arena | Reactor's request runner (ASAP-pinned single owner) | Lazy Block 0 from `Block_Pool` on first alloc | Reset at completion (`Ok`/`Fail`/`Abort`) OR before `PendingSlot` park | Pre-cleanup `epoch += 1`, cleanups, `@secret` wipe, reset |
+| Connection_Arena | Reactor (connection owner) | Lazy Block 0 from `Block_Pool` | Shrunk to 0 blocks when idle-drained; full release after close + I/O retirement | Quarantined until `inflight_sqes == 0` |
+| Connection struct | SoA split: `HotConnMeta` (64 B cache line) + `ColdConnState` | Core `Slot_Pool` (`UInt32` non-zero gen) | Released after last reference & kernel op retires | `Retiring_Quarantine` until kernel CQE |
+| `PendingSlot` / `SseSlot` / `WsSlot` | Worker `Slot_Pool` (`<= 256 B` fixed `ParkSafe`; `> 256 B` requires boot-checked `BudgetedPark(blocks)`, `SW106`/`SW210`) | Core `Slot_Pool` (silent runtime `Block_Pool` overflow forbidden) | Released once via `release(reason)` on completion, timeout, peer reset, or drain | 32-bit `Waker(slot, gen)` + `@secret` wipe; **`Request_Arena` resets BEFORE parking** (Law L6) |
 | Receive slot | Worker → parsing and live consumers | Worker pool or provided ring | Return after last borrower and kernel use | Same on cancellation |
-| SQE target buffer (write) | Connection tier | Connection_Arena/pool | After write CQE reaped | After original terminal completion |
+| SQE target buffer (write) / Headroom TX slab (128 B headroom) | Connection tier | `Connection_Arena` / TX `Slot_Pool` / `Block_Pool` | After final `send` or `io_uring` `CQE` / `CQE_F_NOTIF` (`SEND_ZC`) | After original terminal + release notification (`INV-M4`) |
+| Shared Broadcast Slab (WS/SSE fan-out) | Owning core's broadcast pool (immutable once framed; paired with 2-entry `iovec` for H2/H3 per-stream headers) | Core `Block_Pool` | Released when core-local refcount hits 0 after all subscribers' final `send`/`CQE_F_NOTIF` | Never mutated in place across wires; cross-core fan-out sends 1 owned copy per remote core (`O(cores)`) |
+| HPACK / QPACK Dynamic Table Ring | Connection | `Connection_Arena` (bounded ring, default 4 KiB H2 / 0 B H3) | Connection close | Never grows beyond negotiated SETTINGS cap |
 | HTTP parse views (`StringSpan`) | Borrow read buffer | n/a (views) | Die at request-arena reset / buffer return | Request runner owns reset |
 | Route match result, params storage | Request_Arena | Request_Arena | Reset | Same |
 | Request body | Owned by handler (`var`-owned) | Request_Arena or streamed | With request arena unless copied out by handler | Same |
@@ -263,14 +333,14 @@ contract](../sweet-api-framework/execution-model.md) governs disconnect and reus
 
 ## Invariants (normative)
 
-- **INV-M1 (single owner):** every arena, pool, and ring has exactly one owning core; its memory is allocated and freed on that core.
-- **INV-M2 (one resetter):** an arena is reset by its registered owner only — never concurrently, never re-entrantly.
-- **INV-M3 (no cross-core pointers):** pointers into core-owned memory never cross cores; cross-core payloads are owned transfers or copies (Seastar law).
-- **INV-M4 (SQE liveness):** every buffer referenced by an in-flight SQE outlives that SQE's CQE; request arenas are never SQE targets.
-- **INV-M5 (view scoping):** every view's lifetime is contained in its buffer's epoch; tier escapes copy.
-- **INV-M6 (no hidden heap):** every hot-path allocation site draws from a budgeted pool/arena; unaccounted allocation is a spec violation (measured in R2 E1).
-- **INV-M7 (reset completeness):** the completion path (success/error/cancel) runs all cleanup handlers exactly once, then resets; reset is idempotent.
-- **INV-M8 (bounded memory):** framework reservations are derivable from configuration constants (Requirement 6.2); every counter in the formula is enforced.
+- **INV-M1 (single owner & worker-local first-touch):** every arena, pool, slab, and ring has exactly one owning core; its memory is pre-faulted, allocated, and freed on that core (`arena_id = (core_id << 48) | seq`).
+- **INV-M2 (one resetter, ASAP-pinned & pre-cleanup fence):** an arena is explicitly pinned across active pipeline execution (never dropped via Mojo 1.2 ASAP last-use), refuses reset while `borrowers != 0`, and latches `Resetting` + increments `epoch` *before* running reverse cleanup handlers — never concurrently, never re-entrantly.
+- **INV-M3 (no cross-core pointers & out-of-band free lists):** pointers into core-owned memory never cross cores, and pool free lists store out-of-band `UInt32` indices rather than intrusive in-band pointers; cross-core payloads are owned transfers or copies (Seastar law).
+- **INV-M4 (kernel DMA & two-phase `SEND_ZC` liveness):** every buffer referenced by an in-flight SQE outlives BOTH its terminal CQE AND all `IORING_CQE_F_NOTIF` zero-copy release notifications (`inflight_sqes == 0 and pending_zc_notifs == 0`; `ASYNC_CANCEL` acknowledgement never releases target storage); retiring slabs quarantine off free lists, provided-ring buffers obey `return_buf == has_buf` conservation across all CQE arms, and request arenas are never SQE targets.
+- **INV-M5 (view scoping, `arena_id` anti-spoofing & `ParkSafe` boundary):** every `Reservation` and view carries non-zero `(arena_id, epoch)` (preventing cross-arena/cross-core spoofing), requires a 64-byte zeroed `SIMD_TAIL_PAD` for vectorized loads, and dies before any `PendingSlot` suspension (`ParkSafe` `SW106` — zero `Span`/`Pointer`/`Reservation` fields across I/O waits).
+- **INV-M6 (no hidden heap, lazy base block & inline metadata):** every hot-path allocation site draws from a budgeted pool/arena; `Arena` block/cleanup metadata is inline or arena-intrusive (zero hidden heap `List` growth); `Request_Arena` and `Connection_Arena` acquire Block 0 lazily on first allocation and `Connection_Arena` shrinks to zero blocks when idle-drained.
+- **INV-M7 (reset completeness & `@secret` zeroization):** the single shared completion path (success/error/cancel) runs all cleanup handlers once in reverse order, compiler-fence-zeroizes any `@secret`-tainted byte range (`[0 .. secret_dirty_end)`) before block return or offset rewind, and resets idempotently.
+- **INV-M8 (bounded memory, `PROT_NONE` bookends & `SW210` park cap):** framework reservations follow the startup ledger (`live + promised + retiring <= usable`, Requirement 6.2) flanked by `PROT_NONE` guard pages; `PendingSlot` continuations `> 256 B` fail `AppPlan.freeze()` (`SW210`) unless explicitly pre-budgeted via `BudgetedPark(blocks: UInt8)`.
 
 ## Correctness Properties
 
@@ -282,9 +352,9 @@ contract](../sweet-api-framework/execution-model.md) governs disconnect and reus
 
 **Validates:** Requirements 1.3, 2.5, 8.4 (INV-M7)
 
-### Property 2: Reset Completeness and Idempotence (P-M2)
+### Property 2: Reset Completeness, Pre-Cleanup Fence, and Idempotence (P-M2)
 
-*For any* arena reset, after `reset()` returns: `offset == 0`, the handler list is empty, surplus blocks are returned, and `epoch` has incremented exactly once per reset.
+*For any* arena reset with `borrowers == 0`, `epoch` increments *before* cleanup handlers run (rejecting re-entrant `alloc`/`on_reset`/`reset`), and after `reset()` returns: `offset == color_offset`, the handler list is empty, `secret_dirty_end == 0`, surplus blocks are returned, and `epoch` has incremented exactly once per reset.
 
 **Validates:** Requirements 2.5, 1.3 (INV-M2, INV-M7)
 
@@ -294,11 +364,11 @@ contract](../sweet-api-framework/execution-model.md) governs disconnect and reus
 
 **Validates:** Requirements 5.3, 8.1 (INV-M5)
 
-### Property 4: Canary Overflow Detection (P-M4, debug)
+### Property 4: Checked Layout & Canary Overflow Detection (P-M4, debug)
 
-*For any* randomized allocation/order fuzz sequence, canary corruption between adjacent allocations is detected at reset.
+*For any* randomized allocation/order fuzz sequence (including negative counts, non-power-of-two or `> 64 B` alignments, exact block-boundary fills with 8-byte canary + 64-byte `SIMD_TAIL_PAD`, and 1-byte overruns), invalid layouts return `ArenaError(.invalid_layout)` without cursor mutation and canary corruption between adjacent allocations is detected at reset.
 
-**Validates:** Requirements 8.1, 8.3
+**Validates:** Requirements 2.2, 8.1, 8.3
 
 ### Property 5: Zero Heap Allocations on the Reference Workload (P-M5)
 
@@ -312,15 +382,15 @@ contract](../sweet-api-framework/execution-model.md) governs disconnect and reus
 
 **Validates:** Requirements 6.1, 6.2, 6.3 (INV-M8)
 
-### Property 7: Ring Buffer State Machine (P-M7)
+### Property 7: Ring Buffer Conservation & 32-Bit Generation State Machine (P-M7)
 
-*For any* CQE, its buffer is either still unreturned-and-owned by its request, or returned exactly once (no double-return) — ring state-machine property test.
+*For any* CQE sequence (including errors, cancellations, and stale 32-bit generations), every `IORING_CQE_F_BUFFER` descriptor obeys `return_buf == has_buf` (either still live-owned or returned to the ring exactly once, zero leaks, zero double-returns), and slots reaching `generation == 0xFFFFFFFF` quarantine safely before wrap.
 
 **Validates:** Requirements 4.2, 4.5 (INV-M4)
 
-### Property 8: Rings Never Hold Arena Pointers (P-M8)
+### Property 8: Rings and `PendingSlot` Never Hold Arena Views or Pointers (P-M8)
 
-*For any* log/span ring slot, a debug scan of slot bytes finds no addresses inside any request-arena range (verification harness for the observability spec's INV-L1/L2).
+*For any* log/span/wide-event ring slot or parked `PendingSlot`, static `ParkSafe` checks (`SW106`) and a debug byte-scan find zero addresses or views referencing any `Request_Arena` range.
 
 **Validates:** Requirement 5.2 (INV-M5, INV-M3)
 
@@ -330,17 +400,39 @@ contract](../sweet-api-framework/execution-model.md) governs disconnect and reus
 
 **Validates:** Requirements 5.3, 8.6–8.8 (INV-M5; **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28)
 
+### Property 10: Cross-Arena and Cross-Core Spoofing Rejection (P-M10)
+
+*For any* `Reservation` or `ArenaSpan` minted by Arena A (including when Arena A and Arena B are both at `epoch == 1`, or after Arena A is destroyed and a new Arena C is constructed in its slot, or across cores), presenting that ticket to Arena B or Arena C is deterministically rejected via `arena_id = (core_id << 48) | seq` mismatch.
+
+**Validates:** Requirements 2.9, 5.1, 5.3 (INV-M1, INV-M3, INV-M5)
+
+### Property 11: Two-Phase `SEND_ZC` and Cancel Quarantine Safety (P-M11)
+
+*For any* interleaved schedule of `IORING_OP_SEND_ZC` primary CQEs (`IORING_CQE_F_MORE`), delayed `IORING_CQE_F_NOTIF` DMA-unmap CQEs, `IORING_OP_ASYNC_CANCEL` acknowledgements, and connection closes, no TX/RX slab or `Connection_Arena` Block re-enters `SlotPool`/`BlockPool` free lists while `inflight_sqes > 0` or `pending_zc_notifs > 0`.
+
+**Validates:** Requirements 4.3, 4.5 (INV-M4)
+
+### Property 12: Tainted `@secret` Zeroization Before Reuse (P-M12)
+
+*For any* `Arena`, `ReceiveSlab`, or `PendingSlot` written with `@secret`-tainted bytes (`SecretBytes`, `Authorization`, `Cookie`) and subsequently reset or released across `Ok`, `Fail`, or `Abort`, inspecting backing memory immediately before next allocation finds all tainted byte ranges (`[0 .. secret_dirty_end)`) zeroed, while untainted resets execute zero `memset` passes.
+
+**Validates:** Requirements 9.1–9.3 (INV-M7)
+
 ## Per-Component Guidance
 
-**Reactor.** The runner resets each request arena once on success, error or cancellation. Both [N1 adapters](../sweet-api-framework/native-migration.md) keep input leases and pending output storage separate from request lifetime. Budget provided rings and registered buffers only when the direct backend uses them.
+**Reactor.** The runner explicitly pins `Request_Arena` and receive-slab leases across `parse → route → handler → serialize` (defeating premature Mojo 1.2 ASAP drop) and resets each request arena once on success, error, cancellation, or pre-park detach. Both [N1 adapters](../sweet-api-framework/native-migration.md) keep input leases and pending output storage separate from request lifetime. Budget provided rings and registered buffers only when the direct backend uses them.
 
-**HTTP (parser/router/handler).** Parser views (`StringSpan`) borrow the current read buffer; parse metadata (offsets, header table) lives in the Request_Arena. Split-packet resumption accumulates into the Connection_Arena buffer (NOT the request arena); request-arena creation happens at header-complete. Body: `var`-owned by the handler; ≤ arena cap buffered; larger bodies stream via the pool path (nginx large-list analog); 100-Continue evaluated before arena growth (R2 §3.5).
+**HTTP (parser/router/handler).** Parser views (`StringSpan`) borrow the current read buffer (protected by a 64-byte zeroed `SIMD_TAIL_PAD` for SIMD-32/64 framing); parse metadata lives in the `Request_Arena` (lazily acquiring Block 0 only when needed; stack-only `GET`/`HEAD`/reject routes acquire 0 Blocks). Split-packet resumption accumulates into the `Connection_Arena` buffer (NOT the request arena); `Connection_Arena` shrinks back to 0 Blocks when idle keep-alive connections drain clean. Body: `var`-owned by the handler; ≤ arena cap buffered; larger bodies stream via the pool path (nginx large-list analog); 100-Continue evaluated before arena growth (R2 §3.5).
 
-**ORM (consistency with mojo-orm amendments A1/A2).** Wire buffer: connection tier. Hydration: scalars in-register into arena entities; variable-size values copied into the arena; zero-copy only inside the scoped cursor. Identity map owns arena slots via write-barrier accessors. Session arena uses the same primitive (R2 §3.5).
+**ORM (consistency with mojo-orm amendments A1/A2).** Wire buffer: connection tier. Hydration: scalars in-register into arena entities; variable-size values copied into the arena; zero-copy only inside the scoped cursor (`borrowers` lease incremented while cursor is open). Identity map owns arena slots via write-barrier accessors. Session arena uses the same primitive (R2 §3.5).
 
 **Logger (consistency with INV-L1..L6).** Log slots from a per-core ring; dynamic values copied at slot-write; only callsite-static bytes borrowed; slots cross cores as bytes — INV-M3 satisfied by construction. The old "bump log payloads into the request arena" idea is superseded: the request arena is gone before the flusher drains (R5 F3; R2 §3.5).
 
-**Per-core pools and NUMA.** Startup reserves per-core memory (amount = Budget formula). NUMA binding through a private Mojo OS adapter (`mbind`) is **V2** (DR-28, trigger: after INV-M3 is proven by the E6 audit); V1 gets correctness — per-core pools — which captures the dominant win (mimalloc/tcmalloc evidence: thread-locality first, NUMA second). 64-byte-align only per-core pool/ring/metric hot words; never request allocations (R2 D9).
+**Per-core pools, Detached-Arena Parking, Headroom Slabs & HugePages.**
+- **Detached-Arena `PendingSlot` Compaction & `SW210` Cliff Guard (Philosophy Law L6):** Before any I/O-bound operation suspends on DB, outbound HTTP, DNS, or timer work, the request runner compacts ONLY `ParkSafe` owned continuation state (`SW106`: zero views/pointers/`Reservation`s) into a fixed **256-byte `PendingSlot`** from the worker's `SlotPool` and **resets the `Request_Arena` immediately**. Continuations exceeding 256 bytes fail `AppPlan.freeze()` (`SW210`) unless explicitly declared as `BudgetedPark(blocks: UInt8)` and pre-charged in the boot ledger — silent runtime overflow into 64 KiB `BlockPool` blocks is forbidden. The same rule applies upon WebSocket (`WsSlot`) and SSE (`SseSlot`) handshake completion. At 10,000 parked requests/core, parked state occupies **~2.5 MiB instead of 640 MiB** (`[design]`).
+- **128-Byte Headroom TX Slabs & Immutable Broadcast Slabs:** Every outbound TX slab reserves 128 bytes of leading headroom (`sk_buff` pattern) so HTTP/1.1, HTTP/2 (9 B), HTTP/3 (varint), or WebSocket (2–10 B) headers prepend backwards with zero body copy. Shared WS/SSE broadcast slabs are immutable once payload-framed, paired with 2-entry `iovec` (`[stack_header, shared_payload]`) for per-stream H2/H3 framing, and track BOTH local subscriber `refcount` AND `pending_zc_notifs` (for `IORING_OP_SEND_ZC` `CQE_F_NOTIF`) before returning to `BlockPool` (`INV-M4`, `P-M11`).
+- **Executable Frontend Packing (Philosophy Law L7):** Align `.text.sweet.hot` to a **2 MiB HugePage** (`MADV_HUGEPAGE`) so the reactor, framing LUTs, hybrid router, and `< 4 KiB` L1i-resident descriptor codec consume **1 iTLB entry** across 500–1,000-route apps.
+- **NUMA First-Touch & dTLB Pre-Faulting:** Each worker thread `mmap`s (2 MiB-aligned, flanked by `PROT_NONE` guard pages) and physically pre-faults its own per-core slab reservation *after* `sched_setaffinity` pins it to its target CPU core. Under Linux's default local-first-touch policy, V1 achieves local-socket NUMA physical page placement and 2 MiB dTLB coverage with zero runtime minor page faults or THP compaction stalls — without needing `libnuma`/`mbind`. Explicit `mbind` strict-policy enforcement remains **V2** (DR-28, trigger: after INV-M3 is proven by the E6 audit). 64-byte-align only per-core pool/ring/metric hot words, `HotConnMeta`, and Block bases (with `((block_idx & 7) * 64)` L1d set-coloring); never 64-byte-align individual request allocations (R2 D9).
 
 ## Non-Goals
 
@@ -348,13 +440,14 @@ contract](../sweet-api-framework/execution-model.md) governs disconnect and reus
 2. **"SMP Destructor" compiler-rewritten destructors** — unimplementable in Mojo 1.2.0 and unnecessary: the ownership law (INV-M3) plus the optional Foreign_Box library type replicate the proven semantics (R2 D8)
 3. **General size-class allocator** — rejected; the residue outside arenas goes to the system allocator (R2 §2.2)
 4. **Foreign_Box as a V1 default** — do not ship; transfer owned values or copy bytes (R2 R-M8)
-5. **NUMA binding in V1** — V2 after the INV-M3 audit is green (DR-28)
+5. **Explicit `mbind` NUMA policy syscalls in V1** — V1 relies on post-`sched_setaffinity` worker-local first-touch pre-faulting; explicit `mbind` lands in V2 after the INV-M3 audit is green (DR-28)
 6. **Compile-time use-after-reset proofs** — version-dependent; runtime debug guarantees only until E2 proves otherwise (R-M7)
 
 ## Evidence & Traceability
 
-- **Primary source:** `docs/research/02-memory-architecture.md` §3 (spec draft), §1.2 (five decisions), §2.3 (hop table), §2.6 (defense-in-depth), §2.7 (budget equation), §4 (risks R-M1..M10), §5 (experiments E1–E7). Source requirement IDs R2 §3.1 Requirements 1–7 are preserved as Requirements 1–7; Requirement 8 consolidates R2 §2.6/§3.1 Req 5.3 debug rules.
+- **Primary source:** `docs/research/02-memory-architecture.md` §3 (spec draft), §1.2 (five decisions), §2.3 (hop table), §2.6 (defense-in-depth), §2.7 (budget equation), §4 (risks R-M1..M10), §5 (experiments E1–E7). Source requirement IDs R2 §3.1 Requirements 1–7 are preserved as Requirements 1–7; Requirement 8 consolidates R2 §2.6/§3.1 Req 5.3 debug rules; Requirement 9 consolidates `@secret` zeroization and forensic slab hygiene.
 - **Synthesis decisions:** DR-07 (new spec, SIGN-OFF batch), DR-28 (NUMA V2 + LSA revisit trigger), DR-01 (toolchain pin), R10 §7 risks 1, 2, 9 (this spec is the named mitigation owner), R10 §6 Step 1/Step 5 (implementation ordering: post-migration `@stable` audit and E2 probe feed this spec's freeze).
-- **Consistency obligations:** mojo-orm amendments A1/A2 (hydration/identity-map); observability INV-L1..L6 (rings copy dynamic values); reactor INV-R1 (SQE buffer lifetime — subsumed by INV-M4 here); R10 §8 T-2 (task payload placement — resolved in the sweet-tasks spec, never points here).
+- **Consistency obligations:** mojo-orm amendments A1/A2 (hydration/identity-map); observability INV-L1..L6 & INV-W1..W5 (rings copy dynamic values, `WideEventSlot` survives `PendingSlot` parks); `sweet-auth` `INV-AUTH-4` & `operation-ir.md` (`@secret` taint wipe, `SW106` `ParkSafe`, `SW210` `BudgetedPark`); `sweet-debugging` (`SWBK`/`SWAR`/`SWPD` forensic headers); reactor INV-R1 (SQE & `SEND_ZC` `CQE_F_NOTIF` buffer lifetime — subsumed by INV-M4 here); R10 §8 T-2 (task payload placement — resolved in the sweet-tasks spec, never points here).
 - **Standing gates adopted:** R2 E1 (allocation-counting CI gate), R2 E6 (cross-core-free audit), R2 E2 (honest-guarantee table at freeze; rerun at pin bumps).
 - **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28 — added P-M9 as a standing debug-build property test: randomized reset-vs-use hammering (arena reset timing randomized against outstanding views; every use-after-reset detected; zero false negatives across N randomized runs).
+- **Amended:** Phase 0 security & production-hardening review (2026-12-13) — added `(core_id << 48) | seq` `arena_id` on `Arena`/`Reservation` (`P-M10`), Mojo 1.2 ASAP-destruction pinning + pre-cleanup `epoch` fence, out-of-band `UInt32` free lists + `PROT_NONE` bookends + 64 B `SIMD_TAIL_PAD` + L1d set-coloring, lazy Block-0 acquisition + idle `Connection_Arena` shrink, 32-bit non-zero async `SlotHandle` generations, two-phase `SEND_ZC` `IORING_CQE_F_NOTIF` & `Retiring_Quarantine` rules (`P-M11`), `SW210` ban on silent `PendingSlot` `BlockPool` overflow, post-`sched_setaffinity` worker first-touch pre-faulting, and high-water `@secret` volatile zeroization (`Requirement 9`, `P-M12`).

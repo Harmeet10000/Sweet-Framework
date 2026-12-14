@@ -5,19 +5,19 @@ The source links identify existing observations. New requirements below remain o
 
 ## Boundaries
 
-1. **Linux runtime** owns file descriptors, event registrations, deadlines, slot
-   generations and bounded read/write storage. One worker mutates a connection.
-   Other workers send owned messages through bounded queues. Check event layout,
-   alignment, widths, byte order and errno handling against the target Linux ABI.
-2. **Protocol engine** accepts bytes and EOF. It emits message boundaries, request
-   values and errors. It knows nothing about sockets, routes, middleware or JSON.
-   The serializer accepts response data and a framing policy.
-3. **Framework** owns method and path resolution, captures, query decoding,
-   request context, middleware, handler outcome and mapping to status, headers
-   and body. Use a closed registry of adapters with one request-to-outcome contract.
-4. **Developer API** describes application routes, validation, providers, lifecycle
-   hooks and response codecs. Freeze that description once. The same facts drive
-   OpenAPI and [agent tools](../sweet-agent-experience/design.md).
+1. **Linux runtime** owns file descriptors (or `io_uring` fixed-file indices), event registrations, **64-byte SoA `HotConnMeta`** slots, intrusive `TimerWheel` deadlines with lazy `IdleDeadline`, slot generations, 256-byte `PendingSlot` continuations, `sleeping`-flag-gated cross-core `eventfd` wakes, and bounded headroom read/write slabs. One worker mutates a connection. Other workers send owned messages through bounded SPSC queues. Check event layout, alignment, widths, byte order and errno handling against the target Linux ABI.
+2. **Protocol engines (sans-I/O)** accept bytes and EOF (`step(state, bytes, eof)`). They emit message/frame/stream boundaries, request values, and errors for HTTP/1.1, [HTTP/2](../sweet-http2/design.md), [HTTP/3](../sweet-http3/design.md), [WebSocket](../sweet-websocket/design.md), and [SSE](../sweet-sse/design.md). They know nothing about sockets, routes, middleware, or JSON. Serializers write payload into 128-byte headroom TX slabs and prepend protocol headers backwards (or emit 2-entry `iovec` scatter-gather for shared multi-wire broadcast slabs).
+3. **Framework** owns hybrid `.rodata` MPH + flat-radix method/path resolution, stack captures, `FromRequestParts` metadata extraction (gated by Sucrose `usage_mask`), single-consumer `FromRequest` body decoding, `RequestContext`, middleware, `Outcome[A, E]` (`Ok | Fail | Abort`) handling, `Exact Mirror` response projection, and RFC 9457 error mapping via ONE frozen `AppPlan` ([operation-ir.md](operation-ir.md)).
+4. **Developer API** declares `OperationSpec`, `SchemaNode`, and `ProviderGraph` once. `AppPlan.freeze()` validates and lowers that single source of truth into the Profile-Stratified `.text.sweet.hot` / `.rodata` execution image, OpenAPI 3.1, and [agent tools](../sweet-agent-experience/design.md).
+
+## Hot-path syscall, cache & parking discipline
+
+- **Tier-0 `epoll` fast path:** Use [level-triggered epoll](https://man7.org/linux/man-pages/man7/epoll.7.html) with **optimistic inline `send()`** immediately after serialization and a **3-cycle inline keep-alive drain** (consuming buffered pipelined suffixes or immediate next-request reads without bouncing through `epoll_ctl`). Arm `EPOLLOUT` *only* on `EAGAIN` (partial write / slow reader) and disarm immediately after drain — dropping steady-state syscalls from 4 → ~1 per request. Idle open SSE/WS connections disarm `EPOLLOUT` immediately and park on the shared `TimerWheel` + generational `Waker` (zero idle CPU spin).
+- **Tier-1 `io_uring` fast path & 4-Slot CQE Prefetch Pipeline:** Probe and enable `IORING_SETUP_SINGLE_ISSUER | IORING_SETUP_DEFER_TASKRUN | IORING_SETUP_COOP_TASKRUN`, direct-to-fixed-file multishot accept (`IORING_FILE_INDEX_ALLOC`), multishot `recv` with provided buffer rings (`IORING_RECVSEND_BUNDLE`, governed by a sans-I/O `_bufring_ledger` conservation law where `return_buf == has_buf` on every arm and batched `Ordering.RELEASE` tail publish), 64-bit `(op:8b | gen:32b | slab_idx:24b)` `user_data` (addressing up to 16.7M per-core slots while avoiding the 655 ms LIFO wraparound of a 16-bit generation; `gen == 0` is reserved as invalid and wrapping skips `0xFFFFFFFF -> 1`), **2-stage 4-slot CQE `prefetcht0` lookahead** (`HotConnMeta[slot_{i+4}]`, `recv_slab[i+4]`, `SchemaDesc[route_{i+2}]`) + write-combine tick submission (exporting `sweet_io_sqes / sweet_io_submits`), `IORING_OP_SEND_ZC` for large/broadcast slabs (≥ 4 KiB, retiring strictly on `IORING_CQE_F_NOTIF`), optional `SO_ATTACH_REUSEPORT_EBPF` symmetric RSS + QUIC-LB SCID steering, zero-alloc PROXY protocol v1/v2 for trusted edge terminators, and `recvmmsg`/`sendmmsg`/`UDP_GRO`/`UDP_SEGMENT`/`SO_TXTIME` for HTTP/3. Any slot with `inflight_sqes > 0 || pending_zc_notifs > 0` stays quarantined in `Retiring` state off the `SlotPool` free list until the final kernel CQE arrives (`INV-M4`). See [request-lifecycle-perf.md](request-lifecycle-perf.md) for the complete 10-stage specification.
+- **Split Slowloris-Proof Deadlines & 3-State `_FIRING` Watchdog:** Separate three monotonic deadlines so 1-byte drips can never pin memory indefinitely: (1) `IdleDeadline(deadline_ms, armed_timer_ms)` inside `HotConnMeta` advances *only* on complete message/frame boundaries between keep-alive requests (one L1 write, re-arming the `TimerWheel` only when the armed timer fires early or tightens); (2) `HeaderReceiveDeadline` enforces an absolute wall cap (`max_header_time_ms`) from first request byte to `\r\n\r\n` regardless of read drips; and (3) `WriteProgressDeadline` enforces minimum forward drain progress while `EPOLLOUT` / TX slabs are occupied so slow-reader tarpits cannot starve `BlockPool`. Any cross-thread cooperative deadline watchdog uses Flare's 3-state CAS (`deadline -> _FIRING (-1) -> 0`) with `_settle()` to eliminate cancel-after-slot-reuse races.
+- **Detached-arena parking (Law 6) & Mojo 1.2 ASAP-Destruction Pinning:** Because Mojo 1.2 ASAP destruction drops local `var` bindings after their last lexical mention rather than at block exit, `RequestRunner` pins `RequestArena` and `ReceiveSlab` leases explicitly across extraction, handler execution, and serialization (`INV-M2`, `INV-M5`). Before any `Pending` operation suspends on DB, HTTP, DNS, or timer I/O, compact only `ParkSafe` owned continuation state (`<= 256 B`, zero `Span`/`Pointer`/`RequestView` fields, plus an 8-byte generational `WideEventHandle`) into a `PendingSlot` from the worker `SlotPool` (or explicit `BudgetedPark` blocks declared in `AppPlan`) and **reset the 64 KiB `RequestArena` immediately**. No request arena may remain pinned across an I/O wait.
+- **Cross-core SPSC & Dekker Wake Discipline (`INV-M3`):** Cross-core SPSC producers emit an explicit `SeqCst` fence between publishing the ring tail and reading `consumer.sleeping`, paired with a consumer `SeqCst` fence between setting `sleeping = 1` and re-checking ring emptiness before `epoll_wait` / `io_uring_enter` (preventing lost `eventfd` wakes under ARM64 / LLVM store-load reordering). A full target SPSC ring never spins or blocks the sender; apply the declared O(1) overflow policy (`DropCounted | Shed503 | CloseSubscriber`) immediately to prevent symmetric cross-core deadlock.
+- **CPU frontend packing, Wide Events & Flight Recorder (Law 7):** Pack the reactor loop, framing LUTs, hybrid router, and `< 4 KiB` L1i-resident descriptor codec into `.text.sweet.hot` aligned to a **2 MiB HugePage** (1 iTLB entry); keep error formatting and slow paths `@noinline` in `.text.sweet.cold`. Record compact 16-byte transitions into the core-local Flight Recorder ([sweet-debugging](../sweet-debugging/design.md)) and flush one canonical `WideEvent` on exit ([sweet-observability](../sweet-observability/design.md)) with all `@secret` values redacted and unmatched `400/404/405` paths bucketed under static `_unmatched` / `_rejected` IDs.
 
 ## Worker transitions
 
@@ -30,15 +30,15 @@ failure or reset. A peer closing its write side can still receive a response.
 |---|---|---|---|---|
 | Listener → accept | Worker, nonblocking | Retry transient errors on a bounded turn. Report persistent listener failure | Close any unregistered fd | Pause admission or close the new fd |
 | Kernel → event batch | Worker, bounded wait | Recompute timeout on interruption. Fail worker on fatal poll errors | Resolve readiness and hangup against live slot | Process bounded batch, yield to timers |
-| Event → connection | Worker checks slot, generation and deadline, no wait | Discard stale event without touching replacement | Mark closing once | Retire exhausted generations, never wrap into a live identity |
+| Event → connection | Worker checks slot, 32-bit generation and deadline, no wait | Discard stale event without touching replacement | Mark closing once | Quarantine slots with `inflight_sqes > 0 \|\| pending_zc_notifs > 0` until retired; wrap 32-bit generation skipping `0` |
 | Socket → unread window | Connection owns buffer, nonblocking receive | Would-block preserves offsets. Report EOF separately | Finalize EOF, reject incomplete input | Pause reads until space returns or expire deadline |
-| Window → framing | Parser owns state, borrows this slice, no wait | Need-input retains state. Terminal error closes after at most one bounded rejection | Drop incomplete message. Never dispatch a partial body | Reject over-limit input, stop before next request |
-| Complete → route | Request scope owns decoded values, no wait | Static before parameter route. Resolve method and Allow. Missing route or invalid field short-circuits | Cancel before acquisition | Refuse before side effects |
-| Middleware → handler | Scope enters ordered stages, no blocking calls | Unwind entered stages in reverse. Map declared failures once | Detach waiter, cancel scoped work and join borrowers | Reserve child slots before submitting work, otherwise refuse |
-| Pending → resume | Worker owns continuation, producer retains its operation, no wait | Check generation and deadline. Replay only explicitly safe outbound operations within budget | Retire late completion under original owner. Preserve independent commit receipt | Keep completion capacity reserved from submission |
+| Window → framing | Parser owns state, borrows this slice, no wait | Need-input retains state. Terminal error closes after at most one bounded rejection | Drop incomplete message. Never dispatch a partial body | Reject over-limit input (`max_head_bytes <= 65,535`), stop before next request |
+| Complete → route | Request scope owns decoded values, no wait | Match raw `/` segments before percent-decoding; reject `%2F`, `%5C`, `%00`. Static before parameter route. Resolve method and Allow. Missing route or invalid field short-circuits | Cancel before acquisition | Refuse before side effects |
+| Middleware → handler | Scope enters ordered stages with capability-masked context, no blocking calls | Unwind entered stages in reverse via infallible, non-parking finalizers that never overwrite `Abort`. Map declared `Fail(E)` once | Detach waiter, cancel scoped work and join borrowers | Reserve child slots before submitting work, otherwise refuse |
+| Pending → resume | Worker owns `ParkSafe` continuation, producer retains its operation, no wait | Check 32-bit generation and deadline. Replay only `replay_safe == True` outbound operations within budget | Retire late completion under original owner. Preserve independent commit receipt | Keep completion capacity reserved from submission |
 | Outcome → response slot | Serializer moves owned bytes into one slot, no wait | Before first byte, bounded fallback if safe. Never rerun handler to rebuild output | Release unsent bytes after last borrower | Stop dispatch while occupied. Use reserved refusal or close |
-| Writable → send | Worker owns unsent suffix, nonblocking | Advance by positive count only. Preserve tail on would-block. Close on fatal error or zero progress from send | Drop remaining output, record one terminal outcome | Keep read admission paused and enforce write deadline |
-| Drained → next or retire | Worker, no wait | Consume buffered suffix immediately or schedule local work. Failed rearm retires fd | Close after final response if peer sent EOF | Reserve local continuation or process bounded work before sleeping |
+| Writable → send | Worker owns unsent suffix, nonblocking | Advance by positive count only. Preserve tail on would-block. Close on fatal error or zero progress from send | Drop remaining output, record one terminal outcome | Keep read admission paused and enforce `WriteProgressDeadline` |
+| Drained → next or retire | Worker, no wait | Consume buffered suffix immediately only if prior request's framed body reached EOF (or `<= 4 KiB` unread body was synchronously drained); otherwise force `Connection: close` and discard suffix | Close after final response if peer sent EOF | Reserve local continuation or process bounded work before sleeping |
 | Shutdown → cleanup | Worker stops admission, drains to absolute deadline | Unwind acquired resources once. No automatic transaction retry after uncertain commit | Reclaim only after all users release | Cancel remaining waiters, retain outstanding operation storage until terminal notification |
 
 Use [level-triggered epoll](https://man7.org/linux/man-pages/man7/epoll.7.html).
@@ -64,12 +64,23 @@ last available byte has been offered, including any deferred suffix.
 | Complete | Emit one request and persistence decision. Require explicit reset before next message | Immutable result and unconsumed suffix |
 | Rejected | Latch one reason. Never resynchronize on a guessed boundary | Rejection code and close decision |
 
-Follow [RFC 9112 framing](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3)
-and [pipelining](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.3.2).
-Sweet rejects mixed Transfer-Encoding and Content-Length, duplicate lengths, invalid
-line endings, folding, overflow and ambiguous coding chains. Never forward a rejected
-suffix. Distinguish normal idle EOF from truncation mid-message. Response encoders
-honor method and status body restrictions. The first positive send commits the
+Follow [RFC 9112 framing](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3),
+[pipelining](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.3.2), and
+[early-response connection Tear-Down](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.6).
+Sweet rejects mixed `Transfer-Encoding` and `Content-Length`, duplicate singleton framing/security
+headers (`Host`, `Authorization`, `Content-Length`, `Content-Type`, `Upgrade`), `:authority != Host`
+mismatches on H2/H3, header blocks exceeding `max_head_bytes <= 65,535` (preserving non-wrapping
+`UInt16` `(off, len)` spans), invalid line endings, folding, overflow, and ambiguous coding chains
+(`Cookie` chains multiple header lines per RFC 9113 §8.2.3). Never forward a rejected suffix.
+When Phase-1 (`FromRequestParts`), routing, or body-limit enforcement rejects a request **before**
+its framed HTTP/1.1 body has been consumed to EOF, synchronously drain and discard the remaining
+body only if `<= 4 KiB` is already resident in the receive buffer; otherwise force `Connection: close`,
+discard any unread suffix, and retire the socket after the error response flushes so attacker-controlled
+body bytes can never be parsed as the next pipelined request. Accept `PROXY v1/v2`, `Forwarded` /
+`X-Forwarded-*`, and incoming W3C `traceparent` exclusively from configured `trusted_proxies`
+(failing closed on non-PROXY prefaces when enabled, and never letting client `sampled=01` flags
+bypass local `WideEvent` rate caps). Distinguish normal idle EOF from truncation mid-message.
+Response encoders honor method and status body restrictions. The first positive send commits the
 response on the wire. A database commit has its own independent point of no return.
 
 **Example.** A read ends in the first byte of a two-byte body. The next read contains

@@ -1,5 +1,12 @@
 # Requirements Document
 
+> **Superseded by dedicated package specifications (2026-12-13).**
+> This combined enhancement document has been split and upgraded into two dedicated, Constitution-v3.2.0-compliant specifications engineered for 10×–100× hot-path performance:
+> - **HTTP Client:** [sweet-http-client/requirements.md](../sweet-http-client/requirements.md) and [design.md](../sweet-http-client/design.md) (Undici `dispatch` + fasthttp 0-alloc + Hyper/libcurl/Flare H1/H2/H3 + Platformatic coalescing + `CanonicalOpIR` typed outbound ops).
+> - **Structured Logger ("Photon v2"):** [sweet-logger/requirements.md](../sweet-logger/requirements.md) and [design.md](../sweet-logger/design.md) (Quill/NanoLog deferred binary SPSC frontend → off-core TSC-merged Flusher + Uber Zap pre-baked `With(...)` prefix & tick-window sampler + Rust `tracing` `Callsite`/`Interest` + backtrace ring + NDJSON/SweetBin sinks).
+>
+> All ratified requirements (Reqs 1–28), R4/R5/R8b amendments, and defect fixes (`D1–D12`) below are preserved and expanded in those two authoritative packages. Retain this file for historical traceability.
+
 ## Introduction
 
 **Release scope.** Follow [N1](../sweet-api-framework/native-migration.md). Build HTTP/1.1,

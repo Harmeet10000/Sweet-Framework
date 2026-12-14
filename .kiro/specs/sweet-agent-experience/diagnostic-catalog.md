@@ -25,6 +25,9 @@ owner, safe repair or available alternatives, recheck argv and evidence status.
 | SW501 | Stale completion delivery | Inspect operation, waiter generation and original resource owner |
 | SW502 | Trace incomplete, unsupported or corrupt | Reject replay. Identify first invalid record without exposing its payload |
 | SW503 | Verification lacks matching evidence | Re-run the named check on the current inputs |
+| SW510 | Missing or invalid authorization contract | Name the operation, protected resource type, required check/filter mode, and canonical binding; show the `AuthzContract` location |
+| SW511 | Invalid authorization policy reference | Show the unknown action/resource/relation/subject type or predicate field/operator and the nearest declared schema ID |
+| SW512 | Unsound authorization filter plan | Show the missing field-catalog entry, unsupported operator/relation expansion, or unbounded post-check; offer an exact plan or fail closed |
 
 For the missing-provider fixture the causal path is `users.get → Users → Db`. Selecting a
 live pool or an in-memory provider changes semantics. Offer both where compatible and

@@ -1,20 +1,18 @@
 # Operation manifest and command protocol
 
-The compiler owns normalization. The planned CLI, editor, docs and offline verifier
-read the same immutable snapshot. Every consumer checks schema major and build identity.
-The [pilot reader](experiments/ax.py) implements a literal subset for one fixed fixture.
+`AppPlan.freeze()` over [Canonical Operation IR](../sweet-api-framework/operation-ir.md) owns normalization — **there is no second hand-written manifest or manual effect registry** (superseding `src/sweet/ax/manifest.mojo` and hand-maintained rows in `verification/registry/targets.json`). The planned CLI, editor, docs, OpenAPI 3.1 generator, and offline verifier read the same immutable snapshot. Every consumer checks schema major and build identity. The [pilot reader](experiments/ax.py) implements a literal subset for one fixed fixture.
 
 ## Snapshot v1
 
 | Field group | Required semantics |
 |---|---|
-| Envelope | Schema major/minor, target triple, Mojo pin, feature profile, producer version, graph digest, source digest, documentation digest |
-| Identity | Explicit stable operation ID, declaration kind, owning package, repository-relative path, zero-based half-open UTF-8 byte range and source content digest |
-| Contract | Method and normalized route shape where applicable, input schema refs, constraints, success, closed failure tags, recovery, public codes and status mappings |
-| Composition | Ordered middleware, required and provided ports, provider IDs, acquisition order, lifetime, cancellation and cleanup boundaries |
-| Cost | Borrow owner and end, permitted escapes, suspension points, copy sites, per-request allocation, scratch and queue bounds with units |
-| Capabilities | Required feature IDs, authority, compiled availability, configured state, observed availability and observation provenance |
-| Evidence | Invariant IDs, verification selectors, example IDs, source references, implementation status and unknown edges |
+| Envelope | Schema major/minor, target triple, Mojo pin, feature profile, producer version, `code_digest` (structural + `.text.sweet.hot`), `doc_digest` (descriptions/examples/tags), `source_digest`, and build fingerprint pinning runtime binary ↔ snapshot |
+| Identity | Explicit stable `op_id`, `TransportKind` (`Unary \| ServerStream \| Duplex`), `hot_hint` (`auto \| hot \| cold`), owning package, repository-relative path, zero-based half-open UTF-8 byte range, and source content digest |
+| Contract | Method bitmask, normalized route shape, `FromRequestParts` schemas + Sucrose `usage_mask`, single `FromRequest` body mode, `Ref:Rain`-interned `SchemaNode` IDs, `Exact Mirror` flag, `Outcome[A, E]` success, closed `Fail(E)` tags, RFC 9457 Problem Details status mappings, and `Abort` exits |
+| Composition | Ordered middleware, `FromRef` narrow required ports, provided ports, provider IDs, acquisition waves, scope lifetime, `guard_mode` (`Override \| Standalone`), `defer` hooks, cancellation and cleanup boundaries |
+| Cost | Borrow owner and end, permitted escapes, `PendingSlot` compaction size, `RequestArena` / reply / stream caps, Tier-A descriptor vs Tier-B `@hot` lowering tier, copy sites, and queue bounds with units |
+| Capabilities | Required feature IDs (including `http2`, `http3`, `websocket`, `sse`, `tls_provider`, `ktls`, `io_uring`, `ebpf_steering`), authority, compiled availability, configured state, observed availability, and observation provenance |
+| Evidence | **Capability-derived obligations** (auto-computed from transitive ports & `TransportKind` per [operation-ir.md §4](../sweet-api-framework/operation-ir.md)), invariant IDs, verification selectors, example IDs, source references, implementation status, and unknown edges |
 
 Use global namespaced IDs. Intern dense integer indices per build only. Preserve semantic
 order for middleware and plans. Sort sets by stable ID. Validate uniqueness, dangling refs,

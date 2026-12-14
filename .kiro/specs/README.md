@@ -12,25 +12,40 @@ first. All Mojo implementation is held pending per-API stable markers. Start wit
 [execution model](sweet-api-framework/execution-model.md) and [active work](sweet-api-framework/tasks.md#active-design-and-formal-work).
 Run `python3 verification/check.py pipeline` for a socket-free model.
 
-1. Check the [Mojo-only runtime decision and migration plan](sweet-api-framework/native-migration.md). It records the removed loaders, permitted OS calls and separate verification tools.
-2. Read the [worked operation and runtime design](sweet-api-framework/design.md). The same operation contract drives dispatch, validation, documentation and dependency checks.
+1. Read Sweet's [engineering philosophy](sweet-api-framework/philosophy.md) (anchored in the systems literature canon + Axum, Actix-web, Elysia v2, EffectTS, Seastar, Flare, and Platformatic), the [10-stage request-lifecycle performance & Flare adoption blueprint](sweet-api-framework/request-lifecycle-perf.md), and the [Mojo-only runtime decision and migration plan](sweet-api-framework/native-migration.md).
+2. Read the [Canonical Operation IR](sweet-api-framework/operation-ir.md) — **the single source of truth** uniting routes, schemas, `Outcome[A, E]`, Applicative validation, `Pull` streams, providers, Profile-Stratified Hybrid Lowering, OpenAPI 3.1, AX graphs, and derived obligations — alongside the [worked operation and runtime design](sweet-api-framework/design.md).
 3. Read the [agent experience contract](sweet-agent-experience/design.md) for the shared semantic graph, offline tools and [runnable AX experiments](sweet-agent-experience/experiments/README.md).
 4. Run `pixi run python .kiro/specs/experiments/verify.py` from the repository root. See [what this proves](experiments/README.md).
 5. After S1 admission, pick a cleared item from the [implementation sequence](sweet-api-framework/tasks.md). Check the [master requirements](sweet-api-framework/requirements.md) and the relevant owner below. Use the [roadmap](sweet-api-framework/implementation-roadmap.md) for performance gates and deferrals.
 
 | Question | Owning spec | First invariant to check |
 |---|---|---|
+| Why is Sweet architected this way? | [Philosophy](sweet-api-framework/philosophy.md) | The Twelve Laws, Tier-0 vs Tier-1 hardware fast paths, L1i/HugePage frontend budget |
+| How does Sweet hit its 10 µs/req lifecycle budget & what comes from Flare? | [Request Lifecycle Perf & Flare Adoption](sweet-api-framework/request-lifecycle-perf.md) | 10-stage pipeline, 4-slot CQE `prefetcht0`, Flare PHF Paradox, Mojo 1.2 stdlib landmines |
+| What is the single source of truth for an operation? | [Canonical Operation IR](sweet-api-framework/operation-ir.md) | One `OperationSpec` + `SchemaNode` + closed 3-exit `Outcome[A, E]`, zero shadow manifests |
+| How do engineers & agents debug production hangs, crashes, and tail spikes? | [Debugging & Diagnostics](sweet-debugging/requirements.md) and [design](sweet-debugging/design.md) | Cockburn use cases, Agans 9 rules, Vostokov tagged dumps/flight recorder, Sites `<1%` timeline, Nasser detectors (`SW401..SW409`) |
 | How can an agent understand, change and verify this operation? | [Agent experience](sweet-agent-experience/requirements.md) | One source of facts, versioned diagnostics, conservative impact analysis and replay |
 | What has actually been verified? | [Verification pilots](formal/README.md) and [target index](formal/verification-status.md) | Match evidence to the exact property, bounds and implementation |
 | What may this operation do? | [Framework](sweet-api-framework/design.md) | Declared success, failures and required ports agree with the implementation |
-| When can this storage be reused? | [Memory](sweet-memory/requirements.md) | A timeout ends a wait. In-flight I/O keeps its own storage |
+| How do HTTP/2 streams, HPACK and flow control work? | [HTTP/2](sweet-http2/requirements.md) and [design](sweet-http2/design.md) | Pure-Mojo sans-I/O, ring-buffered HPACK, parity-shifted `StreamSlab`, coalesced `WINDOW_UPDATE(0)`, Rapid-Reset defense |
+| How do QUIC v1, QPACK and HTTP/3 work? | [HTTP/3](sweet-http3/requirements.md) and [design](sweet-http3/design.md) | Sans-I/O QUIC/H3, eBPF SCID steering, `recvmmsg`/GSO/`SO_TXTIME`, zero-blocked QPACK default |
+| How are listeners, connections, limits, and shutdown owned? | [Server runtime shell](sweet-server/requirements.md), [design](sweet-server/design.md), and [research](sweet-server/research.md) | Thread-per-core slots + generation safety, split absolute deadlines, typed admission, three-phase drain, tracked upgraded connections |
+| How do WebSockets work across H1, H2 and H3? | [WebSocket](sweet-websocket/requirements.md) and [design](sweet-websocket/design.md) | Unified `DuplexOp`, pre-buffer length reject (`1009`), fused SIMD unmask+UTF-8, shared broadcast slabs |
+| How does zero-spin SSE work across H1, H2 and H3? | [SSE](sweet-sse/requirements.md) and [design](sweet-sse/design.md) | Unified `ServerStream`, idle `EPOLLOUT` disarm + `TimerWheel` keep-alive, lone-CR hardening |
+| When can this storage be reused? | [Memory](sweet-memory/requirements.md) | A timeout ends a wait; detach 64 KiB `RequestArena` into 256 B `PendingSlot` before parking |
 | Who starts and stops each provider? | [Lifecycle](sweet-lifecycle/requirements.md) | Start dependencies before dependents and unwind partial starts |
-| What crossed the wire? | [Validator](sweet-validator/requirements.md) | One schema, bounded diagnostics, field-level paths |
-| Can this call retry? | [Client and logger](http-client-and-logger-enhancement/requirements.md) | Replayable payload, allowed operation and remaining deadline |
-| Can I retain this row? | [ORM](mojo-orm/requirements.md) | Cursor view or owned copy, with an explicit session lifetime |
+| What crossed the wire? | [Validator](sweet-validator/requirements.md) | One `SchemaNode`, L1i-resident descriptor engine, Applicative error accumulation, bounded diagnostics |
+| Can this call retry or race H3/H2 with zero heap allocs? | [HTTP Client](sweet-http-client/requirements.md) and [design](sweet-http-client/design.md) | Pooled `ClientReqSlot`/`ClientRespSlot`, interned `OriginId`, nonblocking H3/H2 race, 20% retry budget, replayable deadline |
+| How does logging hit ~8–20 ns on the hot core? | [Structured Logger (Photon v2)](sweet-logger/requirements.md) and [design](sweet-logger/design.md) | Deferred binary SPSC frontend → off-core TSC-merged Flusher, Zap `With(...)` prefix & tick sampler, Loguru DX/AX layer, `INV-LOG-1..7` |
+| How do retries, budgets, circuits, and hedges stay deterministic? | [Resilience (Tenacity + EffectTS)](sweet-resilience/requirements.md) and [design](sweet-resilience/design.md) | Composable `Stop`/`Wait`/`RetryIf`, `Abort` immunity, 20% retry budget, `TestClock`/`TestRandom`, 0-alloc `PendingSlot` wait |
+| How are protocol & domain state machines made explicit? | [Statecharts (XState v5 + EffectTS)](sweet-state/requirements.md) and [design](sweet-state/design.md) | `.rodata` bitmask LCA statecharts (`<15 ns`), `invoke`/`after` structured cancellation, `state_epoch`, offline Mermaid/SCXML/AX export |
+| How do auth, passwords, JWT/JWKS, OAuth2, and authorization work? | [Auth (`argon2`/`bcrypt`/`itsdangerous`/`authlib` + authorization core)](sweet-auth/requirements.md), [design](sweet-auth/design.md), and [authorization research](sweet-auth/authorization-research.md) | Pure-Mojo crypto, off-reactor Argon2id/bcrypt pool, zero-alloc JWT verify, `SecretBytes` zeroization, Axum-style extractors; compiled relation/predicate checks, snapshot consistency, conservative SQL filter plans, freeze-verified object-level enforcement |
+| How do rate limiting, security headers, CORS, and idempotency work? | [Guard (`slowapi` + `fastapi-guard` + GCRA)](sweet-guard/requirements.md) and [design](sweet-guard/design.md) | 16 B SipHash GCRA table, CIDR radix trie, server-side `Idempotency-Key` FSM, `sweet-health` & `sweet-openapi` |
+| Can I retain this row? | [ORM](mojo-orm/requirements.md) | Cursor view or owned copy, Direct-to-Wire read projection, sans-I/O `PgPoolLedger` |
 | Was this job committed? | [Tasks](sweet-tasks/requirements.md) | Local acceptance and confirmed commit have different receipts |
-| What time is it? | [Scheduler](sweet-scheduler/requirements.md) | Absolute monotonic deadlines, civil time for cron |
-| What can we explain after cancellation? | [Observability](sweet-observability/requirements.md) | Stable operation IDs, bounded dimensions and owned export records |
+| What time is it? | [Scheduler (APScheduler parity)](sweet-scheduler/requirements.md) and [design](sweet-scheduler/design.md) | Intrusive `TimerWheel` + bitmask bucket skipping, full APScheduler trigger algebra, monotonic waits & civil cron |
+| What libraries are queued for 1-to-1 Mojo porting? | [Porting Backlog (`TODO.md`)](../../TODO.md) | `msgspec`, `asyncpg`, `alembic`, `celery`, `faststream`, `flower`, `crawl4ai`, `docling` |
+| What can we explain after cancellation or unknown-unknown failures? | [Observability](sweet-observability/requirements.md) and [design](sweet-observability/design.md) | Low-cardinality `CoreMetrics` + high-cardinality `WideEventSlot`, local tail-biased sampling, `sweet analyze` BubbleUp |
 
 ## Reading order when documents disagree
 

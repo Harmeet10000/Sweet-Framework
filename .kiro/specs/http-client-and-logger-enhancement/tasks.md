@@ -1,5 +1,7 @@
 # Implementation Plan: HTTP Client and Logger Enhancement
 
+> **Architecture pointer (2026-12-13):** Implementation remains held under [S1](../sweet-api-framework/mojo-stability.md). When S1 clears, execute against the upgraded authoritative specifications: [sweet-http-client](../sweet-http-client/design.md) and [sweet-logger](../sweet-logger/design.md), preserving the DR-19 logger defect-fix sequence (`D4/D5 -> D1-D3/D9-D12 -> D6-D8`).
+
 **[S1](../sweet-api-framework/mojo-stability.md) · implementation held.** Only design,
 external verification and observation of existing artifacts are active. All Mojo work
 below, including spikes, waits for per-API stable evidence.
