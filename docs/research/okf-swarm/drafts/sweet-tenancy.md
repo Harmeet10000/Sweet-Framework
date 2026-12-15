@@ -26,8 +26,12 @@ invariants and the negative test matrix.
   buckets, and idempotency scopes. Tenant lifecycle is scoped per message, never
   per batch/process.
 - **TEN-03 (background re-authorization).** Deferred/background execution SHALL
-  re-evaluate authorization at fire time against a pinned `AuthzSnapshot`
-  (`AtLeast(token)` floor); enqueue-time permission is stale by definition. Jobs
+  re-evaluate authorization at fire time against a pinned `AuthzSnapshot`.
+  A floor alone is insufficient: `AtLeast(enqueue_revision)` must not resurrect
+  a permission revoked after enqueue, so snapshot selection SHALL also require
+  the subject/tenant revocation watermark to be current within the declared
+  freshness bound (or fail closed when freshness cannot be proven). Enqueue-time
+  permission is stale by definition. Jobs
   SHALL NOT execute under ambient/global authority. Execution identity descriptor:
   `(tenant_id, principal/service identity, auth_scheme, auth_ver floor,
   correlation_id)` — owner to decide scheduler-vs-tasks home (04 open decision 2;

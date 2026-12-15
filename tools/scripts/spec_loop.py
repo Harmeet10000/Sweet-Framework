@@ -346,10 +346,16 @@ class Loop:
         current = self.snapshot_scope()["dirty_hashes"]
         allowed = set(self.targets())
         violations = []
-        for path, digest in sorted(current.items()):
+        for path in sorted(set(baseline["dirty_hashes"]) | set(current)):
             if path in allowed:
                 continue
-            if baseline["dirty_hashes"].get(path) != digest:
+            if path not in current:
+                candidate = self.root / path
+                now = sha256(candidate) if candidate.is_file() else "<missing>"
+                if now != baseline["dirty_hashes"][path]:
+                    violations.append(f"scope violation: path left the dirty set `{path}` (restored/deleted against baseline)")
+                continue
+            if baseline["dirty_hashes"].get(path) != current[path]:
                 violations.append(f"scope violation: unexpected path touched `{path}`")
         return violations
 
@@ -556,7 +562,23 @@ Return concise markdown findings with severity (blocking/major/minor), exact fil
             prompt = self.fixer_prompt(key, self.check_summary(result))
             self.run_stage(fix_key, self.config["fixer_model"], self.config.get("fixer_agent", "build"), prompt)
 
+    def targets_digest(self) -> str:
+        h = hashlib.sha256()
+        for rel in self.targets():
+            h.update(rel.encode() + b"\0")
+            path = self.root / rel
+            h.update(path.read_bytes() if path.is_file() else b"<missing>")
+            h.update(b"\0")
+        return h.hexdigest()
+
     def review(self, iteration: int) -> bool:
+        digest = self.targets_digest()
+        for idx in range(len(self.config["reviewers"])):
+            key = f"iter-{iteration}-review-{idx}"
+            step = self.state["steps"].get(key)
+            if step and step.get("completed") and step.get("targets_digest") not in (None, digest):
+                del self.state["steps"][key]
+                self.state.pop("review_verdicts", None)
         reviewers = self.config["reviewers"]
         results = []
         for idx, reviewer in enumerate(reviewers):
@@ -576,6 +598,7 @@ Return concise markdown findings with severity (blocking/major/minor), exact fil
                 return False
             verdict = matches[-1].upper()
             step["verdict"] = verdict
+            step["targets_digest"] = digest
             self.record(key, step)
             results.append((key, verdict, text))
         blocking = [r for r in results if r[1] != "APPROVE"]
@@ -647,9 +670,9 @@ Return concise markdown findings with severity (blocking/major/minor), exact fil
 
     def maybe_external(self) -> None:
         mode = self.config.get("external", "none")
-        if mode in ("none", "coderabbit", "both"):
+        if mode in ("coderabbit", "both"):
             self.run_coderabbit()
-        if mode in ("none", "greptile", "both"):
+        if mode in ("greptile", "both"):
             self.run_greptile()
 
     def run_coderabbit(self) -> dict:
@@ -678,7 +701,7 @@ Return concise markdown findings with severity (blocking/major/minor), exact fil
             "tool_returncode": run["returncode"],
             "seconds": run["seconds"],
             "log": run["log"],
-            "output": str(out.relative_to(self.root)),
+            "output": relpath(out),
         }
         self.record(key, result)
         return result
@@ -718,7 +741,7 @@ Return concise markdown findings with severity (blocking/major/minor), exact fil
             "tool_returncode": run["returncode"],
             "seconds": run["seconds"],
             "log": run["log"],
-            "output": str(out.relative_to(self.root)),
+            "output": relpath(out),
         }
         self.record(key, result)
         return result
@@ -735,6 +758,18 @@ def shutil_which(name: str) -> str | None:
 
 
 def cmd_init(args: argparse.Namespace) -> int:
+    state_dir = Path(args.state).resolve()
+    state_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = state_dir / ".lock"
+    with lock_path.open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit(f"another loop is running for {state_dir}")
+        return _cmd_init_locked(args)
+
+
+def _cmd_init_locked(args: argparse.Namespace) -> int:
     state_dir = Path(args.state).resolve()
     if state_dir.exists() and (state_dir / STATE_FILE).exists() and not args.force:
         raise SystemExit(f"state already exists at {state_dir}; pass --force to reinitialize")
@@ -849,11 +884,18 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 
 def cmd_checks(args: argparse.Namespace) -> int:
-    loop = Loop(Path(args.state).resolve())
-    label = args.label or "manual"
-    result = loop.deterministic_checks(label)
-    print(loop.check_summary(result))
-    return 0 if result["passed"] else 1
+    state_dir = Path(args.state).resolve()
+    lock_path = state_dir / ".lock"
+    with lock_path.open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit(f"another loop is running for {state_dir}")
+        loop = Loop(state_dir)
+        label = args.label or "manual"
+        result = loop.deterministic_checks(label)
+        print(loop.check_summary(result))
+        return 0 if result["passed"] else 1
 
 
 def cmd_external(args: argparse.Namespace) -> int:

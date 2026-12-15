@@ -133,7 +133,7 @@ Insert into `mojo-orm` design (schema/DDL derivation) and a freeze check referen
 
 Proposed rule:
 
-> A tenant-scoped foreign key SHALL reference a unique key that includes the tenant component (composite `(tenant_id, id)`), and the ORM SHALL reject a schema where a tenant-scoped relation targets a globally-unique bare `id`. This prevents a valid object ID from another tenant from forming a cross-tenant relationship.
+> A tenant-scoped foreign key SHALL use the **source row's own `tenant_id`** and reference a tenant-inclusive unique key — e.g. `document(tenant_id, folder_id) REFERENCES folder(tenant_id, id)` — and the ORM SHALL reject a schema where a tenant-scoped relation targets a globally-unique bare `id` or a key the source row does not itself supply the tenant component for. (A composite target key alone is insufficient: tenant A could reference `(tenant_id=B, folder_id)` and satisfy it.)
 
 Acceptance test: create `document.folder_id` pointing at another tenant's `folder.id`; insert must fail at the DB constraint and at freeze if the schema omits tenant in the referenced key.
 

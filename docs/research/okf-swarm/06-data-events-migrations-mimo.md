@@ -283,7 +283,10 @@ Proposed requirements (PROPOSED language):
   "`request timed out` does not mean `charge did not happen`."
 
 **Acceptance tests:** commit-order gap test (insert row A with lower id, delay its
-commit past row B, assert the relay publishes both in commit order and never drops A);
+commit past row B, assert the relay publishes BOTH and never drops A; with
+`SKIP LOCKED` claiming, B may publish before A — global commit order is NOT
+guaranteed by polling relays, only per-aggregate `seq` ordering is, so ordering
+assertions apply only where a stream declares them);
 crash-between-state-and-outbox test (no outbox row ⇒ no publish, transaction rolled
 back); duplicate-delivery test (inbox absorbs it, side effect runs once); NOTIFY
 disconnect test (polling fallback picks up within one heartbeat).
@@ -483,9 +486,12 @@ Proposed language (PROPOSED), sourced from
 >    created `CONCURRENTLY`, check constraints landing `NOT VALID` first. No rename, no
 >    drop, no NOT NULL without a default, in an expand step. *OKF:* "Old code keeps
 >    running untouched — new structures are simply unused" (`:36`).
-> 3. **Migrate** steps SHALL write both representations (or write-new/read-old with
->    fallback such as `COALESCE(new_col, old_expr)`) and SHALL shift read cohorts
->    gradually. The two overlapping **compatibility windows** — backward (new schema
+> 3. **Migrate** steps SHALL keep the OLD representation authoritative for reads
+>    until every old-version writer has drained — new instances MAY dual-write,
+>    but a `COALESCE(new_col, old_expr)` read is only safe after the cutover gate,
+>    because an old instance can still write the old representation after a new
+>    instance wrote the new one (stale-A-over-fresh-B). Read cohorts shift only
+>    after that drain is proven. The two overlapping **compatibility windows** — backward (new schema
 >    still serves old code) and forward (old column still present under new code) —
 >    are what make a fleet roll one instance at a time instead of atomically (`:40`).
 > 4. **Backfill** SHALL be performed in throttled keyset batches
@@ -494,9 +500,11 @@ Proposed language (PROPOSED), sourced from
 >    migration is paused, the operator is told, nothing is corrupted. "This is won or
 >    lost on observability: backfill progress, replication lag, per-version error
 >    rates" (`:37`).
-> 5. **Verify** SHALL be a measured parity check between the old and new
->    representations over a sampled population, with the acceptance threshold stated in
->    the migration. Contract SHALL NOT run on "looks fine" or on the calendar; it SHALL
+> 5. **Verify** SHALL be a COMPLETE parity proof over the full remaining population
+>    (row counts + checksums/digests per representation) with the acceptance
+>    threshold stated in the migration — sampling may guide debugging but SHALL NOT
+>    by itself authorise contract, since a sample can miss the one unbackfilled row
+>    whose old value contract would destroy. Contract SHALL NOT run on "looks fine" or on the calendar; it SHALL
 >    run on measured parity — "contract on measured parity (zero gap sustained,
 >    fallback-free serving, clean deploy manifest) — never on the calendar" (`:54`).
 > 6. **Contract** steps SHALL be a separate, separately-reviewable migration applied

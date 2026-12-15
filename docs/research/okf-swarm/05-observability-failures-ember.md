@@ -573,7 +573,10 @@ No evidence-capture contract.
    (cold|warm), stats age. Hot-path WideEvents carry the hash + counts only.
 3. `mojo-orm` (owner OPEN-D6) — PROPOSED budget formula requirement:
    `peak_mem ≤ Σ_sessions Σ_operators work_mem × (hash_multiplier if hash)
-   × parallel_workers` with admission bound (queue/deadline/reject); prepared
+   × (parallel_workers + 1)` — participating processes INCLUDE the query leader,
+   so zero parallel workers still budgets the leader's own `work_mem` (e.g. an
+   operator sort); the bound excludes planning memory and non-operator allocations,
+   which SHALL be stated wherever the bound is quoted. Admission bound (queue/deadline/reject); prepared
    plans SHALL be captured per selectivity class in tests (`EXPLAIN EXECUTE`
    with representative binds; write forms rollback-wrapped).
 
@@ -675,7 +678,10 @@ fleet-counted provider limiter, adaptive controller.
 2. `sweet-tasks` Req 4 + Req 6 — append (**PROPOSED**): at dispatch/claim time
    (not only enqueue), if `now > message_ttl_deadline` the task SHALL dead-letter
    with reason `expired_before_dispatch` WITHOUT invoking the handler/provider
-   call; TTL SHALL be checked against the same monotonic clock as leases.
+   call; TTL SHALL be persisted as a portable expiry (wall-clock deadline plus claim
+   counter) — a bare monotonic timestamp is not comparable across hosts/boots —
+   and the worker SHALL derive a local monotonic deadline at claim time,
+   compared on that host's monotonic clock (the same clock leases use).
 3. `.kiro/specs/sweet-resilience/requirements.md` — new (**PROPOSED RES-14**):
    Outbound provider rate limiting.
    1. Provider quotas are fleet-scoped: local per-core/per-process limiters

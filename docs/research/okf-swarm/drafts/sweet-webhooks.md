@@ -40,9 +40,11 @@ publication), `sweet-http-client` (outbound transport), `sweet-observability`
   Effects SHALL be applied asynchronously by a lease-claimed worker; the handler
   SHALL NOT apply business effects inline before ack.
 - **WH-05 (idempotent effect).** Effect application SHALL be idempotent under
-  duplicate delivery: the effect and its dedupe record (event ID + tenant scope +
-  consumer identity) commit in one transaction. Duplicate ID with a *different*
-  payload SHALL be recorded as an anomaly, never silently applied.
+  duplicate delivery: the effect and its dedupe record (producer namespace +
+  event ID + tenant scope + consumer identity) commit in one transaction — event
+  IDs are producer-scoped (WH-01), so two producers sending ID `42` must never
+  collide. Same complete identity with a *different* payload SHALL be recorded
+  as an anomaly, never silently applied.
 - **WH-06 (out-of-order and version guard).** Provider events carrying monotonic
   version/sequence SHALL apply in version order per aggregate; stale versions SHALL
   be acknowledged-and-ignored (recorded), never applied. Signed timestamp and
@@ -80,4 +82,3 @@ publication), `sweet-http-client` (outbound transport), `sweet-observability`
 Not a message broker; not a scheduler replacement; does not own business event
 schemas (see `sweet-events`); does not reimplement HTTP transport or retry policy
 (`sweet-http-client`, `sweet-resilience`).
-

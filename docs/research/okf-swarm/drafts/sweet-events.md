@@ -32,12 +32,15 @@ Owning ID spaces: `EVT-*` (envelope), `OBX-*` (outbox/relay/inbox). Depends on:
   event. The simple shape (handler writes outbox directly, no domain-event layer)
   SHALL be allowed. (06 PROPOSED-01.)
 - **EVT-02 (envelope carries infrastructure only).** The envelope SHALL carry only
-  `id`, `source`, `type`, `time`, `subject`, `traceparent` (existing `TraceContext`),
-  and `seq`. Business data lives in `data` only. Envelope fields SHALL NOT be
-  user-settable per request.
+  `id`, `source`, `type`, `data` (business payload), `data_schema_version` (payload
+  major, mirroring the `.v<n>` suffix in `type`), `envelope_version`, `time`,
+  `subject`, `traceparent` (existing `TraceContext`), and `seq`. Envelope fields
+  SHALL NOT be user-settable per request.
 - **EVT-03 (per-entity monotonic seq).** Events for one aggregate SHALL carry a
-  producer-assigned monotonic `seq`. Consumers SHALL treat seq regressions as
-  duplicates and gaps as observables (metrics), not corruption.
+  producer-assigned monotonic `seq`. Deduplication is by event ID (EVT-02), never
+  by seq: a seq regression is NOT a duplicate — an out-of-order distinct event
+  (e.g. seq 2 arriving after 1 and 3) SHALL be parked/retried per the stream's
+  declared ordering, not discarded. Gaps are observables (metrics), not corruption.
 - **EVT-04 (independent versioning).** `type` major version bumps on breaking payload
   change; envelope version bumps only on envelope change. Consumers SHALL accept
   v1 and v2 of the same type simultaneously during a compatibility window.
@@ -54,9 +57,14 @@ Owning ID spaces: `EVT-*` (envelope), `OBX-*` (outbox/relay/inbox). Depends on:
   `WHERE published_at IS NULL` with a partial index; (2) LISTEN/NOTIFY wake-up with
   polling fallback and heartbeat. CDC/logical decoding is deferred (replication-slot
   WAL retention hazard; N1 tooling) and requires a slot-lag policy if ever adopted.
-- **OBX-03 (lease + fencing).** Relay claims SHALL carry lease + fencing token so
-  concurrent relays never publish the same row concurrently; at-least-once publish
-  is explicit, exactly-once *effect* is the consumer's job (OBX-04).
+- **OBX-03 (lease + fencing at the publication boundary).** Relay claims SHALL
+  carry lease + fencing token; the token SHALL be checked at the publication
+  boundary (by the publish endpoint/adapter against the current claim before
+  sending) where the endpoint supports it. Where it cannot, concurrent duplicate
+  publishes are explicitly permitted and OBX-04 consumer dedupe is the correctness
+  mechanism — a store-side check alone does not prevent a paused relay's in-flight
+  request landing after lease expiry. At-least-once publish is explicit;
+  exactly-once *effect* is the consumer's job (OBX-04).
 - **OBX-04 (inbox dedupe atomic with effect).** Consumers SHALL maintain an inbox
   record keyed by (event ID, consumer identity); dedupe and side effect commit in
   one transaction.
