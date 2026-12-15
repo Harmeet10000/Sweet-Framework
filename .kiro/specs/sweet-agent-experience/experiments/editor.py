@@ -25,7 +25,7 @@ def span(text, location):
 
 
 def projection(text, graph, revision):
-    ax.require(revision == ax.digest(text), "SW401 document changed")
+    ax.require(revision == ax.digest(text), "SW451 document changed")
     info = ax.manifest(text, graph)
     return {
         "revision": revision,
@@ -56,12 +56,12 @@ def action(text, revision, version, maximum):
 def stage(text, version, plan):
     ax.require(
         version == plan["version"] and ax.digest(text) == plan["revision"],
-        "SW401 stale action",
+        "SW451 stale action",
     )
     if not plan["edits"]:
         return text
     maximum = int(plan["edits"][0]["newText"])
     ax.require(
-        plan == action(text, plan["revision"], version, maximum), "SW403 changed action"
+        plan == action(text, plan["revision"], version, maximum), "SW453 changed action"
     )
     return ax.apply(text, ax.preview(text, plan["revision"], maximum))

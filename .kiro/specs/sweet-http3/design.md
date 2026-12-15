@@ -136,9 +136,9 @@ The RFC §16 varint codec validates the encoded length class, input availability
 
 The state machine separates:
 
-- Connection lifecycle: Initial/handshake/active, closing, draining, retired.
-- Packet-number spaces: Initial, Handshake, and Application Data.
-- Send/receive keys and key phase.
+- Connection lifecycle: Initial/handshake/active, two-phase RFC 9114 §5.2 `GOAWAY` drain (`max_stream_id` advisory first, then exact `last_processed_stream_id` after 1 RTT; peer `GOAWAY` retries only unprocessed streams above `last_stream_id`), closing, draining, retired.
+- Packet-number spaces & coalesced datagrams: Initial, Handshake, and Application Data; the UDP receive pipeline loops over each datagram using each long-header packet's `Length` field (bounded by `max_coalesced_packets = 4`), accounting and decrypting `Initial + Handshake` / `Initial + 0-RTT + Handshake` per logical packet.
+- Send/receive keys, `key_phase` FSM & AEAD limits: bounded `prev / current / next` 1-RTT key epochs enforcing RFC 9001 §6.6 confidentiality/integrity packet limits, bounded update frequency, `KEY_UPDATE_ERROR` on illegal phase flips, and explicit secret zeroization when `prev` retires.
 - Local and peer transport parameters and flow-control counters.
 - Locally initiated and peer-initiated bidirectional/unidirectional stream IDs.
 - Stream send half and receive half, each with independent terminal state.
@@ -150,7 +150,7 @@ State transitions are single-owner operations. Active streams reside in four fix
 
 Transport parameters are encoded and validated as a bounded TLS extension. The endpoint rejects malformed encodings, duplicate parameters where forbidden, out-of-range values, and prohibited changes with the corresponding QUIC transport error.
 
-The implementation accounts for address migration and path validation separately from connection identity. A path change cannot transfer connection ownership: worker steering uses the stable destination connection ID, not source IP/port. Path challenge/response state and anti-amplification accounting are maintained per candidate path where required. `NEW_CONNECTION_ID` issuance/retirement remains bounded and rotation-safe.
+The implementation accounts for address migration and path validation separately from connection identity. A path change cannot transfer connection ownership: worker steering uses the stable destination connection ID, not source IP/port. Each path tracks independent `(cwnd, RTT, PMTU, PTO, anti_amplification_credit)` state, honors `disable_active_migration`, resets congestion/RTT/PMTU on peer IP change (preserving state only on NAT-rebinding port-only changes), and retires old `NEW_CONNECTION_ID`s within bounded rotation limits.
 
 ## 5. Loss Recovery, Congestion, ECN, and Timers
 

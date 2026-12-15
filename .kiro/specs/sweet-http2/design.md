@@ -285,8 +285,8 @@ The Rapid Reset limiter is per connection, uses saturating bounded counters, and
 |---|---|---|
 | `SW301` | Forbidden foreign runtime dependency detected | Block package/runtime enablement |
 | `SW302` | Requested capability is unsupported or held (including TLS gate) | Report unavailable capability; do not downgrade |
-| `SW303` | Invalid or internally inconsistent H2 configuration | Identify the conflicting limit before opening listener |
-| `SW304` | Memory-ledger reservation or stream-admission budget unavailable | Refuse/pause before allocation and expose the exhausted budget |
+| `SW305` | Invalid or internally inconsistent H2 configuration | Identify the conflicting limit before opening listener |
+| `SW306` | Memory-ledger reservation or stream-admission budget unavailable | Refuse/pause before allocation and expose the exhausted budget |
 
 Protocol error codes remain RFC wire outcomes and are not replaced with `SW*` diagnostics. Diagnostic metadata is bounded and carries the relevant stream/connection generation, stable invariant ID, configuration key, and remediation. Secrets, raw authorization values, and unbounded peer strings are excluded.
 
@@ -368,7 +368,7 @@ This design specifies deterministic sans-I/O transitions as readiness for possib
 | Stream reset is isolated | Connection owner / request runner | Abort only matching continuation | Reset one of two parked streams; falsified if sibling cancellation generation changes |
 | Shared payload remains immutable | TX scheduler | Refuse if second vector cannot be retained | Broadcast through different stream windows/IDs; falsified if payload bytes/headroom change |
 | Window updates and scheduler are bounded | Connection owner | Pause or reject before budget exhaustion | Exhaust one stream window; falsified if sibling stops despite available connection credit |
-| Connection and stream admission honor INV-M8 | Worker ledger | `SW304` / refusal before allocation | Attempt stream 101 at cap; falsified if a slot is allocated without reservation |
+| Connection and stream admission honor INV-M8 | Worker ledger | `SW306` / refusal before allocation | Attempt stream 101 at cap; falsified if a slot is allocated without reservation |
 | TLS gate is explicit | Capability manager | `SW302`, no fallback | Request TLS while gate open; falsified by a foreign provider load or ALPN advertisement |
 | AX inspection is inert | Offline tool | Report metadata only | Run inspect with no listener/provider; falsified by socket, handshake, or config mutation |
 

@@ -249,7 +249,7 @@ struct SseSlot:                             # Static assert: size_of[SseSlot]() 
     var slow_policy: UInt8
     var op_id_index: UInt16                 # CardinalityGuard comptime enum index
     var sub_count: UInt16                   # Active TopicRegistry subscriptions
-    var timer_handle: UInt64                # Core-local TimerWheel intrusive handle
+    var timer_handle: UInt64                # Core-local TimerWheel min-deadline multiplexer handle (heartbeat, write_stall, shutdown_drain)
     var ring_head: UInt16
     var ring_tail: UInt16
     var ring_cap: UInt16
@@ -262,7 +262,7 @@ struct SseSlot:                             # Static assert: size_of[SseSlot]() 
     var trace_id_lo: UInt64
     var span_id: UInt64
     var producer_slot: UInt32               # Optional PendingSlot/generator handle (pull mode)
-    var last_event_id_len: UInt16           # Bounded <= 128 B inline (or pool ref <= 256 B)
+    var last_event_id_len: UInt16           # Bounded <= 128 B canonical inline cap
     var flags: UInt16                       # PullPaused, ShutdownQueued, ReplayPending
     var last_event_id_inline: Array[UInt8, 128]
 ```
@@ -274,7 +274,7 @@ Replaces both Flare's multi-alloc `format_sse_event` and the historical `event.d
 **Algorithm (Single-Pass, Bounded, Scalar Oracle + SIMD Fast Path):**
 1. **Reserve Headroom:** Begin writing SSE payload at `slab.base + 128` (`HEADROOM_BYTES = 128`). Verify remaining slab capacity BEFORE each write; return `SseWireError::EventTooLarge` without overrunning.
 2. **Sanitized Single-Line Fields (`id:`, `event:`):**
-   - `id:` strips `0x00` (`NUL`), `0x0D` (`CR`), and `0x0A` (`LF`) in a tight scalar/SIMD filter loop.
+   - `id:` (`<= 128 B`) omits the `id:` line completely if `id` contains `0x00` (`NUL`, per WHATWG HTML §9.2.6), and strips `0x0D` (`CR`) and `0x0A` (`LF`) otherwise.
    - `event:` strips `0x0D` and `0x0A`.
 3. **SIMD-32/64 Newline Scan on `data`:**
    - Scan `data` in 32-byte (AVX2) or 64-byte (AVX-512) / 16-byte (NEON) vectors computing `mask = (v == 0x0D) | (v == 0x0A)` (scalar byte loop when `simd_scan_enabled == False` or for tail bytes).
@@ -427,7 +427,7 @@ sse_worker_bytes =
 | **`sweet-memory`** | Owns `SlotPool[SseSlot]`, `BlockPool`, `RequestArena` reset at handshake, and the `INV-M8` budget ledger. |
 | **`sweet-websocket`** | Shares the flat-array `TopicRegistry` data structure so pub/sub topics unify WS and SSE subscribers without duplicating registries. |
 | **`sweet-lifecycle`** | Drives 3-phase shutdown: stops new SSE upgrades in Phase 1; transitions active slots to `Draining` in Phase 2, emits shutdown event, flushes within `sse_drain_grace_ms`, and force-closes stragglers. |
-| **`sweet-observability`** | Records core-private `CoreMetrics` cells with `CardinalityGuard` labels and copies `trace_id`/`span_id` into `SseSlot` for `INV-L1..L6` log correlation. |
+| **`sweet-observability`** | Records core-private `CoreMetrics` cells with `CardinalityGuard` labels and copies `trace_id`/`span_id` into `SseSlot` for `INV-LOG-1..10` log correlation. |
 
 ---
 
@@ -497,6 +497,7 @@ All measurements obey **Constitution Principle IV**: open-loop load generation, 
 
 ## 14. Evidence & Traceability
 
-- **Internal specifications:** [sweet-sse/requirements.md](requirements.md); [Constitution v3.2.0](../../../sweet/.specify/memory/constitution.md); [philosophy.md](../sweet-api-framework/philosophy.md) (Laws L1–L12); [operation-ir.md](../sweet-api-framework/operation-ir.md) (§3–§8); [execution-model.md](../sweet-api-framework/execution-model.md); [sweet-memory/design.md](../sweet-memory/design.md) (`INV-M1..M8`); [sweet-scheduler/design.md](../sweet-scheduler/design.md) (`TimerWheel`); [sweet-lifecycle/design.md](../sweet-lifecycle/design.md) (3-budget shutdown); [sweet-observability/design.md](../sweet-observability/design.md) (`CoreMetrics`, `CardinalityGuard`, `INV-L1..L6`, `T1..T9`); [mojo-stability.md](../sweet-api-framework/mojo-stability.md) (S1); [native-migration.md](../sweet-api-framework/native-migration.md) (N1).
+- **Internal specifications:** [sweet-sse/requirements.md](requirements.md); [Constitution v3.2.0](../../../sweet/.specify/memory/constitution.md); [philosophy.md](../sweet-api-framework/philosophy.md) (Laws L1–L12); [operation-ir.md](../sweet-api-framework/operation-ir.md) (§3–§8); [execution-model.md](../sweet-api-framework/execution-model.md); [sweet-memory/design.md](../sweet-memory/design.md) (`INV-M1..M8`); [sweet-scheduler/design.md](../sweet-scheduler/design.md) (`TimerWheel`); [sweet-lifecycle/design.md](../sweet-lifecycle/design.md) (3-budget shutdown); [sweet-observability/design.md](../sweet-observability/design.md) (`CoreMetrics`, `CardinalityGuard`, `INV-LOG-1..10`, `T1..T9`); [mojo-stability.md](../sweet-api-framework/mojo-stability.md) (S1); [native-migration.md](../sweet-api-framework/native-migration.md) (N1).
 - **Superseded historical artifact:** [history/design.md](../sweet-api-framework/history/design.md) Component 14 (lines 1010–1200).
 - **External primary sources:** WHATWG HTML Living Standard §9.2; RFC 9112 §7.1; RFC 9113 §8.2.2; RFC 9114 §4.2; RFC 9457; Flare design-study reference (DR-02, `docs/research/07-flare-foundation-evaluation.md`, `flare/http/sse.mojo` cross-wire streaming, lone-CR injection defense, and `EPOLLOUT` idle-spin analysis); Elysia 1.4.28/2.0 pull-based streaming backpressure.
+- **Async Header & `ReplayRing` Lifetime Closures (`INV-M4`):** Async `io_uring`/`SEND_ZC` SSE chunks use slot-pinned `HeadroomSlab` headers (never stack headers), and `ReplayRing` entries live in refcounted immutable slabs overwritten **only** when `refcount == 0`.

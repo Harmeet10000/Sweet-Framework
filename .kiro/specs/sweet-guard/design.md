@@ -13,24 +13,24 @@ Most perimeter security vulnerabilities in FastAPI (`slowapi` + `fastapi-guard` 
 `AppPlan.freeze()` outlaws ad-hoc middleware ordering and lowers `CanonicalOpIR` guard contracts into **one non-negotiable execution pipeline**:
 
 ```text
-TCP Accept / HTTP Head Framed (<= 16 KiB, duplicate singleton headers rejected)
+TCP Accept / HTTP Head Framed (default <= 8 KiB head / <= 16 KiB framing, duplicate singletons rejected)
   │
   ├─► 1. TrustedProxy & IP Canonicalizer (0 allocs)
   │        PROXY v2 / rightmost-untrusted X-Forwarded-For -> ::ffff:0:0/96 unwrap -> IPv6 /64 mask
-  ├─► 2. IP Perimeter, Volumetric Shield & OPTIONS Preflight Fast-Path (0 allocs, 0 body read)
-  │        CIDR Radix Allow/Block -> CGNAT-safe AutoBan/Tarpit -> IP-prefix GCRA -> OPTIONS .rodata reply
+  ├─► 2. IP Perimeter, OriginMatcher, Volumetric Shield & OPTIONS Preflight (0 allocs, 0 body read)
+  │        CIDR Radix -> latch tarpit_candidate -> IP-prefix GCRA -> canonical OriginMatcher -> OPTIONS .rodata exit
   ├─► 3. Error-Safe Response Header Stamp (0 allocs)
-  │        OriginMatcher + Vary: Origin + .rodata HSTS/CSP/nosniff latched onto ResponseFrame for ALL exits
-  ├─► 4. Authentication & Revocation (sweet-auth Phase 1, 0 body read)
-  │        PASETO / JWT / ApiKey / SessionCookie -> VerifiedPrincipal (128 B)
-  ├─► 5. Transport CSRF Gate (CookieAuth state-changing methods only, 0 body read)
+  │        Validated CORS + Vary: Origin + .rodata HSTS/CSP/nosniff latched onto ResponseFrame for ALL exits
+  ├─► 4. Authentication, Revocation & Post-Auth Tarpit/Login Gate (sweet-auth Phase 1)
+  │        Verify principal (128 B); enforce tarpit_candidate ONLY if unauthenticated; login routes run <= 2 KiB pre-auth account GCRA
+  ├─► 5. Transport CSRF Gate (CookieAuth mutations + credentialed WS/SSE GET Upgrade & H2/H3 Extended CONNECT)
   │        Sec-Fetch-Site != "cross-site" + Origin/Referer match + __Host- session-bound CsrfToken ct_eq
-  ├─► 6. Principal & Route Cost-Weighted GCRA (NodeExact / Distributed + L1 reject-cache, 0 body read)
-  │        Tenant / Subject / ApiKey + Route limits enforced before decoding payload bytes
+  ├─► 6. Principal & Route Cost-Weighted GCRA + Coarse Role/Scope Bitsets (0 body read)
+  │        Tenant / Subject / ApiKey + Route limits & coarse capability fast-reject before decoding payload bytes
   ├─► 7. Single-Pass Bounded Body Parse + Streaming BLAKE2b-256 (Phase 2, <= max_bytes)
   │        Fused SIMD validate-while-parse + in-register request_hash over method||path_query||ctype||body
-  └─► 8. Principal-Scoped Idempotency-Key FSM -> Handler -> Same-Tx Commit / OUT-6 Unwind
-           Claim (principal_scope_hash, op_id, key, request_hash) -> replay OR execute + release on 5xx/Abort
+  └─► 8. AuthzContract Enforcement + Fenced Idempotency-Key FSM -> Handler -> Same-Tx Commit / OUT-6 Unwind
+           Canonical ID check -> ObjectCheck / CreateCheck / ListFilter -> Fenced Claim (lease_epoch) -> authz-checked replay OR execute (ambiguous external 5xx -> Indeterminate)
 ```
 
 **Why Stage 3 & Stage 8 Placement Eliminates Classic Production Bugs:**
@@ -70,7 +70,7 @@ On a bucket miss when lookup finds no matching `key_hash`:
 Because Linux `SO_REUSEPORT` hashes TCP 4-tuples across `N_cores`, an attacker opening `N` connections hits every core:
 - **`NodeExact` (Default for `< 4 * N_cores` req/window & Principal/Auth Limits):** Uses the process-static `NodeExactBucket` slab (`mmap`-prefaulted once at startup). Diverse keys hit disjoint `64 B` cache lines with zero cross-core contention, while a single attacker spraying `64` connections across `64` cores serializes on **one** bucket and receives the exact `1×` configured quota—without under-throttling a legitimate HTTP/2 user pinned to 1 core.
 - **`CoreLocalDivided` (Explicit Volumetric DDoS Tier):** Divides `rate / N_cores` (`emission_interval_ns * N_cores`) in core-private `CoreLocalBucket` slabs (`0` atomics, `0` MESI invalidations even at `10M` pps from one botnet IP).
-- **`Distributed` (`Redis` Lua / `PostgreSQL` SQL) + L1 Reject-Cache:** Executes atomic remote GCRA, but whenever remote `allow_at > now_ns` (`429`), caches `(key_hash, allow_at)` in the local `CoreLocalBucket`. Subsequent flood retries short-circuit locally in `~8 ns` (`0` Redis/PG traffic until `now_ns >= allow_at`). If the remote store trips its `CircuitBreaker` or times out, policy degrades to `NodeExact` (`FailToLocal`, default) or `503` (`FailClosed`).
+- **`Distributed` (`Redis` Lua / `PostgreSQL` SQL) + L1 Reject-Cache:** Keyed by explicit `(limit_id, scope_kind, canonical_key_bytes)`. Remote stores return **relative nanosecond/millisecond deltas** (`retry_after_ns`, `reset_after_ns`) rather than host-local `CLOCK_MONOTONIC` timestamps; whenever `retry_after_ns > 0` (`429`), the core caches `(key_hash, now_ns + retry_after_ns)` in its local `CoreLocalBucket` (`~8 ns` local short-circuit). Across multi-process/multi-node deployments, `NodeExact` and `FailToLocal` divide quotas explicitly by configured replica count `N` (`q_i = Limit / N`) or fail `AppPlan.freeze()` for strict gates (`FailClosed` is mandatory on auth and financial routes).
 
 ---
 
@@ -83,16 +83,16 @@ Because Linux `SO_REUSEPORT` hashes TCP 4-tuples across `N_cores`, an attacker o
    - Mask global unicast IPv6 (`2000::/3`) to its upper **`64` bits** (`/64` prefix, configurable `/48`..`/128`) for rate-limit and abuse keys, neutralizing `IP_FREEBIND` `2^64`-address rotation within a single ISP/cloud `/64` allocation.
 3. **Flat Radix Trie & CGNAT-Safe Progressive Tarpit:**
    - Static/RCU-swapped CIDR rules compile into a contiguous 8-bit stride flat radix trie in `.rodata`/slab memory (`< 15 ns`, zero pointer chasing, zero regexes).
-   - `trusted_proxy_cidrs`, loopback, and allowlisted CIDRs are structurally immune to `AutoBanTable` insertion. Unauthenticated scanner probes apply per-`(ip_prefix, route_class)` GCRA tarpits that **never block requests bearing a valid `VerifiedPrincipal`**, and login brute-force buckets key on `(account_hash)` + `(ip_prefix, account_hash)`—preventing a single attacker behind carrier-grade NAT or corporate Wi-Fi from blackholing thousands of co-located users.
+   - `trusted_proxy_cidrs`, loopback, and allowlisted CIDRs are structurally immune to `AutoBanTable` insertion. Stage 2 latches a `tarpit_candidate` bit without dropping immediately, enforcing the tarpit post-Stage-4 **only when no valid `VerifiedPrincipal` authenticated** (preventing CGNAT collateral damage). Login endpoints declare an explicit bounded pre-auth account-keyed throttling stage (`max_login_body_bytes <= 2 KiB`) keyed on `(account_hash)` + `(ip_prefix, account_hash)` so distributed credential stuffing cannot bypass IP-only limits.
 
 ### 3.2 `O(R + O)` Zero-Alloc CORS & Cache-Poisoning Immunity
-Pre-baking full header blocks per `(route × origin)` explodes `.rodata` at `500 routes × 200 origins`. Sweet Guard decouples them into `O(R + O)` static memory:
+Pre-baking full header blocks per `(route × origin)` explodes `.rodata` at `500 routes × 200 origins`. Sweet Guard decouples them into `O(R + O)` static memory and runs `OriginMatcher` **before** `OPTIONS` preflight exit:
 - **Per-Route `.rodata` Policy Descriptor (`O(R)`):** Pre-formats constant `Access-Control-Allow-Methods`, `Allow-Headers`, `Expose-Headers`, `Max-Age`, `Allow-Credentials`, and `Vary` slices.
-- **Shared `OriginMatcher` (`O(O)`):** Exact MPH lookup for literal origins (`scheme://host[:port]`, `"null"` rejected at freeze) plus non-regex dot-boundary suffix check for `https://*.example.com` (requiring exact scheme, port, valid RFC 6454 host bytes, and a `.` label separator so `https://evil-example.com` never matches).
+- **Shared `OriginMatcher` (`O(O)`):** Canonicalizes `(scheme, ascii_lower_host, default_port_stripped)` and performs exact MPH lookup for literal origins (`"null"` rejected at freeze) plus non-regex dot-boundary suffix check for `https://*.example.com` (requiring exact scheme, port, valid RFC 6454 host bytes, and a `.` label separator so `https://evil-example.com` never matches).
 - **Mandatory `Vary` Discipline:** Any policy other than uncredentialed literal `*` unconditionally emits `Vary: Origin` on **every** response (allowed, disallowed, missing-`Origin`, and errors) and `Vary: Origin, Access-Control-Request-Method, Access-Control-Request-Headers` on `OPTIONS` preflights.
 
-### 3.3 Two-Layer Transport CSRF (`sweet-auth` Integrated)
-State-changing routes (`POST`/`PUT`/`PATCH`/`DELETE`) accepting `CookieAuth` enforce both:
+### 3.3 Two-Layer Transport CSRF & Credentialed Stream Upgrades (`sweet-auth` Integrated)
+State-changing routes (`POST`/`PUT`/`PATCH`/`DELETE`) **and** credentialed WebSocket/SSE upgrades (`GET` `Upgrade` and HTTP/2–HTTP/3 Extended `CONNECT` carrying cookies) are classified as state-changing establishment operations and enforce both (while per-message mutating WS frames remain subject to operation-level auth, `AuthzContract`, GCRA, and idempotency):
 1. **Browser Metadata Firewall (`< 5 ns`):** Reject `403 CsrfRejected` if `Sec-Fetch-Site == "cross-site"`, or if `Origin` (or `Referer` origin fallback) is present and fails `OriginMatcher`.
 2. **Cryptographic Session-Bound Token:** Require `__Host-` cookie prefix (`Secure; Path=/; no Domain` in prod, defeating subdomain cookie tossing) + `SameSite=Lax|Strict`, and verify `X-CSRF-Token` against `sweet.auth` `HmacSigner[TokenPurpose.CsrfToken]` bound to `VerifiedPrincipal` session identity via compiler-fenced `ct_eq`.
 
@@ -100,18 +100,18 @@ State-changing routes (`POST`/`PUT`/`PATCH`/`DELETE`) accepting `CookieAuth` enf
 
 ## 4. Principal-Scoped `Idempotency-Key` FSM & Zero-`VACUUM` Storage
 
-### 4.1 Formal Idempotency State Machine
-Scoped composite key: `(principal_scope_hash, op_id, idempotency_key)` where `principal_scope_hash = BLAKE2b-256(tenant_id || 0x00 || subject_id)` and `request_hash = BLAKE2b-256(method || 0x00 || raw_path_and_query || 0x00 || content_type || 0x00 || raw_body)`:
+### 4.1 Formal Fenced Idempotency State Machine
+Scoped composite key: `(principal_scope_hash, op_id, idempotency_key)` where `principal_scope_hash = BLAKE2b-256(tenant_id || 0x00 || issuer_id || 0x00 || auth_scheme || 0x00 || subject_id_or_api_key_id)` and `request_hash = BLAKE2b-256(method || 0x00 || raw_path_and_query || 0x00 || content_type || 0x00 || raw_body)`, guarded by a monotonic `lease_epoch: UInt64` fencing token:
 
 | Stored State | Incoming Condition | Transition / Wire Action |
 |---|---|---|
-| `Absent` or `Expired` (`now >= expires_at`) | Valid key (`1..255` visible ASCII) | Atomically insert `InProgress(request_hash, locked_until = now + lease_ttl)`; execute handler |
+| `Absent` or `Expired` (`now >= expires_at`) | Valid key (`1..255` visible ASCII) | Atomically insert `InProgress(request_hash, lease_epoch = ++epoch, locked_until = now + lease_ttl)`; execute handler |
 | `InProgress` (`now < locked_until`) | `stored.request_hash == incoming.request_hash` | Return `409 Conflict` (`IdempotencyInProgress`) + `Retry-After: 1` |
-| `InProgress` or `Completed` (`now < expires_at`) | `stored.request_hash != incoming.request_hash` | Return `422 Unprocessable Entity` (`IdempotencyKeyMismatch`) |
-| `InProgress` (active owner) | Handler returns `2xx` or deterministic `4xx` (`<= max_cached_response_bytes`) | Strip `Set-Cookie`, `WWW-Authenticate`, and `@secret` headers; commit `Completed(status, ctype, safe_headers, body, expires_at = now + ttl)` |
-| `InProgress` (active owner) | Handler returns `5xx`, `429`, or `Outcome::Abort` before commit | `OUT-6` infallible `defer_hook` deletes/releases claim (`FailedRetryable`) so immediate retry succeeds |
-| `InProgress` (`now >= locked_until`, worker crashed) | `stored.request_hash == incoming.request_hash` | If same-DB-Tx operation (uncommitted Tx auto-rolled back): atomically steal expired lease and re-run; if external non-Tx side effect: fail closed `409/503 IndeterminateState` for reconciliation |
-| `Completed` (`now < expires_at`) | `stored.request_hash == incoming.request_hash` | Replay stored status, safe headers + `Idempotency-Replayed: true`, and exact body bytes (`0` handler execution) |
+| `InProgress`, `Indeterminate`, or `Completed` (`now < expires_at`) | `stored.request_hash != incoming.request_hash` | Return `422 Unprocessable Entity` (`IdempotencyKeyMismatch`) |
+| `InProgress` (`lease_epoch` matches) | Handler returns `2xx` or deterministic `4xx` (`<= max_cached_response_bytes`) | Strip `Set-Cookie`, `WWW-Authenticate`, and `@secret` headers; fenced `UPDATE ... SET state='Completed', authz_version=$v WHERE key=$1 AND lease_epoch=$2` (stale zombie `lease_epoch` rejected!) |
+| `InProgress` (`lease_epoch` matches) | Uncommitted same-DB-Tx failure or pre-effect `429`/`5xx`/`Abort` (`external_bytes_sent == 0`) | `OUT-6` infallible `defer_hook` releases claim (`WHERE lease_epoch=$2`) so immediate retry succeeds |
+| `InProgress` (`lease_epoch` matches or `now >= locked_until`) | Ambiguous external side effect (`5xx`/`Abort` after `external_bytes_sent > 0`, or worker crash on non-same-DB-Tx op) | Transition to **`Indeterminate`** and fail closed `409/503 IndeterminateState` (NEVER auto-releasing to permit a duplicate charge); same-DB-Tx expired leases (uncommitted Tx rolled back) atomically increment `lease_epoch` on steal |
+| `Completed` (`now < expires_at`) | `stored.request_hash == incoming.request_hash` AND current `AuthzContract` / `authz_version` still authorizes principal | Replay stored status, safe headers + `Idempotency-Replayed: true`, and exact body bytes (`0` handler execution; `403` if authorization was revoked since original execution) |
 
 ### 4.2 Storage Backends: Same-Tx Atomic Commit & Zero-`VACUUM` Partition Reaper
 - **Same-Transaction Gold Path (`mojo-orm` PostgreSQL):** When an operation mutates PostgreSQL via `mojo-orm`, finalizing `sweet_idempotency_keys` to `Completed` executes inside the **same SQL transaction** as the domain write—making partial-commit crash windows mathematically impossible.
@@ -135,7 +135,7 @@ Scoped composite key: `(principal_scope_hash, op_id, idempotency_key)` where `pr
 - **`INV-GRD-4` (Right-to-Left Proxy Trust & IPv6 `/64` Canonicalization):** `X-Forwarded-For` is ignored unless `peer_ip` is in `trusted_proxy_cidrs`, parsed strictly right-to-left failing closed on malformed hops, unwrapped from `::ffff:0:0/96`, and masked to `/64` for IPv6 rate/abuse keys.
 - **`INV-GRD-5` (CGNAT & Proxy Auto-Ban Immunity):** `trusted_proxy_cidrs`, loopback, and allowlisted CIDRs can never be auto-banned; unauthenticated scanner tarpits never sever valid `VerifiedPrincipal` sessions sharing a CGNAT IP.
 - **`INV-GRD-6` (`Vary: Origin` & Error-Complete Headers):** Non-`*` CORS policies emit `Vary: Origin` on every response, forbid `"null"` and regex suffix bypasses, and attach CORS + security headers across all `2xx`/`4xx`/`5xx` exits.
-- **`INV-GRD-7` (Dual-Layer Cookie CSRF):** Every `CookieAuth` mutation verifies `Sec-Fetch-Site` / `Origin` metadata **and** a `__Host-` session-bound `TokenPurpose.CsrfToken` via compiler-fenced `ct_eq` before body decode.
-- **`INV-GRD-8` (Tenant/Subject-Isolated, Secret-Clean Idempotency):** `Idempotency-Key` claims bind `(tenant_id, subject_id, op_id, key)` and full `(method, path_query, content_type, body)` `BLAKE2b-256` hashes *after* Auth/CSRF/GCRA/validation, cap cached body bytes, strip `Set-Cookie`/`@secret` headers, release on `5xx`/`Abort` via `OUT-6`, and expire `InProgress` leases deterministically.
+- **`INV-GRD-7` (Dual-Layer Cookie & Upgrade CSRF):** Every `CookieAuth` mutation and credentialed WS/SSE upgrade (`GET` `Upgrade` / Extended `CONNECT`) verifies `Sec-Fetch-Site` / `Origin` metadata **and** a `__Host-` session-bound `TokenPurpose.CsrfToken` via compiler-fenced `ct_eq` before body decode or tunnel open.
+- **`INV-GRD-8` (Fenced, Authz-Revalidated, Secret-Clean Idempotency):** `Idempotency-Key` claims bind `(tenant_id, issuer_id, auth_scheme, subject_id_or_api_key_id, op_id, key)` and full `(method, path_query, content_type, body)` `BLAKE2b-256` hashes *after* Auth/CSRF/GCRA/validation, fence `Completed` commits via `lease_epoch`, transition ambiguous external outcomes to `Indeterminate` (never blindly releasing), re-validate `AuthzContract` / `authz_version` on replay, and strip `Set-Cookie`/`@secret` headers.
 - **`INV-GRD-9` (Zero-I/O Probes & Internal-Default Admin Surfaces):** `/healthz` and `/readyz` perform zero per-request I/O; `/metrics` and `/_sweet/openapi*` fail `AppPlan.freeze()` if publicly exposed in `EnvMode.Prod` without explicit opt-in.
 - **`INV-GRD-10` (Zero Raw Secret Telemetry):** `WideEvent` and `sweet_guard_*` metrics record structured rule IDs and bounded enums while never logging raw `Idempotency-Key`, `Cookie`, or `Authorization` values.

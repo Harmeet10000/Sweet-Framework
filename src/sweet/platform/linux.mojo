@@ -106,17 +106,31 @@ def accept_one(fd: Int) -> Int:
     )
 
 
+def _set_einval() -> Int:
+    external_call[
+        "__errno_location", Pointer[Int32, MutUntrackedOrigin]
+    ]()[] = Int32(22)
+    return -1
+
+
 def receive(fd: Int, mut buf: List[UInt8]) -> Int:
+    if len(buf) <= 0:
+        return _set_einval()
     return external_call["recv", Int](
         Int32(fd), buf.unsafe_ptr(), len(buf), Int32(0)
     )
 
 
 def send_some(fd: Int, text: String, sent: Int) -> Int:
+    var total = text.byte_length()
+    if sent < 0 or sent > total:
+        return _set_einval()
+    if sent == total:
+        return 0
     return external_call["send", Int](
         Int32(fd),
         text.unsafe_ptr().unsafe_offset(sent),
-        text.byte_length() - sent,
+        total - sent,
         Int32(0x4000),
     )
 
@@ -200,10 +214,15 @@ def connected(fd: Int) -> Bool:
 
 
 def send_bytes(fd: Int, data: Span[UInt8, _], sent: Int) -> Int:
+    var total = len(data)
+    if sent < 0 or sent > total:
+        return _set_einval()
+    if sent == total:
+        return 0
     return external_call["send", Int](
         Int32(fd),
         data.unsafe_ptr().unsafe_offset(sent),
-        len(data) - sent,
+        total - sent,
         Int32(0x4000),
     )
 

@@ -266,7 +266,7 @@ Under [S1](../sweet-api-framework/mojo-stability.md):
 3. AT MINIMUM, `sweet-websocket` SHALL expose:
    - Gauges: `sweet_ws_connections_active{wire}`, `sweet_ws_subscriptions_active`, `sweet_ws_pending_bytes_total`, `sweet_ws_reassembly_bytes_active`.
    - Counters: `sweet_ws_handshakes_total{wire,outcome}`, `sweet_ws_handshake_rejected_total{reject_reason}`, `sweet_ws_frames_rx_total{wire,opcode}`, `sweet_ws_frames_tx_total{wire,opcode}`, `sweet_ws_bytes_rx_total{wire}`, `sweet_ws_bytes_tx_total{wire}`, `sweet_ws_frames_dropped_total{policy}`, `sweet_ws_rate_limited_total{kind}`, `sweet_ws_disconnects_total{reason}`, `sweet_ws_pings_sent_total`, `sweet_ws_pongs_received_total`, `sweet_ws_broadcasts_total`, `sweet_ws_broadcast_deliveries_total`, `sweet_ws_cross_core_dropped_total`, `sweet_ws_eventfd_wakes_total`, `sweet_ws_send_zc_total`, `sweet_ws_simd_ascii_fastpath_total`, `sweet_ws_simd_utf8_slowpath_total`, `sweet_ws_zip_bomb_rejected_total`, `sweet_ws_rejected_capacity_total`, `sweet_ws_shutdown_forced_total`.
-4. EVERY WebSocket handshake, validation rejection, rate-limit teardown, CSWSH refusal, and abnormal disconnect log record SHALL carry `trace_id` and `span_id` (copied into `WsSlot` at handshake) and obey `INV-L1..L6` (no arena or stack pointers in log slots; no raw payload/secret leakage).
+4. EVERY WebSocket handshake, validation rejection, rate-limit teardown, CSWSH refusal, and abnormal disconnect log record SHALL carry `trace_id` and `span_id` (copied into `WsSlot` at handshake) and obey `INV-LOG-1..10` (no arena or stack pointers in log slots; no raw payload/secret leakage).
 
 ---
 

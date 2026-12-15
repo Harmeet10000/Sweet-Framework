@@ -94,7 +94,7 @@ def parse(source):
 
 
 def preview(source, revision, maximum):
-    require(digest(source) == revision, "SW401 stale revision")
+    require(digest(source) == revision, "SW451 stale revision")
     require(type(maximum) is int and 0 <= maximum <= 2147483647, "invalid limit")
     fields, spans = parse(source)
     if fields["max_id"] == maximum:

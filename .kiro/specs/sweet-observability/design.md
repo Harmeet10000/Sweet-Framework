@@ -42,7 +42,7 @@ graph TB
     subgraph "Per Core (× N)"
         MC[Core_Metrics cell<br/>counters + hist buckets + gauge slots + seqlock word]
         SR[Span_Ring<br/>SPSC fixed slots]
-        WR[WideEvent_Ring<br/>SPSC fixed slots, INV-L1..L6]
+        WR[WideEvent_Ring<br/>SPSC fixed slots, INV-LOG-1..10]
         TC[TraceContext<br/>in RequestContext]
         SPAN[SpanRecord<br/>arena-owned]
         WES[WideEventSlot<br/>SlotPool 2–4 KiB, survives PendingSlot park]
@@ -121,9 +121,9 @@ struct MetricRegistry:
     var cells: Array[CoreMetrics, num_cores]   # static — NOT per-core heap
 ```
 
-**Record path (hot):** `counters[i] += 1` and `hist[bucket(lat)] += 1` on the owning core's cell — plain adds, no atomics, no locks `[est. 1–2 ns]`. Bucket index: log-linear clamp math, one multiply + clz (HdrHistogram constant-footprint guarantee).
+**Record path (hot):** Each mutating request-completion metric/histogram checkpoint on the owning core's cell brackets its multi-word counter + bucket + `_count` updates with a writer-side `seq` seqlock bump (`seq += 1` odd before stores, `Ordering.release` `seq += 1` even after stores; zero CAS/RMW atomics `[est. 1–2 ns]`). Bucket index: log-linear clamp math, one multiply + clz (HdrHistogram constant-footprint guarantee).
 
-**Scrape path (cold) & Exposition Security (`INV-M5-OBS`):** for each core: seqlock snapshot (read seq → read cells → re-read seq; bounded retries per M7.4) → merge per descriptor aggregation → render text into the scrape arena → socket write. Gauge semantics: pool/arena/queue gauges are published by owning cores at natural checkpoints into `gauge_slots` and read during snapshot — never sampled on the hot path.
+**Scrape path (cold) & Exposition Security (`INV-OBS-M5`):** for each core: seqlock snapshot (read `seq_pre` → read cells → re-read `seq_post`; accept iff `seq_pre == seq_post && (seq_pre & 1) == 0` so `Σ buckets == _count` is never torn; bounded retries per M7.4) → merge per descriptor aggregation → render text into the scrape arena → socket write. Gauge semantics: pool/arena/queue gauges are published by owning cores at natural checkpoints into `gauge_slots` and read during snapshot — never sampled on the hot path.
 - **Admin UDS Authentication & Singleflight Scrape Guard:** `/metrics` is served exclusively over the Admin UDS bound inside a `0700` `O_NOFOLLOW` runtime directory with pre-`bind` mode `0600` (or `0660` when `admin_allowed_gid` is configured) and peer verification via `SO_PEERCRED` (Linux) / `LOCAL_PEERCRED` (BSD/macOS) requiring `peer_uid == geteuid() || peer_uid == 0` (or group match). Concurrent `/metrics` requests coalesce behind a singleflight scrape guard (or `min_scrape_interval_ms`, default `250 ms` cached snapshot) so a hostile local scraper loop cannot spin worker seqlocks or allocate parallel scrape arenas.
 - **Prometheus Text Injection Prevention:** `AppPlan.freeze()` validates all metric names against `^[a-zA-Z_:][a-zA-Z0-9_:]*$` and label keys against `^[a-zA-Z_][a-zA-Z0-9_]*$`. Every `HELP` string, comptime enum label value, `op_id` / route template, and scrape-merge `application_name` / `instance` label (`M4.3`) is OpenMetrics-escaped (`\` → `\\`, `"` → `\"`, `\n` → `\n`, rejecting raw C0 control bytes) once when pre-baking static exposition fragments at startup — making newline/series injection into `/metrics` structurally impossible.
 
@@ -233,12 +233,12 @@ struct WideEventSlot[MAX_KV_BYTES: Int = 2048]:
 
 - **Fixed-field fast path (`< 15 ns` `[est.]`):** Framework stages (`transport`, `op_id_idx`, `park_count`, `db_query_count`, `db_total_us`, `pool_wait_us`, `cache_hit`, `retry_count`, `bytes_in`, `bytes_out`, `fr_start_seq`, `fr_end_seq`, `arena_peak_bytes`, `outcome_exit`, `error_tag_id`, `http_status`, `total_duration_us`) write directly into `WideEventHeader` fixed registers/slots with zero formatting on the hot path.
 - **High-cardinality dynamic KV buffer, DoS Caps & `@secret` Bypass Prevention (`kv_buf`, `INV-W3`, `INV-W6`):**
-  - Auth `principal_id`/`tenant_id`, `request_id`, `sql_plan_hash`, `peer_asn`, `feature_flags`, and custom app fields (`ctx.wide_event.set(...)`) copy raw UTF-8 bytes directly into `kv_buf` (never retaining a `StringSpan` into `RequestArena`). Process-static `.rodata` identifiers (`build_fingerprint`, `code_digest`, `op_id` string) are resolved by index at Flusher NDJSON render time (`INV-L1` comptime-static borrow).
+  - Auth `principal_id`/`tenant_id`, `request_id`, `sql_plan_hash`, `peer_asn`, `feature_flags`, and custom app fields (`ctx.wide_event.set(...)`) copy raw UTF-8 bytes directly into `kv_buf` (never retaining a `StringSpan` into `RequestArena`). Process-static `.rodata` identifiers (`build_fingerprint`, `code_digest`, `binary_sha256`, `config_sha256`, `flag_set_digest`, `op_id` string) are resolved by index at Flusher NDJSON render time (`INV-LOG-1` comptime-static borrow; release-mode boot fails closed on deployment-identity attestation mismatch).
   - **Compile-time `Secret[T]` trap & zero-byte redaction:** Passing `Secret[T]` or `SecretBytes` to `ctx.wide_event.set(...)` either fails compilation or dispatches to an overload that writes `0` value bytes + `VAL_KIND_REDACTED` (matching `sweet-logger` `INV-LOG-4`), so plaintext secrets never touch `kv_buf`, SPSC rings, or crash dumps.
   - **Reserved & sensitive key guard:** `append_kv` rejects canonical header field names (`schema_version`, `sample_rate`, `sli_eligible`, `sli_good`, `outcome_exit`, `http_status`, `op_id`, `total_duration_us`) so application code can never shadow or spoof SLO/sampling metadata in NDJSON, and automatically treats case-insensitive credential key patterns (`authorization`, `cookie`, `set-cookie`, `password`, `passwd`, `secret`, `token`, `api_key`, `private_key`, `client_secret`) as `is_secret = True`.
   - **Per-event field & UTF-8 bounds:** Custom fields are bounded by `max_custom_fields` (default `32`), `max_key_bytes` (`64`, ASCII `[a-zA-Z0-9_.-]`), and `max_val_bytes` (`256`, truncated strictly on UTF-8 codepoint boundaries so multi-byte sequences are never split). At Flusher render time, all dynamic keys and values pass through SIMD RFC 8259 JSON escaping (escaping `"`, `\`, C0 controls `0x00..0x1F`, and `U+2028`/`U+2029`, replacing invalid UTF-8 maximal subparts with `\ufffd` per `INV-LOG-5`), preventing NDJSON line-splitting injection.
 - **Linear `PendingSlot` Park Handoff & ABA Immunity (Law L6, `INV-W2`):** When a request parks on async DB/HTTP/timer I/O, `RequestArena` resets immediately (`~64 KiB` reclaimed), while the 8-byte `WideEventHandle` moves linearly into `PendingSlot` (setting `RequestContext.wide_event = WideEventHandle.null()` so two carriers never alias the handle). Every lookup validates `slot_idx < capacity && pool[slot_idx].slot_generation == handle.generation` (no-op on `U32_MAX`; mismatch increments `sweet_wide_events_stale_handle_total`), guaranteeing stale post-`Abort` wakes (`SW501`) can never corrupt a recycled `WideEventSlot`.
-- **Single Shared Completion Path, Variable-Length Ring Framing & 80% Anomaly Headroom (`INV-M2`, `INV-M7`, `INV-W5`):** On `Ok`, `Fail`, or `Abort` — BEFORE `RequestArena` reset — Sweet computes saturating `total_duration_us` and `arena_peak_bytes`, classifies `sli_eligible`/`sli_good`, evaluates the exit sampler, and (if kept) writes a variable-length 8-byte-aligned binary frame (`WideEventHeader + kv_buf[0..kv_length] + optional fr_slice`, `SKIP_TO_ZERO` wraparound, `read_pos` released strictly *after* Flusher formatting per `INV-LOG-2`) into the core's SPSC `WideEvent_Ring`. Baseline (`!tail_promoted`) events shed when ring byte occupancy reaches `baseline_ring_high_water_pct` (default `80%`, incrementing `sweet_wide_events_baseline_shed_total`), reserving the final `20%` ring capacity exclusively for `sample_rate == 1` `5xx`/`Abort`/slow anomalies during sink backpressure, before returning `WideEventSlot` (bumping `slot_generation` to the next non-zero even integer) to `SlotPool[WideEventSlot]`.
+- **Single Shared Completion Path, Variable-Length Ring Framing & Shadow-Cursor 80% Anomaly Headroom (`INV-M2`, `INV-M7`, `INV-W5`):** On `Ok`, `Fail`, or `Abort` — BEFORE `RequestArena` reset — Sweet computes saturating `total_duration_us` and `arena_peak_bytes`, classifies `sli_eligible`/`sli_good`, evaluates the exit sampler, and (if kept) writes a variable-length 8-byte-aligned binary frame (`WideEventHeader + kv_buf[0..kv_length] + optional fr_slice`, `SKIP_TO_ZERO` wraparound, `read_pos` released strictly *after* Flusher formatting per `INV-LOG-2`) into the core's SPSC `WideEvent_Ring`. Baseline (`!tail_promoted`) events check occupancy against producer-local **`cached_read_pos`** (refreshing `Ordering.acquire` `read_pos` *only* when the shadow check hits `baseline_ring_high_water_pct`, default `80%`, eliminating cross-core MESI ping-pong on every request and incrementing `sweet_wide_events_baseline_shed_total` when shed), reserving the final `20%` ring capacity exclusively for `sample_rate == 1` `5xx`/`Abort`/`Fail(Defect)`/slow anomalies during sink backpressure, before returning `WideEventSlot` (bumping `slot_generation` to the next non-zero even integer) to `SlotPool[WideEventSlot]`.
 
 #### W.2 Zero-Alloc Consistent Dynamic Tail-Biased Target-Rate Sampling (Majors Ch. 17)
 
@@ -268,11 +268,12 @@ struct WideEventSampler[NUM_OP_BUCKETS: Int]:
         trusted_upstream_rate: UInt32,
         trace_high_u64: UInt64,
     ) -> Bool:
-        # 1. Local single-hop tail-biased promotion (100% kept, sample_rate = 1)
+        # 1. Local single-hop tail-biased promotion (100% kept, sample_rate = 1, wired to config)
         var is_anomaly = (
-            header.http_status >= 500
-            or header.outcome_exit == 2                 # Outcome::Abort
-            or (header.flags & 0x0010) != 0             # reactor_stall
+            (self.promote_on_5xx and header.http_status >= 500)
+            or (self.promote_on_abort and header.outcome_exit == 2)  # Outcome::Abort
+            or (header.flags & 0x0040) != 0                          # Outcome::Fail(Defect)
+            or (header.flags & 0x0010) != 0                          # reactor_stall
             or header.total_duration_us > op_slow_threshold_us
         )
         if is_anomaly:
@@ -280,9 +281,11 @@ struct WideEventSampler[NUM_OP_BUCKETS: Int]:
             header.flags |= 0x0020                      # tail_promoted
             return True
 
-        # 2. Trusted upstream head-sampled propagation (preserve consistent cross-service rate)
+        # 2. Effective head x exit sample rate (default head_factor = 1 if header absent)
+        var head_factor: UInt32 = 1
         if trusted_head_sampled and trusted_upstream_rate >= 1:
-            header.sample_rate = trusted_upstream_rate  # already clamped <= max_upstream_sample_rate
+            head_factor = trusted_upstream_rate         # clamped <= max_upstream_sample_rate
+            header.sample_rate = head_factor
             return True
 
         # 3. Zero-baseline mode: target_events_per_sec_per_core == 0 keeps anomalies only (no DIV 0!)
@@ -295,6 +298,7 @@ struct WideEventSampler[NUM_OP_BUCKETS: Int]:
         #    - weighted = curr_count * window_sec + prev_count * (window_sec - elapsed)
         #    - rate = max(1, key_rate, core_aggregate_rate) — guaranteed >= 1 (DIV-by-zero impossible)
         #    - Keep iff (splitmix64(trace_high_u64 ^ UInt64(op_bucket)) % UInt64(rate)) == 0
+        #      and stamp effective `header.sample_rate = sat_mul_u32(head_factor, rate)`
         #      (decorrelated from T6's trace_low_u64 % 10000 modulus so head & exit rates never alias!)
         ...
 ```
@@ -305,9 +309,9 @@ struct WideEventSampler[NUM_OP_BUCKETS: Int]:
 #### W.3 Event-Driven SLO Classification & Burn-Rate Math (Majors Ch. 12–13)
 
 - `OperationSpec` in `CanonicalOpIR` declares optional SLO fields: `slo_latency_us` (default `50000` µs `[design]`), `slo_target` (default `0.999` `[design]`, validated in `(0.0, 1.0)` at `AppPlan.freeze()`), and `slo_eligible_mask` (e.g., excluding `4xx` client errors or `OPTIONS`/`HEAD` probes per M11.3).
-- At request completion, the worker stamps two booleans in `WideEventHeader.flags` (zero allocs):
-  - `sli_eligible`: request matches the operation's eligibility predicate.
-  - `sli_good`: `sli_eligible && outcome_exit == Ok && http_status < 500 && total_duration_us <= slo_latency_us`.
+- At request completion, the worker stamps two booleans in `WideEventHeader.flags` (zero allocs) wired directly to configured status bitsets (`slo_eligible_statuses`, `slo_good_statuses`):
+  - `sli_eligible`: request matches the operation's configured `slo_eligible_statuses` / method predicate.
+  - `sli_good`: `sli_eligible && outcome_exit != Abort && http_status in slo_good_statuses && total_duration_us <= slo_latency_us`.
 - Exact event-based SLI and error-budget burn rate over any window `W` are computed directly from emitted wide events using saturating `UInt64`/`UInt128` accumulation over stamped `sample_rate >= 1` (rejecting any malformed offline record with `sample_rate == 0`):
   - `eligible_total = Σ(UInt64(e.sample_rate) | e.sli_eligible)`
   - `good_total = Σ(UInt64(e.sample_rate) | e.sli_eligible && e.sli_good)`
@@ -392,8 +396,8 @@ Every `wide_events` knob is paired with a standing self-metric (`sweet_wide_even
 | `TraceContext` (in request context) | Request arena / stack | Request end |
 | `SpanRecord` | Request arena | Request end (after copy to ring) |
 | `Span_Ring` slot | Ring | Reused after Flusher consumes |
-| `WideEventSlot` | Core `SlotPool[WideEventSlot]` (`INV-M1`, `INV-W1`) | Released on single shared completion path after ring copy/drop (survives `PendingSlot` parks) |
-| `WideEvent_Ring` slot | Core SPSC ring (`INV-L1..L6`) | Reused after Flusher consumes |
+| `WideEventSlot` | Core `SlotPool[WideEventSlot]` (`sweet-memory` `INV-M1`, `INV-W1`) | Released on single shared completion path after ring copy/drop (survives `PendingSlot` parks) |
+| `WideEvent_Ring` slot | Core SPSC ring (`INV-LOG-1..10`) | Reused after Flusher consumes |
 | `WideEventSampler` window table | Worker core (static/core-local) | Never (core lifetime) |
 | Span / WideEvent NDJSON bytes / export batch | Flusher (per batch) | Per batch |
 | `MetricRegistry` + `CoreMetrics` cells | Process (static) | Never (process lifetime) |
@@ -411,11 +415,11 @@ To eliminate TSC drift, wrap, and calibration skew across `sweet-observability` 
 
 ## Invariants (normative)
 
-- **INV-M1:** no heap allocation and no locks on any metric record path.
-- **INV-M2:** a `CoreMetrics` cell is written only by its owning core; scrape reads may be concurrent (seqlock guards torn reads).
-- **INV-M3:** metric names/labels are comptime-declared; the runtime can only select from declared enums (CardinalityGuard).
-- **INV-M4:** series count per metric ≤ cap (512 default); rejections are counted, never silently dropped.
-- **INV-M5-OBS:** `/metrics` is served exclusively over `0600` + `SO_PEERCRED`-authenticated Admin UDS behind a singleflight scrape guard, and all metric/label names, `HELP` strings, and static merge labels are OpenMetrics-escaped at startup so exposition line injection is impossible.
+- **INV-OBS-M1:** no heap allocation and no locks on any metric record path.
+- **INV-OBS-M2:** a `CoreMetrics` cell is written only by its owning core (bumping `seq` odd→even around multi-word checkpoints); scrape reads may be concurrent and validate `seq_pre == seq_post && even` (seqlock guards torn reads).
+- **INV-OBS-M3:** metric names/labels are comptime-declared; the runtime can only select from declared enums (CardinalityGuard).
+- **INV-OBS-M4:** series count per metric ≤ cap (512 default); rejections are counted, never silently dropped.
+- **INV-OBS-M5:** `/metrics` is served exclusively over `0600` + `SO_PEERCRED`-authenticated Admin UDS behind a singleflight scrape guard, and all metric/label names, `HELP` strings, and static merge labels are OpenMetrics-escaped at startup so exposition line injection is impossible.
 - **INV-T1:** a request carries exactly one trace id for its lifetime, set once at the edge.
 - **INV-T2:** traceparent parsing is total (no alloc/raise/panic) on any input.
 - **INV-T3:** a `SpanRecord`'s lifetime is within the request arena's; export copies fixed bytes into the ring — the ring never borrows arena memory.
@@ -449,7 +453,7 @@ To eliminate TSC drift, wrap, and calibration skew across `sweet-observability` 
 
 *For any* metric or span record path, the allocation-tracked harness measures 0 heap allocations.
 
-**Validates:** M1.3, M3.3, T5.2, M10.2–M10.3 (INV-M1, INV-T5)
+**Validates:** M1.3, M3.3, T5.2, M10.2–M10.3 (`INV-OBS-M1`, `INV-T5`)
 
 ### Property 4: Bounded Scrape Interference (P-M4)
 
@@ -497,7 +501,7 @@ To eliminate TSC drift, wrap, and calibration skew across `sweet-observability` 
 
 *For any* wide event emitted across immediate `RequestArena` poison/reuse or across one or more `PendingSlot` parks, the Flusher decodes valid, uncorrupted UTF-8 NDJSON matching the exact appended values with zero dangling arena references.
 
-**Validates:** W1.3–W1.4, W6.2 (`INV-W2`, `INV-L1..L6`)
+**Validates:** W1.3–W1.4, W6.2 (`INV-W2`, `INV-LOG-1..10`)
 
 ### Property 12: Pre-Copy Secret Redaction (P-W3)
 
@@ -527,7 +531,7 @@ To eliminate TSC drift, wrap, and calibration skew across `sweet-observability` 
 
 *For any* adversarial `application_name` / static label input and any custom `WideEvent` key/value byte sequence (including `\n`, `"`, `\`, NUL, truncated UTF-8, reserved header names, or 10^7 unique `request_id`s fed to `sweet analyze`), `/metrics` parses as valid OpenMetrics without injected series, every Flusher line parses as valid single-line RFC 8259 JSON with canonical header fields intact, and `sweet analyze` stays within its fixed sketch memory cap.
 
-**Validates:** M7.1, M8.1, T11.1, W1.5, W2.3–W2.4, W4.2 (`INV-M5-OBS`, `INV-W6`)
+**Validates:** M7.1, M8.1, T11.1, W1.5, W2.3–W2.4, W4.2 (`INV-OBS-M5`, `INV-W6`)
 
 ## Non-Goals (V1)
 
@@ -541,7 +545,7 @@ To eliminate TSC drift, wrap, and calibration skew across `sweet-observability` 
 
 ## S1 Stability & Implementation Hold
 
-Under [Constitution v3.2.0 Principle I (S1)](../../../sweet/.specify/memory/constitution.md) and [mojo-stability.md](../sweet-api-framework/mojo-stability.md), **all Mojo implementation of Components M, T, P, and W (including `sweet analyze`) is held** pending Modular `@stable` API marker inventory on the ratified `mojo >=1.2.0,<1.3.0` pin. All struct sketches above use Mojo 1.2.0 vocabulary (`def`, `mut`, `var`, `out`, `deinit`, `^`, `Pointer`, `StringSpan`, `Span[UInt8]`, `Array`, `length`) as syntax-independent semantic contracts; wire schemas, invariants (`INV-M1..M4`, `INV-M5-OBS`, `INV-T1..T6`, `INV-W1..W6`), sampling math, and offline CLI contracts are normative now.
+Under [Constitution v3.2.0 Principle I (S1)](../../../sweet/.specify/memory/constitution.md) and [mojo-stability.md](../sweet-api-framework/mojo-stability.md), **all Mojo implementation of Components M, T, P, and W (including `sweet analyze`) is held** pending Modular `@stable` API marker inventory on the ratified `mojo >=1.2.0,<1.3.0` pin. All struct sketches above use Mojo 1.2.0 vocabulary (`def`, `mut`, `var`, `out`, `deinit`, `^`, `Pointer`, `StringSpan`, `Span[UInt8]`, `Array`, `length`) as syntax-independent semantic contracts; wire schemas, invariants (`INV-OBS-M1..M5`, `INV-T1..T6`, `INV-W1..W6`), sampling math, and offline CLI contracts are normative now.
 
 ## Evidence & Traceability
 
@@ -551,4 +555,5 @@ Under [Constitution v3.2.0 Principle I (S1)](../../../sweet/.specify/memory/cons
 - **Synthesis decisions:** DR-09 (spec merge; Req 24 pointer edit deferred to MERGE-B), DR-22 (profiling surface + allocation-counter CI gate), DR-23 (variance-first methodology referenced by M10 benchmarks), DR-28 (OTLP V2 trigger; cross-service tail sampling boundary), R10 §7 risks 11 (cardinality), 12 (measurement methodology), 14 (profile surface overhead).
 - **Implementation ordering:** R10 §6 Step 10 — per-core cells (M1–M7), CardinalityGuard, traceparent parse (T1–T4), span rings + NDJSON export (T5–T8), Component W wide-event slot pool + dynamic exit sampler + offline `sweet analyze` (W1–W6); CI gates live here: allocation counting (P-M3/P-W1/P-M5 cross-ref sweet-memory), variance gate (DR-23), registry series-count test (M10.4).
 - **Related specs:** `sweet-memory` (`INV-M1..M8` budget discipline, `P-M8` ring-scan harness), `sweet-api-framework/operation-ir.md` (`CanonicalOpIR` `op_id`, `@secret` bitmaps, SLO budgets), `sweet-api-framework/request-lifecycle-perf.md` (Stage 7 `PendingSlot` park survival, Stage 10 wide events), `sweet-tasks` (queue-depth gauge M5), `sweet-lifecycle` (admin UDS hosting `/metrics`; `flush` budget drains rings at shutdown), `http-client-and-logger-enhancement` (sink/self-metric amendments L-5/L-6 in MERGE-B).
-- **Amended (2026-12-15):** Phase 0 Wisdom Engineer security & production-hardening review — added Admin UDS `0600` + `SO_PEERCRED` + singleflight scrape guard and OpenMetrics startup escaping (`INV-M5-OBS`); ingress `trusted_trace_peers` trust-boundary gate against `traceparent` `sampled=01` telemetry-flood and `Upstream-Sample-Rate` SLO/BubbleUp weight-poisoning attacks (`INV-T6`, `P-T6`); synchronized `WideEventHeader` (`fr_start_seq`, `fr_end_seq`), linear `PendingSlot` odd/even generational handle handoff, compile-time `Secret[T]` / reserved-key / UTF-8-safe custom-field caps, SIMD RFC 8259 NDJSON escaping, variable-length 8B-aligned ring frames with `80%` baseline shedding (`20%` anomaly headroom), division-by-zero-free interpolated `4 * (op_count + 1)` + global-ceiling `WideEventSampler` (`SplitMix64` decorrelation), bounded Space-Saving (`K = 1,024`) + unique-ID-suppressed `sweet analyze` (`INV-W6`, `P-W6`), `signalfd`-confined `0600` value-blind Component P profiling, and unified lock-free `ClockCalibration` across `sweet-observability`, `sweet-logger`, and `sweet-debugging`.
+- **Amended (2026-12-15):** Phase 0 Wisdom Engineer security & production-hardening review — added Admin UDS `0600` + `SO_PEERCRED` + singleflight scrape guard and OpenMetrics startup escaping (`INV-OBS-M5`); ingress `trusted_trace_peers` trust-boundary gate against `traceparent` `sampled=01` telemetry-flood and `Upstream-Sample-Rate` SLO/BubbleUp weight-poisoning attacks (`INV-T6`, `P-T6`); synchronized `WideEventHeader` (`fr_start_seq`, `fr_end_seq`), linear `PendingSlot` odd/even generational handle handoff, compile-time `Secret[T]` / reserved-key / UTF-8-safe custom-field caps, SIMD RFC 8259 NDJSON escaping, variable-length 8B-aligned ring frames with `80%` baseline shedding (`20%` anomaly headroom), division-by-zero-free interpolated `4 * (op_count + 1)` + global-ceiling `WideEventSampler` (`SplitMix64` decorrelation), bounded Space-Saving (`K = 1,024`) + unique-ID-suppressed `sweet analyze` (`INV-W6`, `P-W6`), `signalfd`-confined `0600` value-blind Component P profiling, and unified lock-free `ClockCalibration` across `sweet-observability`, `sweet-logger`, and `sweet-debugging`.
+- **Amended (2026-12-15, Swarm §19 Reconciliation):** (1) **Effective Sample Rate (`§19 #4`):** `sample_rate` stamped on `WideEvent` is strictly `effective_sample_rate = head_factor * exit_rate` (when trusted `flags.sampled=01` arrives without `Upstream-Sample-Rate`, default `head_factor = 1` and apply local exit roll explicitly rather than silently dropping head probability). (2) **Seqlock Writer Discipline (`§19 #5`, `§21 #3`):** Every mutating `CoreMetrics` histogram/counter checkpoint bumps `seq` (`odd` before -> `even` after) so scrapes validate `seq_pre == seq_post && (seq_pre & 1) == 0` with zero torn `Σ buckets != _count`. (3) **Shadow-Cursor 80% Shedding (`§19 #6`):** `WideEvent_Ring` 80% baseline shedding checks producer-local `cached_read_pos` (refreshed only on threshold hit), eliminating cross-core MESI ping-pong on every request. (4) **Wired Config Knobs (`§19 #9`):** `is_anomaly` threads `promote_on_5xx`, `promote_on_abort`, and `Outcome::Fail(Defect)` explicitly; `sli_good`/`sli_eligible` derive directly from configured `slo_eligible_statuses`/`slo_good_statuses`. (5) **Disjoint Invariant Namespace (`§19 #8`):** Observability metric invariants are canonically namespaced **`INV-OBS-M1..M5`** (eliminating collision with `sweet-memory`'s `INV-M1..M8`), and legacy `INV-L1..L6` citations map to `sweet-logger`'s `INV-LOG-1..10`. (6) **Deployment Identity Attestation (`§35`):** Process startup computes and stamps immutable `(binary_sha256, config_sha256, flag_set_digest)` onto `WideEventHeader`, `/metrics` build info, and admin status; release-mode boot fails closed if expected attested identity disagrees with the running binary/config tuple.

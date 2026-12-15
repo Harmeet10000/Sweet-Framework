@@ -101,12 +101,12 @@ Each callsite also has a mutable 1-byte `interest: Atomic[UInt8]` (`0=NEVER, 1=S
 
 ```text
 Cache Line 0 (64 B, Producer-owned):
-  write_pos: UInt64          # monotonic 8-byte-aligned offset (release-stored)
-  cached_read_pos: UInt64    # producer's local shadow of consumer read_pos
-  drop_count_low: UInt64
-  drop_count_error: UInt64
-  sampled_out_count: UInt64
-  ring_mask: UInt64          # capacity - 1 (power of 2, default 512 KiB)
+  write_pos: Atomic[UInt64]          # monotonic 8-byte-aligned offset (Ordering.release store)
+  cached_read_pos: UInt64            # producer's local shadow of consumer read_pos
+  drop_count_low: Atomic[UInt64]     # Ordering.relaxed store (Flusher reads Ordering.relaxed; zero TSAN race)
+  drop_count_error: Atomic[UInt64]   # Ordering.relaxed store
+  sampled_out_count: Atomic[UInt64]  # Ordering.relaxed store
+  ring_mask: UInt64                  # capacity - 1 (power of 2, default 512 KiB)
 
 Cache Line 1 (64 B, Consumer-owned):
   read_pos: UInt64           # monotonic 8-byte-aligned offset (release-stored AFTER format)
@@ -126,7 +126,7 @@ Data Region:
 
 A naive global `PrebakedContext` slab fails in production when handlers call `log.bind(request_id=..., user_id=...)` per request: either an immutable slab exhausts `INV-M8` memory within seconds, or freeing slots creates cross-thread UAF / ABA tenant mixups before the `Flusher` drains the ring. Photon v2 eliminates both bugs with a strict two-tier split:
 1. **Startup Static Context (`logger.with_static(...)`):** Registered before `AppPlan.freeze()` (e.g., `service="payments", region="us-east"`), pre-encoded once into a bounded static `PrebakedContext` table (`<= 4,096` entries), and referenced by 2-byte `static_ctx_id: UInt16` (0 payload bytes per event, never freed).
-2. **Dynamic Request/Entity Context (`log.bind(...)` & `with log.contextualize(...)`):** Pre-encodes key-value pairs (with `@secret` values immediately replaced by `"[REDACTED]"`) into a stack- or `RequestContext`-inline `BoundContext` buffer (`<= 256 B`) and copies those pre-baked bytes inline into `LogRecordFrame` (`inline_ctx_len`). Cost is a single L1 `memcpy` (`~0.5–1 ns`), requiring **zero** global slab allocations, **zero** atomic refcounting, and **zero** UAF/ABA risk across request lifetimes.
+2. **Dynamic Request/Entity Context (`log.bind(...)` & `with log.contextualize(...)`):** Applies both compile-time `Secret[T]` detection **and** the canonical credential-key denylist (`password`, `token`, `secret`, `authorization`, `cookie`, `api_key`, `credential`, `private_key`) at bind time, emitting `VAL_KIND_REDACTED` with **zero value bytes** (never truncating an overlong secret to a prefix!) into a stack- or `RequestContext`-inline `BoundContext` buffer (`<= 256 B`) and copying those pre-baked bytes inline into `LogRecordFrame` (`inline_ctx_len`). Cost is a single L1 `memcpy` (`~0.5–1 ns`), requiring **zero** global slab allocations, **zero** atomic refcounting, and **zero** UAF/ABA risk across request lifetimes.
 
 ### 3.5 Lock-Free Tick-Window Sampler (Zap Pattern)
 
@@ -154,7 +154,7 @@ When `count_in_tick <= first_n`, emit; otherwise emit iff `(count_in_tick - firs
 2. **Invariant-Checked TSC Calibration & NTP / VM-Migration Immunity:**
    - At startup, Sweet probes `CPUID.80000007H:EDX.InvariantTSC` (`x86_64`) or `cntvct_el0`/`cntfrq_el0` (`aarch64`) and verifies cross-core sync; if unavailable or skewed, workers transparently stamp vDSO `CLOCK_MONOTONIC` (`~18 ns`, 0 syscalls).
    - Every 100 ms off-core, the `Flusher` derives the cycle-to-nanosecond **slope** strictly from `CLOCK_MONOTONIC` (immune to backward NTP steps) and anchors the **UTC offset** from `(CLOCK_REALTIME - CLOCK_MONOTONIC)` (re-anchoring immediately if `|delta| > 1 s` after VM live migration or suspend/resume, incrementing `sweet_log_clock_reanchors_total`).
-   - Every emitted timestamp applies a monotonic floor `utc_ns = max(calibrated_ns, last_emitted_utc_ns)` (incrementing `sweet_log_clock_clamps_total` if clamped) so downstream log stores (e.g., Grafana Loki) never reject out-of-order entries across drain windows, while Hinnant's `DateCache` reuses the `YYYY-MM-DDTHH:MM:SS` prefix across subsecond writes.
+   - Every emitted timestamp applies a **non-feedback epoch-scoped monotonic floor** clamping `utc_ns = max(calibrated_ns, last_emitted_utc_ns)` **only within `reorder_grace_ns` (`50 µs`)** of the current calibration epoch (incrementing `sweet_log_clock_clamps_total`). On any calibration re-anchor or `|calibrated_ns - last_emitted_utc_ns| > reorder_grace_ns`, the floor resets cleanly to `calibrated_ns` and emits an explicit `clock_jump_ns` marker (preventing a single forward-skewed sample from poisoning all future timestamps), while Hinnant's `DateCache` reuses the `YYYY-MM-DDTHH:MM:SS` prefix across subsecond writes.
 3. **SIMD JSON / TTY Escaping & Number Formatting:**
    - Strings are scanned 32 bytes at a time via `SIMD[DType.uint8, 32]` for control bytes, `"`, `\`, non-ASCII validation, and (in TTY mode) ANSI/C1/BiDi injection sequences (§9).
    - Integers use a 2-digit-per-step lookup table (`.rodata` `DIGIT_PAIRS[200]`, zero division in hot loop).
@@ -170,15 +170,15 @@ When `count_in_tick <= first_n`, emit; otherwise emit iff `(count_in_tick - firs
 | `INV-LOG-1` | Worker hot path performs 0 heap allocations, 0 locks, and 0 blocking syscalls. |
 | `INV-LOG-2` | SPSC ring memory is fixed at startup (`INV-M8`), 8-byte aligned, and `read_pos` advances strictly after formatting so producers never overwrite unread consumer bytes. |
 | `INV-LOG-3` | Every dropped record is counted monotonically and surfaced via a synthetic `log.dropped` event upon recovery. |
-| `INV-LOG-4` | `@secret` fields and `SecretBytes` emit 0 bytes into worker rings/contexts and render as `"[REDACTED]"` across TTY, NDJSON, `SweetBin`, and crash dumps. |
+| `INV-LOG-4` | `@secret` fields, `SecretBytes`, and credential-denylist keys in `log.bind`/`contextualize` emit 0 value bytes into worker rings/contexts (`VAL_KIND_REDACTED`) and render as `"[REDACTED]"` across TTY, NDJSON, `SweetBin`, and crash dumps. |
 | `INV-LOG-5` | Every NDJSON output line is valid RFC 8259 UTF-8 JSON terminated by `\n` (with `U+2028`/`U+2029` escaped and invalid UTF-8 replaced by `\ufffd`), even under truncation. |
-| `INV-LOG-6` | `Flusher` streaming k-way merge never stalls on idle cores and emits monotonically non-decreasing `utc_ns` timestamps across all drain windows. |
+| `INV-LOG-6` | `Flusher` streaming k-way merge never stalls on idle cores and clamps `utc_ns` strictly within `reorder_grace_ns` (`50 µs`) per calibration epoch, resetting the floor with a `clock_jump_ns` marker on re-anchor. |
 | `INV-LOG-7` | Graceful shutdown drains all committed SPSC bytes within `shutdown_drain_timeout_ms`. |
 | `INV-LOG-8` | Dynamic keys/values in TTY dev mode never emit raw ESC, C0/C1 controls, `\r`/`\n`, or Unicode BiDi override sequences (`R-LOG-21`). |
 | `INV-LOG-9` | `RotatingFileSink` uses pinned `dir_fd` + `openat(..., O_NOFOLLOW | O_CLOEXEC, 0600)` + `fstat` regular-file verification, and chunked compression never stalls `Flusher` ticks. |
 | `INV-LOG-10` | `SweetBin` deserializers enforce 64-bit bounds + mandatory CRC32C with 0 panics, and `SIGSEGV` handlers enforce `crash_latch` + bounds/commit checks without re-faulting. |
 
-Verification targets (`verification/registry/invariants.json`) map `INV-LOG-1..10` to:
+Phase 1 S1-exit registration prerequisite: populate `INV-LOG-1..10` in `verification/registry/invariants.json` (currently held; not yet populated in the active S1 registry) mapped to:
 - TLA+ SPSC 8-byte-aligned ring wraparound, post-format `read_pos` release, and drop-accounting model,
 - Differential JSON-escaping + invalid-UTF-8 + TTY ANSI/BiDi injection fuzz suite (100k inputs),
 - Adversarial `SweetBin` fuzz corpus (integer-overflow `payload_len`, `0`-length frames, bit-flipped CRC32C, OOB `callsite_id`),

@@ -5,7 +5,7 @@ Only items marked `[x]` have evidence. Unchecked Mojo implementation tasks are *
 ## Active design and formal work
 
 - [x] Research Kestrel, Uvicorn, Go `net/http`, and hyper/axum/tower for the runtime-shell feature surface and anti-patterns. See [research.md](research.md).
-- [x] Specify [`ServerConfig`](requirements.md#requirement-2-typed-config-and-pre-bind-validation), listeners/accept strategies, connection admission, split deadlines, connection features, protocol dispatch, drain/lame duck, worker supervision, and diagnostics. See [requirements.md](requirements.md) and [design.md](design.md).
+- [x] Specify [`ServerConfig`](requirements.md#requirement-2-typed-configuration-and-pre-bind-validation), listeners/accept strategies, connection admission, split deadlines, connection features, protocol dispatch, drain/lame duck, worker supervision, and diagnostics. See [requirements.md](requirements.md) and [design.md](design.md).
 - [ ] Review the diagnostic code range with [sweet-debugging](../sweet-debugging/requirements.md) and [sweet-observability](../sweet-observability/requirements.md); register server codes and metric names.
 - [ ] Reconcile drain and signal handoff responsibilities with [sweet-lifecycle](../sweet-lifecycle/requirements.md) so boot/shutdown sequencing has one owner and no duplicated budgets.
 - [ ] Confirm the neutral `sweet.http.wire` dispatch API shape with [sweet-http2](../sweet-http2/design.md), [sweet-http3](../sweet-http3/design.md), [sweet-websocket](../sweet-websocket/design.md), and [sweet-sse](../sweet-sse/design.md); no protocol-package import cycles.

@@ -13,7 +13,7 @@ Sweet Resilience separates **policy math** (pure, value-typed, zero-I/O, determi
 ```text
 CanonicalOpIR (replay_safe, abs_deadline_ns, attempt_timeout_ms, budget_id, breaker_id)
        │
-       ▼  AppPlan.freeze() (SW406 replay/hedge gate, SW210 park-size check, dual-timeout check)
+       ▼  AppPlan.freeze() (SW208 replay/hedge gate, RES-12 <=4 product cap, SW210 park-size check, dual-timeout check)
   ┌───────────────────────────────────────────────────────────────────────────────────┐
   │ 1. Total Deadline (abs_deadline_ns — inherited monotonic cap across all stages)   │
   │   └─► 2. Retry Loop + RetryBudget (0 permits held during TimerWheel sleep!)       │
@@ -61,7 +61,7 @@ Both `RetryBudgetSlot` and `CircuitBreakerSlot` share the same FPU-free monotoni
    - `delta >= 2` (**idle/cold-start jump**): `prev = 0; curr = 0; slot.window_idx = bucket_idx` (prevents 5-minute-old bursts from granting phantom retry budget or tripping stale breakers).
 2. `elapsed_ns = now_ns - (bucket_idx * window_ns)`; `prev_weight_q16 = ((window_ns - elapsed_ns) << 16) // window_ns` (`0..65536`).
 3. `eff_count = UInt64(curr) + ((UInt64(prev) * prev_weight_q16) >> 16)` (safe up to `UInt32.MAX` without `UInt64` overflow).
-4. **Budget Admission:** `allowed = max(UInt64(min_floor_per_core), (eff_reqs * UInt64(ratio_bps)) // 10_000)`. Setting `min_floor_per_core = 1` over `10s` (`0.1 retry/s/core`, configurable `0..100`) lets cold-start probes retry transient blips while capping a 64-core box at `<= 6.4 retries/s` during total outage (versus `192 retries/s` under a naive `3/s/core` floor).
+4. **Single `RetryBudget` Authority & Strict Admission:** `sweet-resilience` owns the single `RetryBudgetSlot` per `(origin_id | port_id)`. `allowed = max(UInt64(min_floor_per_core), (eff_reqs * UInt64(ratio_bps)) // 10_000)`, admitting a retry/hedge iff strict `eff_retries < allowed` **after** deadline + `Retry-After` feasibility passes, with a freeze-time nested retry-amplification product cap `<= 4` (`RES-12`). Setting `min_floor_per_core = 1` over `10s` (`0.1 retry/s/core`, configurable `0..100`) lets cold-start probes retry transient blips while capping a 64-core box at `<= 6.4 retries/s` during total outage (versus `192 retries/s` under a naive `3/s/core` floor).
 
 ---
 
@@ -77,8 +77,8 @@ Policies compose as **value-type Mojo structs** parameterized at compile time—
   - **Decorrelated Jitter (Overflow & Attempt-1 Safe):** `prev_ms = max(base_ms, state.last_sleep_ms)` (guards `last_sleep_ms == 0` on Attempt 1 so `lo <= hi`); `hi = min(max_ms, saturating_mul(prev_ms, 3))` (clamped *before* sampling so `UInt64` never wraps and draws do not clump at `max_ms`); returns `rng.next_u64(min(base_ms, hi), hi)`.
   - **Combinators:** `WaitCombine[A, B]` (`min(max_ms, saturating_add(a, b))`), `WaitChain[A, B]` (`A` for first `K` attempts, then `B`).
   - **`Retry-After` Normalization:** Transport mappers parse `Retry-After` delta-seconds or subtract wall-clock `now` from `HTTP-date` once at parse boundary (`max(0, http_date_ms - wall_now_ms)`), storing monotonic `retry_after_ms` in `RetryState` (malformed values ignored; `> max_retry_after_ms` triggers immediate tarpit fail-fast).
-- **`RetryIf` Trait & `@secret`-Safe Hooks:**
-  - `Outcome::Abort` and `CircuitOpen` bypass `RetryIf` completely.
+- **`RetryIf` Trait, `BodyLease` Disposition & `@secret`-Safe Hooks:**
+  - `Outcome::Abort` and `CircuitOpen` bypass `RetryIf` completely. `RetryIfResult` SHALL NOT retry an HTTP response whose body bytes were already delivered to the caller unless the single named HTTP client finalizer has completed terminal `BodyLease` disposition (`consume()`/`discard()` or connection retirement) and proved connection-sync *before* charging `RetryBudgetSlot` or parking in `PendingSlot`.
   - Lifecycle hooks (`before`, `after`, `before_sleep`) are `noexcept`/infallible, non-blocking, and receive `RetryState` by value (`64 B` scalar pod—zero raw arguments, headers, bodies, or `RequestArena` views per `INV-M5`/`P-M8`). Structured logs inside hooks emit through `.rodata` `CallsiteDescriptor`s obeying `R-LOG-11` (`0` `@secret` bytes on the worker ring).
 
 ---
@@ -96,17 +96,16 @@ Policies compose as **value-type Mojo structs** parameterized at compile time—
 | `Open` | `BeforeCall(now)` | `now >= open_until_ns` | `HalfOpen` | `half_open_inflight = 1`, `half_open_successes = 0`; admit probe |
 | `HalfOpen` | `BeforeCall` | `half_open_inflight < max_probes` | `HalfOpen` | `half_open_inflight++`; admit probe |
 | `HalfOpen` | `BeforeCall` | `half_open_inflight >= max_probes` | `HalfOpen` | Fast-fail `CircuitOpen`, `rejects_total++` |
-| `HalfOpen` | `ProbeOk(now)` | `half_open_successes + 1 < close_threshold` | `HalfOpen` | `half_open_inflight--`, `half_open_successes++` (admits next sequential probe cleanly!) |
-| `HalfOpen` | `ProbeOk(now)` | `half_open_successes + 1 >= close_threshold` | `Closed` | Clear window & probe counters, `state_epoch_ns = now`, SPSC broadcast `Closed(now)` |
-| `HalfOpen` | `ProbeFail(now)` | always | `Open` | `half_open_inflight = 0`, `half_open_successes = 0`, `open_until_ns = now + jitter_cooldown`, `state_epoch_ns = now`, `trips_total++`, SPSC broadcast `Open(open_until_ns, now)` |
-| `HalfOpen` | `ProbeAbort` | caller cancelled probe | `HalfOpen` | `half_open_inflight--` (releases probe slot without tripping `Open`!) |
+| `HalfOpen` | `ProbeOk(now, epoch, id)` | `epoch == state_epoch_ns && valid_probe(id) && half_open_successes + 1 < close_threshold` | `HalfOpen` | `half_open_inflight--`, `half_open_successes++` (stale `(epoch, id)` completions are ignored!) |
+| `HalfOpen` | `ProbeOk(now, epoch, id)` | `epoch == state_epoch_ns && valid_probe(id) && half_open_successes + 1 >= close_threshold` | `Closed` | Clear window & probe counters, `state_epoch_ns = now`, SPSC broadcast `Closed(0, now)` |
+| `HalfOpen` | `ProbeFail / ProbeAbort(now, epoch, id)` | `epoch == state_epoch_ns && valid_probe(id)` | `Open` | `half_open_inflight = 0`, `half_open_successes = 0`, `open_until_ns = now + jitter_cooldown`, `state_epoch_ns = now`, `trips_total++`, SPSC broadcast `Open(open_until_ns, now)` (`ProbeAbort` reopens `HalfOpen` so timed-out probes never renew probes indefinitely!) |
 
 **Oscillation-Free Cross-Core SPSC Merge (Join-Semilattice CRDT):**
 1. **No Re-Broadcast:** Remote SPSC transitions update only local state and are NEVER re-forwarded (`O(N)` fanout on trip/close, never `O(N^2)` ping-pong).
-2. **Monotonic LWW Semilattice `(state_epoch_ns, Open > Closed)`:** Every SPSC message carries `(target_state, base_cooldown_ns, rem_epoch_ns)` stamped from the shared monotonic clock (`CLOCK_MONOTONIC`). A remote event applies iff `(rem_epoch_ns > local.state_epoch_ns)` OR `(rem_epoch_ns == local.state_epoch_ns and target_state == Open and local.state != Open)`:
-   - On remote `Open`: set `state = Open`, `half_open_inflight = 0`, `half_open_successes = 0`, `state_epoch_ns = rem_epoch_ns`, and `open_until_ns = max(local.open_until_ns, rem_epoch_ns + jitter_cooldown(base_cooldown_ns, core_id))`.
+2. **Monotonic LWW Semilattice `(state_epoch_ns, Open > Closed)`:** Every SPSC message carries the sender's **absolute `open_until_ns`** (`(target_state, sender_open_until_ns, rem_epoch_ns)`) stamped from `CLOCK_MONOTONIC` (never recomputing jitter on receivers). A remote event applies iff `(rem_epoch_ns > local.state_epoch_ns)` OR `(rem_epoch_ns == local.state_epoch_ns and target_state == Open and local.state != Open)`:
+   - On remote `Open`: set `state = Open`, `half_open_inflight = 0`, `half_open_successes = 0`, `state_epoch_ns = rem_epoch_ns`, and `open_until_ns = max(local.open_until_ns, sender_open_until_ns)`.
    - On remote `Closed`: clear window & probe counters, set `state = Closed`, `open_until_ns = 0`, `state_epoch_ns = rem_epoch_ns`.
-   Delayed, reordered, or duplicate SPSC packets become O(1) no-ops, and all cores converge deterministically regardless of per-core `±10%` cooldown jitter.
+   Delayed, reordered, or duplicate SPSC packets become O(1) no-ops, and all cores converge deterministically to the same absolute reopen timestamp.
 
 ---
 
@@ -117,7 +116,7 @@ Policies compose as **value-type Mojo structs** parameterized at compile time—
   - Else if `waiter_count >= max_waiters` OR `remaining_deadline_ns < min_attempt_ns`: reject immediately (`BulkheadRejected`, `rejected_total++`).
   - Else: link `PendingSlot` index into `(waiter_head_slot, waiter_tail_slot)` doubly-linked `UInt32` ring inside `PendingSlot` scratch space (`0` pointers, `0` allocs). On timeout or `Outcome::Abort`, O(1)-unlink `slot_id` (`waiter_count--`), disarm `TimerWheel`, wipe `@secret`, and increment `PendingSlot.gen`. On `release_permit()` (idempotent via `RES_FLAG_HOLDS_PERMIT`), pop live head waiter matching `(slot_id, expected_gen)` with remaining deadline and transfer the permit directly; if none remain, `inflight--`.
 - **Brownout-Safe `Hedge(delay_ms)` & Shared Slab Quarantine:**
-  - Frozen only for strict `replay_safe == True` (`SW406` rejects `IdempotencyContract`-only mutations because concurrent duplicate keys contend on `409 InProgress`).
+  - Frozen only for strict `replay_safe == True` (`SW208` rejects `IdempotencyContract`-only mutations because concurrent duplicate keys contend on `409 InProgress`), and records **one** circuit-breaker outcome per original hedged request (never double-counting losing hedge legs).
   - When `hedge_delay_ms` fires while Primary #1 is still in flight, Hedge #2 launches **iff**: (a) `CircuitBreaker != Open`, (b) `Bulkhead` has idle capacity (`inflight < max_inflight`), (c) `OriginPool` provides a **distinct** connection, (d) remaining deadline fits `min_attempt_ns`, and (e) `RetryBudgetSlot.try_acquire_retry()` succeeds—automatically throttling hedges to `<= 20%` during systemic brownouts!
   - Outbound serialized TX slabs carry `tx_refcount: UInt8` (`1..2`) in `Retiring_Quarantine` (`INV-M4`, `P-M11`) until both legs' kernel `epoll` / `io_uring` (`CQE_F_NOTIF`) completions settle. First valid winner cancels the loser (or disarms the unfired hedge timer if Primary #1 fails early with a non-retryable error).
 - **Generation-Guarded `PendingSlot` & `DRAINING` Shutdown:**
@@ -130,4 +129,4 @@ Policies compose as **value-type Mojo structs** parameterized at compile time—
 - **Defaults:** `max_attempts = 3`, `wait = WaitExponentialJitter(base=50ms, max=5000ms)`, `max_retry_after_ms = 30_000ms`, `retry_budget = 20% over 10s (per-core floor 1)`, `circuit_trip = 50% over min 20 reqs / 10s`, `circuit_cooldown = 15s (±10% core jitter)`, `close_threshold = 2`.
 - **Metrics (`sweet_resilience_*`):** `attempts_total{op_id, outcome}`, `budget_denied_total{budget_id}`, `circuit_state{breaker_id}`, `circuit_trips_total{breaker_id}`, `bulkhead_rejected_total{op_id}`, `bulkhead_wait_timeouts_total{op_id}`, `hedges_total{op_id, result=won|lost|skipped_budget}`, `stale_wakes_total`.
 - **Chosen-Ones — Pre-Budget Deadline & `Retry-After` Short-Circuiting:** Most retry libraries sleep blindly (discovering timeout *after* waking) or check `RetryBudget` *before* checking `abs_deadline` (burning scarce retry tokens on `Retry-After: 10s` responses that never had time to run). Sweet checks `abs_deadline_ns - now_ns >= effective_delay_ns + min_attempt_ns` **before** touching `RetryBudgetSlot` or `TimerWheel`—preserving retry tokens for requests that can actually win and returning the real upstream `Fail(E)` in `0 ns` instead of a delayed `DeadlineExceeded`.
-- **Chosen-Ones — Unified `DualBucketWindow` + CRDT Circuit Breaker:** Both `RetryBudgetSlot` and `CircuitBreakerSlot` share one 16-byte FPU-free 2-bucket sliding window (`64 B` per slot, `0` ring buffers, `delta >= 2` idle reset) paired with a join-semilattice SPSC timestamp merge—giving exact brownout sensitivity, zero cache-line ping-pong, and mathematically impossible cross-core split-brain oscillation.
+- **Chosen-Ones — Unified `DualBucketWindow` + CRDT Circuit Breaker:** Both `RetryBudgetSlot` and `CircuitBreakerSlot` share one 16-byte FPU-free 2-bucket sliding window (`64 B` per slot, `0` ring buffers, `delta >= 2` idle reset) paired with a join-semilattice SPSC absolute-`open_until_ns` timestamp merge—giving exact brownout sensitivity, zero cache-line ping-pong, and mathematically impossible cross-core split-brain oscillation.

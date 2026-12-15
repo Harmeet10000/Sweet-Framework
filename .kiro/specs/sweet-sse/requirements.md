@@ -76,7 +76,7 @@ Under [S1](../sweet-api-framework/mojo-stability.md):
 #### Acceptance Criteria
 
 1. WHEN encoding `event:` or `id:` single-line fields, THE encoder SHALL strip all `CR` (`0x0D`) and `LF` (`0x0A`) bytes before writing to the wire buffer.
-2. WHEN encoding the `id:` field, THE encoder SHALL additionally strip all `NUL` (`0x00`) bytes (WHATWG §9.2.6 ignores any `id` containing `U+0000`) and SHALL NOT emit an `id:` line if the caller supplied `None`.
+2. WHEN encoding the `id:` field (`<= 128 B` canonical cap), THE encoder SHALL omit the `id:` line completely if the caller supplied `None` OR if `id` contains any `NUL` (`0x00`) byte (matching WHATWG HTML §9.2.6 and Sweet's client parser so replay keys and wire IDs never diverge).
 3. WHEN encoding the `data:` field, THE encoder SHALL split on `\r\n`, `\n`, AND lone `\r` (`0x0D` not followed by `0x0A`), emitting one `data: <line>\n` line per segment so that inputs such as `"hi\revent: admin"` can NEVER inject an SSE field.
 4. WHEN `data` is empty on an explicitly dispatched event, THE encoder SHALL emit `data:\n` followed by the terminating `\n` so that the client dispatches an event with empty data.
 5. WHEN encoding a `retry:` directive, THE encoder SHALL accept only non-negative integer millisecond values (`UInt32`) and format ASCII digits as `retry: <ms>\n`.
@@ -210,7 +210,7 @@ Under [S1](../sweet-api-framework/mojo-stability.md):
 
 **User Story:** As an SRE, I want every SSE connection, drop, keep-alive, replay miss, and zero-spin wake visible through `CoreMetrics` and correlated logs with zero hot-path allocation, so that slow consumers or broker saturation are diagnosable immediately.
 
-**Source:** [Constitution v3.2.0](../../../sweet/.specify/memory/constitution.md) Principle V & VI; [sweet-observability/design.md](../sweet-observability/design.md) (`CoreMetrics`, `CardinalityGuard`, `INV-L1..L6`, `T1..T9`).
+**Source:** [Constitution v3.2.0](../../../sweet/.specify/memory/constitution.md) Principle V & VI; [sweet-observability/design.md](../sweet-observability/design.md) (`CoreMetrics`, `CardinalityGuard`, `INV-LOG-1..10`, `T1..T9`).
 
 #### Acceptance Criteria
 
@@ -219,7 +219,7 @@ Under [S1](../sweet-api-framework/mojo-stability.md):
 3. AT MINIMUM, `sweet-sse` SHALL expose:
    - Gauges: `sweet_sse_connections_active{wire}`, `sweet_sse_subscriptions_active`, `sweet_sse_buffered_bytes_total`, `sweet_sse_replay_ring_bytes`.
    - Counters: `sweet_sse_events_sent_total{wire}`, `sweet_sse_bytes_sent_total{wire}`, `sweet_sse_keepalives_sent_total`, `sweet_sse_events_dropped_total{policy}`, `sweet_sse_replay_hits_total`, `sweet_sse_replay_misses_total`, `sweet_sse_rejected_capacity_total`, `sweet_sse_disconnects_total{reason}`, `sweet_sse_shutdown_forced_total`, `sweet_sse_simd_fastpath_total`, `sweet_sse_simd_split_total`.
-4. EVERY SSE handshake, disconnect, and slow-consumer eviction log record SHALL carry the request's `trace_id` and `span_id` (copied into `SseSlot` at handshake) and conform to `INV-L1..L6` (no arena or stack pointers in log slots).
+4. EVERY SSE handshake, disconnect, and slow-consumer eviction log record SHALL carry the request's `trace_id` and `span_id` (copied into `SseSlot` at handshake) and conform to `INV-LOG-1..10` (no arena or stack pointers in log slots).
 
 ---
 
@@ -302,7 +302,7 @@ All targets follow **Constitution Principle IV** (open-loop load generation, ≥
 ## Edge Cases
 
 1. **Lone-CR Injection:** `data = "ok\revent: admin\rdata: pwn"` MUST encode as three `data:` lines (`data: ok\ndata: event: admin\ndata: data: pwn\n\n`), never emitting an `event:` line.
-2. **NUL / CRLF in `id:` and `event:`:** `id = "12\x003\r\n4"` MUST strip `0x00`, `0x0D`, `0x0A` → `id: 1234\n`.
+2. **NUL / CRLF in `id:` and `event:`:** Any `id` containing `0x00` (`NUL`, e.g., `"12\x003"`) MUST omit the `id:` line completely per WHATWG §9.2.6; non-NUL `id` and `event:` strip `0x0D` and `0x0A`.
 3. **Arena-Cap Exhaustion Pre-Handshake:** If `RequestArena` exhausts during Phase-1 header/auth extraction, the request returns `413`/`500` via the shared reset path before allocating an `SseSlot`.
 4. **Mid-Stream Cancellation / Peer Reset (`RST` / `RST_STREAM`):** Immediately stops producer polling, unsubscribes from `TopicRegistry`, cancels `TimerWheel` entry (or lets lazy check discard via `gen`), and releases `SseSlot` + slabs only after all in-flight write CQEs complete (`INV-M4`, `INV-M7`).
 5. **Cross-Core Broadcast Handoff:** Target core's SPSC inbox full MUST NOT block the publishing core; it drops/counts `sweet_sse_cross_core_dropped_total` or applies configured backpressure without holding cross-core pointers (`INV-M3`).
@@ -325,6 +325,6 @@ All targets follow **Constitution Principle IV** (open-loop load generation, ≥
 
 ## Evidence & Traceability
 
-- **Governing contracts:** [Constitution v3.2.0](../../../sweet/.specify/memory/constitution.md) (Principles I–XIV), [philosophy.md](../sweet-api-framework/philosophy.md) (Laws L1–L12), [operation-ir.md](../sweet-api-framework/operation-ir.md) (§3–§8), [execution-model.md](../sweet-api-framework/execution-model.md) (level-triggered epoll disarm & sans-I/O parser contract), [sweet-memory/design.md](../sweet-memory/design.md) (`INV-M1..M8`), [sweet-scheduler/design.md](../sweet-scheduler/design.md) (`TimerWheel`), [sweet-lifecycle/design.md](../sweet-lifecycle/design.md) (3-budget shutdown), [sweet-observability/design.md](../sweet-observability/design.md) (`CoreMetrics`, `CardinalityGuard`, `INV-L1..L6`, `T1..T9`), [mojo-stability.md](../sweet-api-framework/mojo-stability.md) (S1), [native-migration.md](../sweet-api-framework/native-migration.md) (N1).
+- **Governing contracts:** [Constitution v3.2.0](../../../sweet/.specify/memory/constitution.md) (Principles I–XIV), [philosophy.md](../sweet-api-framework/philosophy.md) (Laws L1–L12), [operation-ir.md](../sweet-api-framework/operation-ir.md) (§3–§8), [execution-model.md](../sweet-api-framework/execution-model.md) (level-triggered epoll disarm & sans-I/O parser contract), [sweet-memory/design.md](../sweet-memory/design.md) (`INV-M1..M8`), [sweet-scheduler/design.md](../sweet-scheduler/design.md) (`TimerWheel`), [sweet-lifecycle/design.md](../sweet-lifecycle/design.md) (3-budget shutdown), [sweet-observability/design.md](../sweet-observability/design.md) (`CoreMetrics`, `CardinalityGuard`, `INV-LOG-1..10`, `T1..T9`), [mojo-stability.md](../sweet-api-framework/mojo-stability.md) (S1), [native-migration.md](../sweet-api-framework/native-migration.md) (N1).
 - **Standards & external references:** WHATWG HTML Living Standard §9.2 (Server-Sent Events); RFC 9112 (HTTP/1.1); RFC 9113 (HTTP/2 §8.2.2); RFC 9114 (HTTP/3 §4.2); RFC 9457 (Problem Details); Flare design-study reference (DR-02, `flare/http/sse.mojo` cross-wire streaming, lone-CR hardening, and documented `EPOLLOUT` idle-spin ceiling); Elysia 1.4.28/2.0 pull-based streaming backpressure.
 - **Historical continuity:** Supersedes [history/design.md](../sweet-api-framework/history/design.md) Component 14 (lines 1010–1200).

@@ -4,7 +4,7 @@
 
 ### Phase 0 — `.rodata` `MachineTable` Compiler & Static Analyzer
 - [ ] **0.1 Define `MachineSpec` & `AppPlan.freeze()` lowering:** Flatten atomic/compound/parallel/final/history states (up to 64 states, depth `<= 8`) into `.rodata` `StateDescriptor` + `TransitionRow` with precomputed LCA `exit_mask`/`entry_mask`.
-- [ ] **0.2 Static soundness checks:** Detect unreachable states, non-final sink deadlocks, unwired `R` capability ports, and `SW406` non-replay-safe retries at freeze time.
+- [ ] **0.2 Static soundness checks:** Detect unreachable states (`SW304`), non-final sink deadlocks, unwired `R` capability ports (`SW101`), and `SW208` non-replay-safe retries at freeze time.
 - [ ] **0.3 Offline AX export:** Implement `sweet inspect --machine <name> --format json|mermaid|scxml`.
 
 ### Phase 1 — Pure Bitmask Transition Kernel (`< 15 ns`, 0 Allocs)

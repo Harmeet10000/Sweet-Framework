@@ -25,7 +25,7 @@ Every task below is ordered by dependency and gated by falsifying verification e
 - [ ] **2.3 Falsifiers:** Scripted adversarial nameserver tests (spoofed TXID, truncated replies, malformed pointers, zero-TTL SOA, transient SERVFAIL never negative-cached).
 
 ### Phase 3 — Resilience, Streaming, Redirects, Cookies & Sync/Async Bridge
-- [ ] **3.1 Absolute deadline ladder & effect-derived resilience:** Full-jitter retry (`TestClock`/`TestRandom`), 20% per-origin budget (floor 3), `replay_safe`-gated `Hedge(delay_ms)`, per-origin bulkhead, SPSC circuit breaker, and GET `SingleFlight`.
+- [ ] **3.1 Absolute deadline ladder & effect-derived resilience:** Full-jitter retry (`TestClock`/`TestRandom`), 20% per-origin budget (per-core floor `1`, nested product cap `<= 4`), `replay_safe`-gated `Hedge(delay_ms)`, per-origin bulkhead, SPSC circuit breaker, and GET `SingleFlight` (`min(waiter_deadlines)`).
 - [ ] **3.2 Pull streaming & bounded decompression:** Backpressure-driven `BodyLease` chunks, `max_response_body_bytes` (16 MiB), `max_decompressed_bytes` (16 MiB), and `max_encoding_layers = 5` zip-bomb stops.
 - [ ] **3.3 Redirects, cookies & optional RFC 9111 cache:** RFC 3986 redirect resolution with cross-origin `Authorization`/`Cookie`/`Proxy-Authorization` stripping; explicit RFC 6265 jar; opt-in bounded cache.
 - [ ] **3.4 Sync/Async bridge:** 256 B `PendingSlot` park + pre-park `RequestArena` reset for in-worker async; bounded SPSC inbox + futex wake for off-reactor sync callers (zero `block_in_place`).

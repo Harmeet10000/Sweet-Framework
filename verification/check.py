@@ -29,6 +29,7 @@ PILOTS = (
     "readiness",
     "lifecycle",
     "router",
+    "phase0",
 )
 MODELS = (
     "pipeline",
@@ -39,6 +40,7 @@ MODELS = (
     "jobs",
     "readiness",
     "lifecycle",
+    "phase0",
 )
 Z3 = CACHE / "z3-4.15.4"
 COMMAND = "python3 verification/check.py"
@@ -163,6 +165,7 @@ def tlc(work, name, mutation=None):
         code,
         expected,
     )
+    require("Warning:" not in log, f"{folder.name} emitted TLC warning")
     if negative:
         require("State 2:" in log, f"{name} missing counterexample")
         return None
@@ -465,11 +468,111 @@ def smt(work):
         log.splitlines()[:3] == ["unsat", "sat", "sat"] and "(count #x" in log,
         "Missing proof, accepted witness or overflow control",
     )
+    extra = {}
+    for name, expected in (
+        ("handle", ["unsat", "unsat", "sat", "sat", "sat"]),
+        ("authz_filter", ["unsat", "sat", "sat", "sat"]),
+        ("stratify", ["sat", "unsat", "unsat", "sat"]),
+        ("allocation_padded", ["unsat", "sat", "sat"]),
+    ):
+        out = run(name, [Z3, HERE / f"smt/{name}.smt2"], work).splitlines()
+        require(out == expected, f"{name} expected {expected}, got {out}")
+        extra[name] = out
     return {
         "layout": "u64 offsets, alignment 16, stride 8",
         "reference_bits": 128,
         "counterexample": log.split("sat\n")[-1].strip(),
+        "phase0_smt": extra,
     }
+
+
+def phase0(work):
+    specs = (
+        (
+            "Seqlock",
+            131,
+            "seqlock_wrapped_and_validated",
+            [("MutantNoPostCheck", "NoTornRead"), ("MutantNoBump", "NoTornRead")],
+        ),
+        (
+            "ParkSafety",
+            60,
+            "park_reset_invalidated_old_ticket",
+            [
+                ("MutantDropBorrowGuard", "NoStaleOrBorrowedReset"),
+                ("MutantEpochAfterCleanup", "NoStaleOrBorrowedReset"),
+                ("MutantWrapBorrowers", "NoStaleOrBorrowedReset"),
+            ],
+        ),
+        (
+            "AuthzOrder",
+            20,
+            "lfp_converged_ab_allow",
+            [("MutantInProgressMemo", "OrderIndependentLFP")],
+        ),
+        (
+            "AuthzSnapshot",
+            7,
+            "commit_visible_denied_revoked_bob",
+            [("MutantAllocAsToken", "NoNewEnemy")],
+        ),
+        (
+            "BodyLease",
+            16,
+            "bodylease_reused_and_fenced",
+            [
+                ("MutantDropSlabEpoch", "BodyLeaseSafe"),
+                ("MutantDropConsumerGen", "BodyLeaseSafe"),
+                ("MutantDualFinalizer", "BodyLeaseSafe"),
+            ],
+        ),
+        (
+            "Upgrade",
+            17,
+            "clean_ws_pipelined_frame_consumed",
+            [("MutantStopAtHead", "NoUpgradeSmuggling")],
+        ),
+        (
+            "PullRelease",
+            5,
+            "pull_release_drained_and_reborrowed",
+            [
+                ("MutantPoolBeforeReady", "PullReleaseSafe"),
+                ("MutantReuseOnEagain", "PullReleaseSafe"),
+            ],
+        ),
+        (
+            "IdempotencyFence",
+            10,
+            "fenced_zombie_worker_a_after_b_completed",
+            [
+                ("MutantDropFencing", "NoDuplicateChargeOrStaleCommit"),
+                ("MutantReleaseAmbiguous", "NoDuplicateChargeOrStaleCommit"),
+            ],
+        ),
+    )
+    summary = {}
+    for name, expected_states, witness, controls in specs:
+        tla_src = (HERE / f"tla/{name}.tla").read_text()
+        inv_block = re.sub(r"\\\*.*", "", tla_src.split("Spec ==", 1)[-1])
+        require(
+            not re.search(r"\bMutant\w*\b", inv_block),
+            f"{name}.tla references Mutant constant after Spec ==",
+        )
+        states, log = tlc(work, name)
+        require(
+            states == expected_states and witness in log,
+            f"{name} expected {expected_states} states with {witness}, got {states}",
+        )
+        for control in controls:
+            tlc(work, name, control)
+        summary[name] = {
+            "bounded_states": states,
+            "witness": witness,
+            "controls": [c[0] for c in controls],
+            "implementation": None,
+        }
+    return summary
 
 
 def lifecycle(work, name, bound, witness, controls):
@@ -652,6 +755,7 @@ def main():
         "readiness": readiness,
         "lifecycle": shutdown,
         "router": router,
+        "phase0": phase0,
     }
     try:
         report["tools"] = tools(target)

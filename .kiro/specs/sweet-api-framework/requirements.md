@@ -95,7 +95,7 @@ Sweet is a batteries-included Mojo framework built around typed operations gover
 #### Acceptance Criteria
 
 1. WHEN middleware is registered, THE Middleware_Chain SHALL execute it in registration order
-2. WHEN processing a request, THE Middleware_Chain SHALL invoke on_request hooks before routing
+2. WHEN processing a request, THE frozen `sweet-guard` pre-router perimeter SHALL execute before routing, while per-operation `middleware_ids` execute post-routing in the single 7-phase pipeline ([operation-ir.md](operation-ir.md) §3.3.1)
 3. WHEN processing a request, THE Middleware_Chain SHALL invoke pre_handler hooks before the handler
 4. WHEN processing a response, THE Middleware_Chain SHALL invoke on_response hooks in reverse order
 5. WHEN an error occurs, THE Middleware_Chain SHALL unwind entered stages in reverse order and select at most one error response
@@ -114,11 +114,11 @@ Sweet is a batteries-included Mojo framework built around typed operations gover
 
 1. Each operation SHALL declare its success type `A`, closed set of expected error tags `E`, and required ports `R` in ONE `OperationSpec` ([operation-ir.md](operation-ir.md)). The hot path uses a closed three-exit `Outcome[A, E]` (`Ok(A) | Fail(E) | Abort(AbortCause)`). Legacy raises convert at the adapter.
 2. `Outcome[A, E]` SHALL store a single tag and in-place active alternative, including for move-only values (`OUT-1`, `OUT-2`). Dual-`Optional` `Result` layouts permitting empty or simultaneous payloads are prohibited.
-3. Each expected failure SHALL carry a stable tag, RFC 9457 Problem Details mapping (`application/problem+json`), and bounded typed details (validation echoes capped at 4 KiB). Do not expose arbitrary exception text, stack traces, or `cause` in production.
+3. Each expected failure SHALL carry a stable tag, RFC 9457 Problem Details mapping (`application/problem+json`), and bounded value-blind typed details (rendered `{pointer, code, expected}` `errors[]` capped at `<= 4 KiB` with zero raw input value echo). Do not expose arbitrary exception text, stack traces, or `cause` in production.
 4. Map transforms only `Ok(A)`. Preserve the identity and composition laws.
 5. `and_then` skips its callback on `Fail(E)` or `Abort` and preserves all unhandled error tags and port requirements.
 6. Middleware SHALL add its own possible failures. Recovery (`.recover()`) removes only the `Fail(E)` tags it actually handles and SHALL NEVER swallow `Abort` (cancellation, timeout, shedding, or defect; `OUT-4`).
-7. `AppPlan.freeze()` SHALL reject any public failure tag without a mapper (`SW201`) and any operation attaching more than one body-consuming `FromRequest` extractor (`SW202`). Apply the closest scoped mapping once, then global fallback for unmatched failures.
+7. `AppPlan.freeze()` SHALL reject any public failure tag without a mapper (`SW201`) and any implementation returning an undeclared failure (`SW202`); single-consumer `FromRequest` body extraction is enforced structurally by `OperationSpec.body_mode` (`<= 1`). Apply the closest scoped mapping once, then global fallback for unmatched failures.
 8. NotFound maps to HTTP 404.
 9. BadRequest maps to HTTP 400.
 10. Unauthorized maps to HTTP 401 with the configured challenge.
@@ -256,8 +256,8 @@ Sweet is a batteries-included Mojo framework built around typed operations gover
 4. WHEN generating OpenAPI spec, THE OpenAPI_Generator SHALL include request body schemas
 5. WHEN generating OpenAPI spec, THE OpenAPI_Generator SHALL include success and public failure schemas, including middleware and validation failures
 6. THE Sweet SHALL serve the OpenAPI specification at /openapi.json
-7. THE OpenAPI_Generator SHALL produce valid OpenAPI 3.0 JSON
-8. THE OpenAPI generator, JSON-Schema generator, and validator SHALL derive from **ONE comptime metadata source** (route tables + ORM field metadata); a gateway/composition feature is a no-go for V1 (an optional V2 reverse-proxy capability must fail fast on path collisions, naming both owners) — **Amended:** 08a §3.4 / DR-03 (owner-ratified gateway verdict)
+7. THE OpenAPI_Generator SHALL produce valid **OpenAPI 3.1** JSON (an explicit lossy OpenAPI 3.0 projection may be requested via CLI flag only)
+8. THE OpenAPI generator, JSON-Schema generator, and validator SHALL derive from **ONE frozen `AppPlan`** (`OperationSpec` + `SchemaNode` in `CanonicalOpIR`); a gateway/composition feature is a no-go for V1 (an optional V2 reverse-proxy capability must fail fast on path collisions, naming both owners) — **Amended:** 08a §3.4 / DR-03 (owner-ratified gateway verdict)
 
 ### Requirement 17: Configuration Management
 

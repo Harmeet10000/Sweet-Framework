@@ -17,7 +17,7 @@ profile explicitly. Test overrides never erase production edges.
    by check ID, parameters, revision and profile. Use a deterministic shortest path for
    explanation. Retain alternate paths for expansion.
 4. On missing metadata, dynamic edges, stale caches, inconsistent builds or unsound
-   reachability, select the enclosing package suite or entire workspace. Report SW402
+   reachability, select the enclosing package suite or entire workspace. Report SW452
    and a reason. A valid empty result needs a complete graph and an explicit explanation.
 5. Return the plan as data. Resolve check IDs against a trusted local registry only at
    authorized execution time. Preserve skipped, missing and failed obligations.
