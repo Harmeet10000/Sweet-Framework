@@ -25,8 +25,7 @@ status: complete
   `.agents/skills/pstack-formal-verification/SKILL.md`, `.agents/skills/aha/SKILL.md`,
   `skills-lock.json` (local skills absent from lock; lock tracks only
   modular/skills imports — no lock entry created, per "do not modify any other file").
-- Sweet ground truth for adaptation: `docs/research/okf-swarm/BRIEF.md`,
-  `.kiro/specs/sweet-api-framework/mojo-stability.md` (S1),
+- Sweet ground truth for adaptation: `.kiro/specs/sweet-api-framework/mojo-stability.md` (S1),
   `.kiro/specs/sweet-verification/requirements.md`, `.opencode/AGENTS.md`.
 
 ## Executive verdict

@@ -112,23 +112,23 @@ Counts over the 15 findings below: **ADOPT 1 · AMEND 5 · NEW-SPEC 3 · REJECT 
 
 ## Findings table
 
-| ID | OKF source(s) | Sweet target(s) | Current coverage | Gap / contradiction | Proposed change | Evidence | Prio |
-|---|---|---|---|---|---|---|---|
-| F-01 | `concepts/domain-vs-integration-events.md:34,44,54`; `enhanced/event-modeling-anti-patterns.md` | **NEW-SPEC `sweet-events`** (queued gap; `TODO.md` has no events package) | None. `sweet-tasks` Req 12 has a *task* wire parser; `operation-ir` has `WideEvent`/`TraceContext` for *telemetry* | No domain/integration event split, no versioned event type (`orders.shipped.v1`), no envelope vs payload separation, no per-entity `seq` | New spec `sweet-events` with envelope + taxonomy + versioning rules | (a) gap, (c) proposal | H |
-| F-02 | `concepts/event-driven-architecture-veteran-internals.md:77,91,106-109`; `playbooks/transactional-outbox-pg-relay.md:77,111,173`; `playbooks/implementing-event-driven-messaging-outbox.md:429`; `playbooks/implementing-resilient-outbox-and-idempotent-consumers.md` | **NEW-SPEC `sweet-outbox`**; touches `sweet-tasks`, `sweet-state` ST-08, `mojo-orm` | Partial: task-side transactional enqueue (Req 2.1); `sweet-state` ST-08 `outbox_effects` with deterministic idempotency keys | No outbox table/relay spec, no consumer `inbox`, no commit-order gap handling, no poll-vs-NOTIFY-vs-CDC decision | New spec covering outbox row, relay, inbox, ordering, DLQ hooks | (a) gap, (c) proposal | H |
-| F-03 | `enhanced/webhook-delivery.md:36,40`; `enhanced/claim-check-pattern-large-payloads.md:144` | **NEW-SPEC `sweet-webhooks`** | None. `sweet-auth` has `ct_eq` + `IdempotencyContract`; `sweet-guard` GRD-05 has a crash-safe `Idempotency-Key` store | No inbound raw-body signature verification, no outbound delivery/retry/signing, no durable inbox for provider callbacks | New spec `sweet-webhooks` (inbound verify + outbound deliver) | (a) gap, (c) proposal | H |
-| F-04 | `concepts/domain-vs-integration-events.md`; `concepts/event-driven-architecture-veteran-internals.md` | `operation-ir.md` freeze-check list (line 281) + `sweet-agent-experience/diagnostic-catalog.md` | `SW201`–`SW214` are all allocated (211–214 owned by `sweet-validator`) | No freeze-time gate that a published event schema is backward-compatible with its recorded history | **PROPOSED `SW215`** schema-compatibility catalog gate | (a) fact, (c) proposal | H |
-| F-05 | `enhanced/wire-format-boundaries-11.md:31,35,39-41`; `enhanced/claim-check-pattern-large-payloads.md:315` | `sweet-validator` Req 50; **PROPOSED `sweet-codec` requirements** (`TODO.md`) | Req 50 covers model versioning + round-trip semantic preservation; `03-orm-deep-dive.md` F1/A1 covers DB wire-buffer ownership | Wire *compatibility* (unknown fields, defaults, forward/backward) unstated for cross-process payloads; retained-view hazard not inherited by codec | AMEND Req 50 with wire-compat clauses; bind codec to `ParkSafe`/copy-on-retain | (a) fact, (c) proposal | H |
-| F-06 | `concepts/zero-downtime-migrations-expand-contract.md:36-40,54,56` | `mojo-orm` Req 3 + Req 63 → **PROPOSED Req 67** (owns `sweet-migrate`) | Req 63: advisory lock, drift, dry-run, checksums. Req 3: live migration engine | No phase ordering (expand→backfill→verify→contract), no compatibility window, no backfill throttle/halt, no parity gate before contract | **PROPOSED Req 67: Expand-Contract Phasing** | (a) fact, (c) proposal | H |
-| F-07 | `concepts/eav-vs-normalized-vs-jsonb.md:32,34,36-39,57,59` | `mojo-orm` design/requirements → **PROPOSED Req 68** | No schema-shape guidance for sparse/dynamic attributes | EAV vs JSONB vs normalized is an unowned decision that will be re-litigated per app | **PROPOSED Req 68: sparse-attribute shape + GIN operator matrix** | (a) fact, (c) proposal | M |
-| F-08 | `enhanced/kafka-rabbitmq-system-design-tradeoffs.md:103`; `concepts/event-driven-architecture-veteran-internals.md:141` | `sweet-tasks` → **PROPOSED Requirement 15** | Req 3 idempotency (unique partial index), Req 5 dead letter, Req 9 metrics (depth/lease/dead/lag) | External side-effect idempotency key derivation only gestured at ("downstream APIs"); no lag-*rate* alarm, no DLQ alarm threshold | **PROPOSED Requirement 15: consumer-side idempotency + alarm thresholds** | (a) fact, (c) proposal | M |
-| F-09 | `enhanced/kafka-rabbitmq-system-design-tradeoffs.md:92-101` (four delivery boundaries) | `sweet-tasks` docs/design narrative | Req 1 states at-least-once/at-most-once honestly; Req 2.5 publishes the at-most-once window as a caveat | The *four-boundary* framing (producer→broker, broker→consumer, consumer→DB, consumer→external API) is not written down, so readers assume one guarantee covers all four | **ADOPT** the boundary-naming rule as normative documentation discipline | (a) fact, (c) proposal | M |
-| F-10 | `enhanced/notification-systems-architecture.md:73-95,396-397` | `sweet-tasks` V2 priorities (`DR-28`) | Req 8 fairness is V1; priorities explicitly deferred to V2 | OKF says priority *fields in one queue* cause worker starvation; it wants **distinct queues per class with dedicated fleets**, and Kafka priority requires dedicated topics (offset reordering impossible) | Record as a V2 design constraint on `DR-28`, not a V1 requirement | (a) fact, (d) open | M |
-| F-11 | `enhanced/claim-check-pattern-large-payloads.md` | `sweet-tasks` Req 11 (payload placement) | Req 11 governs in-queue payload memory discipline | No claim-check (object-store indirection) for payloads beyond a threshold; needs an object store Sweet does not have | **OPEN** — defer; record the threshold+hook shape only | (a) fact, (d) open | L |
-| F-12 | `concepts/event-sourcing-fundamentals.md:68,73,79-90` | `sweet-state` ST-08; backlog | ST-08 already has durable workflow history, `history_mask`, upcasters, deterministic outbox keys | No event-sourcing *package* exists and none is in `TODO.md` | **OPEN** — adopt replay-test + upcaster discipline only; do not create an ES package | (a) fact, (d) open | L |
-| F-13 | `enhanced/neki-sharded-postgres-lifecycle.md`; `enhanced/neki-118m-qps.md` | none | n/a | OKF's Neki numbers are for a sharded, 118M QPS PG estate; Sweet V1 is a single-store durable tier | **REJECT** as a Sweet target/scale claim | (a) fact | L |
-| F-14 | `enhanced/duckdb-embedded-vectorized-execution.md` | none | n/a | No OLAP/analytical package in `TODO.md`; DuckDB is a C++ dependency (violates N1) | **REJECT** | (a) fact | L |
-| F-15 | `enhanced/kafka-rabbitmq-system-design-tradeoffs.md` | none in V1 | V1 brokers are `MemoryBroker` + `PostgresBroker` (`sweet-tasks` Req 1/2); no external broker exists | "Choose Kafka vs RabbitMQ" is not a Sweet decision to make | **REJECT** as spec content; keep only the boundary/semantics lessons (F-08/F-09) | (a) fact | L |
+| ID | Verdict | OKF source(s) | Sweet target(s) | Current coverage | Gap / contradiction | Proposed change | Evidence | Prio |
+|---|---|---|---|---|---|---|---|---|
+| F-01 | NEW-SPEC | `concepts/domain-vs-integration-events.md:34,44,54`; `enhanced/event-modeling-anti-patterns.md` | **NEW-SPEC `sweet-events`** (queued gap; `TODO.md` has no events package) | None. `sweet-tasks` Req 12 has a *task* wire parser; `operation-ir` has `WideEvent`/`TraceContext` for *telemetry* | No domain/integration event split, no versioned event type (`orders.shipped.v1`), no envelope vs payload separation, no per-entity `seq` | New spec `sweet-events` with envelope + taxonomy + versioning rules | (a) gap, (c) proposal | H |
+| F-02 | NEW-SPEC | `concepts/event-driven-architecture-veteran-internals.md:77,91,106-109`; `playbooks/transactional-outbox-pg-relay.md:77,111,173`; `playbooks/implementing-event-driven-messaging-outbox.md:429`; `playbooks/implementing-resilient-outbox-and-idempotent-consumers.md` | **NEW-SPEC `sweet-outbox`** (folded into `sweet-events` in `drafts/sweet-events.md`); touches `sweet-tasks`, `sweet-state` ST-08, `mojo-orm` | Partial: task-side transactional enqueue (Req 2.1); `sweet-state` ST-08 `outbox_effects` with deterministic idempotency keys | No outbox table/relay spec, no consumer `inbox`, no commit-order gap handling, no poll-vs-NOTIFY-vs-CDC decision | New spec covering outbox row, relay, inbox, ordering, DLQ hooks | (a) gap, (c) proposal | H |
+| F-03 | NEW-SPEC | `enhanced/webhook-delivery.md:36,40`; `enhanced/claim-check-pattern-large-payloads.md:144` | **NEW-SPEC `sweet-webhooks`** | None. `sweet-auth` has `ct_eq` + `IdempotencyContract`; `sweet-guard` GRD-05 has a crash-safe `Idempotency-Key` store | No inbound raw-body signature verification, no outbound delivery/retry/signing, no durable inbox for provider callbacks | New spec `sweet-webhooks` (inbound verify + outbound deliver) | (a) gap, (c) proposal | H |
+| F-04 | AMEND | `concepts/domain-vs-integration-events.md`; `concepts/event-driven-architecture-veteran-internals.md` | `operation-ir.md` freeze-check list (line 281) + `sweet-agent-experience/diagnostic-catalog.md` | `SW201`–`SW214` are all allocated (211–214 owned by `sweet-validator`) | No freeze-time gate that a published event schema is backward-compatible with its recorded history | **PROPOSED `SW215`** schema-compatibility catalog gate | (a) fact, (c) proposal | H |
+| F-05 | AMEND | `enhanced/wire-format-boundaries-11.md:31,35,39-41`; `enhanced/claim-check-pattern-large-payloads.md:315` | `sweet-validator` Req 50; **PROPOSED `sweet-codec` requirements** (`TODO.md`) | Req 50 covers model versioning + round-trip semantic preservation; `03-orm-deep-dive.md` F1/A1 covers DB wire-buffer ownership | Wire *compatibility* (unknown fields, defaults, forward/backward) unstated for cross-process payloads; retained-view hazard not inherited by codec | AMEND Req 50 with wire-compat clauses; bind codec to `ParkSafe`/copy-on-retain | (a) fact, (c) proposal | H |
+| F-06 | AMEND | `concepts/zero-downtime-migrations-expand-contract.md:36-40,54,56` | `mojo-orm` Req 3 + Req 63 → **PROPOSED Req 67** (owns `sweet-migrate`) | Req 63: advisory lock, drift, dry-run, checksums. Req 3: live migration engine | No phase ordering (expand→backfill→verify→contract), no compatibility window, no backfill throttle/halt, no parity gate before contract | **PROPOSED Req 67: Expand-Contract Phasing** | (a) fact, (c) proposal | H |
+| F-07 | AMEND | `concepts/eav-vs-normalized-vs-jsonb.md:32,34,36-39,57,59` | `mojo-orm` design/requirements → **PROPOSED Req 68** | No schema-shape guidance for sparse/dynamic attributes | EAV vs JSONB vs normalized is an unowned decision that will be re-litigated per app | **PROPOSED Req 68: sparse-attribute shape + GIN operator matrix** | (a) fact, (c) proposal | M |
+| F-08 | AMEND | `enhanced/kafka-rabbitmq-system-design-tradeoffs.md:103`; `concepts/event-driven-architecture-veteran-internals.md:141` | `sweet-tasks` → **PROPOSED Requirement 15** | Req 3 idempotency (unique partial index), Req 5 dead letter, Req 9 metrics (depth/lease/dead/lag) | External side-effect idempotency key derivation only gestured at ("downstream APIs"); no lag-*rate* alarm, no DLQ alarm threshold | **PROPOSED Requirement 15: consumer-side idempotency + alarm thresholds** | (a) fact, (c) proposal | M |
+| F-09 | ADOPT | `enhanced/kafka-rabbitmq-system-design-tradeoffs.md:92-101` (four delivery boundaries) | `sweet-tasks` docs/design narrative | Req 1 states at-least-once/at-most-once honestly; Req 2.5 publishes the at-most-once window as a caveat | The *four-boundary* framing (producer→broker, broker→consumer, consumer→DB, consumer→external API) is not written down, so readers assume one guarantee covers all four | **ADOPT** the boundary-naming rule as normative documentation discipline | (a) fact, (c) proposal | M |
+| F-10 | OPEN | `enhanced/notification-systems-architecture.md:73-95,396-397` | `sweet-tasks` V2 priorities (`DR-28`) | Req 8 fairness is V1; priorities explicitly deferred to V2 | OKF says priority *fields in one queue* cause worker starvation; it wants **distinct queues per class with dedicated fleets**, and Kafka priority requires dedicated topics (offset reordering impossible) | Record as a V2 design constraint on `DR-28`, not a V1 requirement | (a) fact, (d) open | M |
+| F-11 | OPEN | `enhanced/claim-check-pattern-large-payloads.md` | `sweet-tasks` Req 11 (payload placement) | Req 11 governs in-queue payload memory discipline | No claim-check (object-store indirection) for payloads beyond a threshold; needs an object store Sweet does not have | **OPEN** — defer; record the threshold+hook shape only | (a) fact, (d) open | L |
+| F-12 | OPEN | `concepts/event-sourcing-fundamentals.md:68,73,79-90` | `sweet-state` ST-08; backlog | ST-08 already has durable workflow history, `history_mask`, upcasters, deterministic outbox keys | No event-sourcing *package* exists and none is in `TODO.md` | **OPEN** — adopt replay-test + upcaster discipline only; do not create an ES package | (a) fact, (d) open | L |
+| F-13 | REJECT | `enhanced/neki-sharded-postgres-lifecycle.md`; `enhanced/neki-118m-qps.md` | none | n/a | OKF's Neki numbers are for a sharded, 118M QPS PG estate; Sweet V1 is a single-store durable tier | **REJECT** as a Sweet target/scale claim | (a) fact | L |
+| F-14 | REJECT | `enhanced/duckdb-embedded-vectorized-execution.md` | none | n/a | No OLAP/analytical package in `TODO.md`; DuckDB is a C++ dependency (violates N1) | **REJECT** | (a) fact | L |
+| F-15 | REJECT | `enhanced/kafka-rabbitmq-system-design-tradeoffs.md` | none in V1 | V1 brokers are `MemoryBroker` + `PostgresBroker` (`sweet-tasks` Req 1/2); no external broker exists | "Choose Kafka vs RabbitMQ" is not a Sweet decision to make | **REJECT** as spec content; keep only the boundary/semantics lessons (F-08/F-09) | (a) fact | L |
 
 ---
 
@@ -161,20 +161,26 @@ Proposed requirements (PROPOSED language):
   "Simple service, no rich model → Skip domain events; write to outbox directly from the
   handler" — Sweet SHALL allow that shape rather than mandating a two-layer pipeline.
 - **`EVT-02` (Envelope, not payload, carries infrastructure).** The envelope SHALL carry
-  only: `id`, `source`, `type`, `time`, `subject`, `traceparent` (reusing the existing
-  `TraceContext`), and `seq`. Business data SHALL live in `data` only. Envelope fields
-  SHALL NOT be user-settable per request. *Rationale:* the claim-check blueprint
+  only: `id`, `source`, `type`, `data` (business payload), `data_schema_version`
+  (payload major, mirroring the `.v<n>` suffix in `type`), `envelope_version`, `time`,
+  `subject`, `traceparent` (reusing the existing `TraceContext`), and `seq`. Business
+  fields SHALL live inside `data` only, and envelope metadata SHALL NOT be user-settable
+  per request. *Rationale:* the claim-check blueprint
   (`enhanced/claim-check-pattern-large-payloads.md:315`, "Production Architecture
   Blueprint: CloudEvents Claim-Check Specification") shows the same split with a
   CloudEvents 1.0 envelope plus an in-`data` claim-check block — the envelope stays
   boring, the payload carries meaning.
-- **`EVT-03` (Per-entity monotonic `seq`).** Events for one aggregate SHALL carry a
-  producer-assigned monotonic `seq`. Consumers SHALL treat `seq` regressions as
-  duplicates and gaps as observables (metrics), not as corruption. *Source:*
-  `concepts/domain-vs-integration-events.md:54` — "Per-producer sequence numbers turn
-  duplicates and gaps into observables. A producer-assigned counter per entity ID lets
-  consumers distinguish redelivery (seen ID) from loss (skipped counter) without broker
-  support — cheap exactly-once *effect* over at-least-once transport."
+- **`EVT-03` (Per-entity monotonic `seq`, never a dedupe substitute).** Events for one
+  aggregate SHALL carry a producer-assigned monotonic `seq`. Deduplication SHALL key on
+  `(source, id, consumer)` (see `OBX-03`), NEVER on `seq`: because `SKIP LOCKED` relays
+  and network retries can deliver `seq=3` before `seq=2`, a `seq` regression for an
+  *unseen* `(source, id)` is an **out-of-order arrival**, NOT a duplicate — consumers
+  SHALL either park/retry it (when causal order is required, `OBX-04`) or apply a
+  monotonic version guard, never silently discard an unseen event as a duplicate. Gaps
+  are observables (metrics), not corruption. *Source:*
+  `concepts/domain-vs-integration-events.md:54` — "A producer-assigned counter per
+  entity ID lets consumers distinguish redelivery (seen ID) from loss (skipped counter)
+  without broker support — cheap exactly-once *effect* over at-least-once transport."
 - **`EVT-04` (Envelope vs payload versioning are independent).** `type` major version
   bumps on breaking change; the envelope version bumps only on envelope change. A
   consumer SHALL be able to accept `v1` and `v2` of the same `type` simultaneously
@@ -239,10 +245,15 @@ Proposed requirements (PROPOSED language):
      into read-only mode." Debezium-class CDC is also an external Java/C tool and is
      forbidden by N1. A pure-Mojo logical-replication client is a large build and is an
      explicit (d) open decision.
-- **`OBX-03` (Consumer inbox).** Every consumer of an integration event SHALL record
-  `(event_id, consumer, consumed_at)` under a unique constraint and SHALL treat a
-  duplicate insert as a successful no-op. Deduplication SHALL be scoped per consumer,
-  not globally. *Sources:*
+- **`OBX-03` (Consumer inbox; producer-namespaced).** Every consumer of an integration
+  event SHALL record `(source, event_id, tenant_id, consumer, consumed_at)` under a
+  unique constraint and SHALL treat a duplicate insert with matching payload digest as a
+  successful no-op (event IDs in `EVT-02` are producer-scoped, so omitting `source`
+  would collide `id = "42"` across two producers; note in `drafts/sweet-events.md`
+  `OBX-03` is relay lease/fencing and inbox is `OBX-04`). Deduplication SHALL be scoped
+  per consumer, not globally, and relay lease/fencing tokens MUST be validated at the
+  publication boundary where supported — otherwise `OBX-03` consumer inbox dedupe is the
+  sole protection against a paused relay's in-flight duplicate publish. *Sources:*
   - `playbooks/implementing-resilient-outbox-and-idempotent-consumers.md:109` "Idempotent
     Consumer with Transactional Inbox", `:131` `INSERT INTO inbox (consumer, event_id,
     received_at)`, `:147` "including the inbox insert, allowing safe broker retries",
@@ -383,7 +394,9 @@ execution, and completion storage."
 
 **Insertion targets:**
 - `.kiro/specs/sweet-api-framework/operation-ir.md` — the "Deterministic Offline
-  Diagnostics" list at line 281 (append after `SW214`).
+  Diagnostics" list at line 281 (currently lists `SW101`–`SW210`, `SW301`–`SW302`,
+  `SW504`–`SW512`; append `SW215` after `SW210` or synchronize `SW211`–`SW215` with the
+  canonical catalog).
 - `.kiro/specs/sweet-agent-experience/diagnostic-catalog.md` — new row after `SW214`
   (line 40).
 
@@ -487,11 +500,16 @@ Proposed language (PROPOSED), sourced from
 >    drop, no NOT NULL without a default, in an expand step. *OKF:* "Old code keeps
 >    running untouched — new structures are simply unused" (`:36`).
 > 3. **Migrate** steps SHALL keep the OLD representation authoritative for reads
->    until every old-version writer has drained — new instances MAY dual-write,
->    but a `COALESCE(new_col, old_expr)` read is only safe after the cutover gate,
->    because an old instance can still write the old representation after a new
->    instance wrote the new one (stale-A-over-fresh-B). Read cohorts shift only
->    after that drain is proven. The two overlapping **compatibility windows** — backward (new schema
+>    throughout the mixed-version rollout. If new instances dual-write without a DB-level
+>    synchronization trigger, an old instance can still overwrite ONLY `old_col` after a
+>    new instance wrote `(old_col, new_col)` — leaving `new_col` **non-null AND stale**!
+>    Therefore, reads SHALL NOT switch to `new_col` (nor `COALESCE(new_col, old_expr)`,
+>    which would return the stale non-null `new_col`!) immediately when old writers
+>    drain; read cutover is safe ONLY after (a) a database trigger kept both
+>    representations synchronized on every write, OR (b) all old-only writers have
+>    drained AND **Backfill + Verify** (`67.4`–`67.5`) has reconciled every row where
+>    `new_col IS DISTINCT FROM transform(old_col)` (not merely `WHERE new_col IS NULL`).
+>    The two overlapping **compatibility windows** — backward (new schema
 >    still serves old code) and forward (old column still present under new code) —
 >    are what make a fleet roll one instance at a time instead of atomically (`:40`).
 > 4. **Backfill** SHALL be performed in throttled keyset batches
@@ -543,9 +561,10 @@ Proposed language (PROPOSED), sourced from `concepts/eav-vs-normalized-vs-jsonb.
 >    (flexible, partial-queryable, GIN-indexable), **EAV** (last resort — schemaless
 >    entity/attribute/value). *OKF working model (`:32`):* "each option relocates the
 >    cost rather than removing it" — EAV's `N` attributes means `N` self-joins with all
->    values cast as text (measured 12,555 vs 1,249 for a four-attribute fetch);
->    normalized wins for *known, stable* attributes but every new attribute is a
->    migration; JSONB is 3× smaller on disk in measured migrations.
+>    values cast as text (`12,555 vs 1,249` in Coussement's four-attribute fetch
+>    `[reported, not reproduced, OKF-T3]`); normalized wins for *known, stable*
+>    attributes but every new attribute is a migration; JSONB was `~3×` smaller on disk
+>    (`2.08 GB vs 6.43 GB` `[reported, not reproduced, OKF-T3]`) in that migration.
 > 2. EAV SHALL be explicitly discouraged as a default and SHALL require a stated
 >    justification in the migration. The permitted narrow case is "per-attribute audit
 >    trails, 10K+ distinct attributes" (`:51`), where JSONB GIN over 10K keys bloats
@@ -553,15 +572,18 @@ Proposed language (PROPOSED), sourced from `concepts/eav-vs-normalized-vs-jsonb.
 > 3. JSONB attribute access paths SHALL declare the operator class they need, and the
 >    spec SHALL ship the **operator↔index matrix**: a GIN index accelerates **only**
 >    `@>`/`?`/`?|`/`?&` (plus JSONPath with the right opclass) — "a `->>` extraction
->    query over a GIN-indexed column still seq-scans" (`:34`). Measured gap (`:57`):
->    `@>` ~1 ms vs `->>` 285 ms on the same index — a 3,500× difference invisible in
->    code review without `EXPLAIN (ANALYZE, BUFFERS)`.
+>    query over a GIN-indexed column still seq-scans" (`:34`). OKF `:57` cites SitePoint's
+>    illustration (`@>` `~1 ms` — or `~0.08 ms` on expression B-tree — vs `->>` `285 ms`
+>    seq-scan `[reported, not reproduced, OKF-T3]`; note `:57`'s prose writes "3,500×",
+>    which matches `285 / 0.08`, whereas `285 / 1` is `285×` — quote the physical
+>    mechanism, not the ratio, invisible in code review without `EXPLAIN (ANALYZE, BUFFERS)`).
 > 4. THE ORM SHALL ship the index-selection decision procedure (`:36-39`): same 1–3
->    keys always → expression B-tree on `(attributes ->> 'key')` (6× smaller than GIN,
->    0.08 ms equality, range-capable, partializable); varied keys with containment →
->    default GIN `jsonb_ops` (but every INSERT/UPDATE pays per-key indexing, ~+38% write
->    cost at 1M rows); containment only → GIN `jsonb_path_ops` (~37% smaller, no
->    existence operators).
+>    keys always → expression B-tree on `(attributes ->> 'key')` (`~6×` smaller than GIN,
+>    `0.08 ms` equality `[reported, not reproduced, OKF-T3]`, range-capable,
+>    partializable); varied keys with containment → default GIN `jsonb_ops` (every
+>    INSERT/UPDATE pays per-key indexing, `~+38%` write cost at 1M rows
+>    `[reported, not reproduced, OKF-T3]`); containment only → GIN `jsonb_path_ops`
+>    (`~37%` smaller `[reported, not reproduced, OKF-T3]`, no existence operators).
 > 5. **The promotion rule that prevents swamp:** a key filtered in *most* queries is not
 >    a JSONB key at all — extract it to a real column where planner statistics,
 >    foreign keys and constraints can see it (`:39`). Mixed shapes SHALL be the default
@@ -705,14 +727,16 @@ Things a senior engineer would want written into the spec rationale, with source
 1. **`ORDER BY id` is not commit order.** A polling relay with `WHERE id > last_seen`
    ordered by `id` silently loses rows whose transaction commits out of sequence —
    the cursor has already advanced past them. This is why the outbox relay must claim
-   rows (`SKIP LOCKED`) or be woken (`NOTIFY`), never chase a numeric watermark.
-   (`playbooks/transactional-outbox-pg-relay.md`; `playbooks/implementing-event-driven-messaging-outbox.md`.)
+   rows (`SKIP LOCKED` over `WHERE published_at IS NULL`) or be woken (`NOTIFY` + poll),
+   never chase a numeric watermark.
+   (`concepts/event-driven-architecture-veteran-internals.md:77,91`;
+   `playbooks/transactional-outbox-pg-relay.md:77,111`.)
 
 2. **A deep queue is not an alarm; a growing one is.** Raw depth is high whenever
    throughput is healthy. The alarm that matters is the *rate* difference between
    arrival and drain (`λ − μ`), and a dead-letter set growing while depth is flat is a
    different failure (poison) from a backlog (slow consumer). They must not share an
-   alert. (`playbooks/transactional-outbox-pg-relay.md` lag alerting;
+   alert. (`playbooks/implementing-event-driven-messaging-outbox.md:429` lag alerting;
    `sweet-tasks` Req 9.1 already exposes the series but not the threshold.)
 
 3. **Priority fields inside one queue starve the fleet — and the arithmetic is one
@@ -768,10 +792,12 @@ Things a senior engineer would want written into the spec rationale, with source
    pure-Mojo, offline, reviewable in a diff, and needs no runtime service (N1).
    (`concepts/domain-vs-integration-events.md`; inference (b) from the CI-gate intent.)
 
-10. **Per-entity sequence numbers turn ordering bugs into metrics.** Without a `seq`
-    per aggregate, a duplicate and a reordering look identical and both look like
-    corruption. With one, a duplicate is a no-op and a gap is a counter. This is the
-    cheapest correctness observable in the whole event path.
+10. **Per-entity sequence numbers turn ordering bugs into metrics (once IDs handle dedupe).**
+    Without a `seq` per aggregate, a gap and an in-order stream look identical; without
+    `(source, event_id)` inbox deduplication, a redelivery and an out-of-order `seq`
+    regression get confused. Pairing `(source, event_id)` dedupe with per-aggregate `seq`
+    makes a redelivery a no-op, a gap a counter, and a late lower-`seq` event parkable
+    rather than dropped.
     (`concepts/domain-vs-integration-events.md:54`.)
 
 11. **A logical replication slot can fill the disk while the database is idle.** CDC

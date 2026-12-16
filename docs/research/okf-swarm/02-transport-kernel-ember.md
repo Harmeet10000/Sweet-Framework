@@ -115,7 +115,7 @@ Conventions: every ID below is **PROPOSED**; owning specs must reconcile numberi
 
 ### T02 — Outstanding zero-copy bounds; completion ≠ ack (AMEND, P0)
 
-**Insertion targets:** sweet-memory Req 4 criteria 4-5 extension + Req 6 ledger (`.kiro/specs/sweet-memory/requirements.md:115-129`); INV-M4 remark (design:339); sweet-server Req 12.2 (`.kiro/specs/sweet-server/requirements.md:184`).
+**Insertion targets:** sweet-memory Req 4 criteria 10-12 (continuing T01's Req 4.7-4.9 and extending Req 4.4-4.5) + cross-references from Req 6.2/6.4 ledger/gauges (`.kiro/specs/sweet-memory/requirements.md:115-129`); INV-M4 remark (design:339); sweet-server Req 12.2 (`.kiro/specs/sweet-server/requirements.md:184`).
 
 **PROPOSED language:**
 
@@ -157,9 +157,9 @@ Conventions: every ID below is **PROPOSED**; owning specs must reconcile numberi
 
 **PROPOSED language:**
 
-> Tier-1 io_uring enablement SHALL require, in addition to kernel feature probes: (1) a recorded sysctl state (`/proc/sys/kernel/io_uring_disabled`: 0 enabled / 1 privileged / 2 disabled) and process `Seccomp:`/`NoNewPrivs` facts in admin status — the deployment checklist of `io-uring-security-and-identity.md:225-238`; (2) an explicit statement of the mediation story: seccomp alone cannot inspect the operation stream behind `io_uring_enter` **[fact]** (`io-uring-security-and-identity.md:144-167`), so deployments that require operation-level mediation SHALL either block io_uring wholesale or use per-task cBPF filters where the runtime emits them. Sweet SHALL NOT claim a seccomp profile "allows io_uring safely" without naming which of these holds. (3) Enforcement-language rule: any Sweet-proposed io_uring filter SHALL be expressed in the weakest language that expresses the policy (cBPF over eBPF) because the policing facility must exist exactly where eBPF is disabled by hardening **[proposal, law from io-uring-security-and-identity.md:195-218]**. (4) `IORING_REGISTER_RESTRICTIONS` ring lockdown SHALL NOT be described as per-task filtering (distinct mechanisms, `io-uring-security-and-identity.md:164-167`).
+> Tier-1 io_uring enablement SHALL require, in addition to kernel feature probes: (1) a recorded sysctl state (`/proc/sys/kernel/io_uring_disabled`: 0 enabled / 1 privileged / 2 disabled) and process `Seccomp:`/`NoNewPrivs` facts in admin status — the deployment checklist of `io-uring-security-and-identity.md:225-238`; (2) an explicit statement of the mediation story: seccomp alone cannot inspect the operation stream behind `io_uring_enter` **[fact]** (`io-uring-security-and-identity.md:144-167`), so deployments that require operation-level host mediation SHALL either block io_uring wholesale, enforce LSM `security_uring_*` policy (Linux 5.12+, SELinux/AppArmor), or — on 2026+ mainline kernels (`io_uring/bpf_filter.c`, post-6.19; NOT available on Sweet's 6.1+ floor) — use inherited per-task cBPF filters where the container/service runtime emits them. Sweet SHALL NOT claim a seccomp profile "allows io_uring safely" without naming which of these holds. (3) Enforcement-language rule: any Sweet-proposed io_uring filter SHALL be expressed in the weakest language that expresses the policy (cBPF over eBPF) because the policing facility must exist exactly where eBPF is disabled by hardening **[proposal, law from io-uring-security-and-identity.md:195-218]**. (4) Ring-scoped `IORING_REGISTER_RESTRICTIONS` (`IORING_SETUP_R_DISABLED`, Linux 5.10+) is cooperative single-ring lockdown and SHALL NOT be described as inherited per-task filtering (`fd == -1` cBPF chain, 2026 mainline) (`io-uring-security-and-identity.md:164-182`).
 
-Registered-buffer planning facts to add to sweet-memory Req 4 (same insertion as T01): anonymous memory only; 1 GiB per-buffer cap with huge pages pinned whole; `RLIMIT_MEMLOCK` pre-5.12 vs cgroup accounting after; fixed-prep functions required to keep the benefit; registered buffers mutually exclusive with provided-buffer rings **[fact]** (`io-uring-security-and-identity.md:253-274`).
+Registered-buffer planning facts to add to sweet-memory Req 4 (same insertion as T01): anonymous memory only; 1 GiB per-buffer cap with huge pages pinned whole; `RLIMIT_MEMLOCK` pre-5.12 vs cgroup accounting after; fixed-prep functions required to keep the benefit; registered buffers (`IORING_OP_*_FIXED` / `IORING_RECVSEND_FIXED_BUF`) and provided-buffer rings (`IOSQE_BUFFER_SELECT`) are mutually exclusive **per SQE** (an `io_uring` ring MAY still pair RX provided-buffer rings with TX slabs on separate SQEs) **[fact]** (`io-uring-security-and-identity.md:253-274`).
 
 **Acceptance tests:** container-profile test — under a default Docker-style seccomp profile with io_uring blocked, Sweet Tier-1 probe must degrade to Tier-0 with a stable diagnostic (never fail-closed startup, never silently unmediated operation); admin-status snapshot test asserting sysctl/seccomp facts present whenever Tier-1 is active.
 
@@ -187,7 +187,7 @@ Acceptance: staging reproduction with all RX IRQs on one CPU — audit names aff
 
 ### T08 — mmap and wire-view lifetime/alignment/SIGBUS (AMEND, P1)
 
-**Insertion targets:** `.kiro/specs/sweet-memory/requirements.md` Req 5 (lines 101-113) — add criteria 6-8; design View Discipline (line 244); `.kiro/specs/sweet-http-client/design.md` §5.1 (line 178, views scoped to slab epoch) — cross-reference.
+**Insertion targets:** `.kiro/specs/sweet-memory/requirements.md` Req 5 (lines 101-113) — add criteria 6-10; design View Discipline (line 244); `.kiro/specs/sweet-http-client/design.md` §5.1 (line 178, views scoped to slab epoch) — cross-reference.
 
 **PROPOSED clauses:**
 

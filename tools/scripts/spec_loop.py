@@ -922,7 +922,7 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument("--task", required=True, help="repo-relative task markdown file")
     init.add_argument("--target", action="append", required=True, help="repo-relative file the loop may edit")
     init.add_argument("--state", required=True, help="directory for state, logs, reviews")
-    init.add_argument("--author-model", default="opencode/deepseek-v4.1-flash-free")
+    init.add_argument("--author-model", default="openai/gpt-6.3-astra", help="author model (default: %(default)s)")
     init.add_argument("--author-agent", default="build")
     init.add_argument("--fixer-model", default=None, help="defaults to --author-model")
     init.add_argument("--fixer-agent", default="build")

@@ -12,7 +12,7 @@ okf_usage:
   role: secondary curated source — discovery and navigation, not proof
   tiers: {OKF-T1: 0, OKF-T2: majority of swarm citations, OKF-T3: Bun/Neki numbers only, OKF-T4: stale/no-evidence_scope docs flagged per report, OKF-T0: quarantined verbatim originals}
   corrections_checked: [systems/research-and-corrections.md, revisions/cfs-quota-throttling-2026-11-05.md, revisions/llm-weight-loading-2026-11-15.md]
-  bundle_status: "OKF v0.2 bundle, accessed 2026-12-16; validator trust tier: unverified (624/624 documents, structural validation only — OKF AGENTS.md:24)"
+  bundle_status: "OKF v0.2 bundle, accessed 2026-12-16; validator trust tier: unverified (624 unverified across all 624 front-matter-tiered docs, 687 total validated documents; structural validation only — /home/harmeet/Desktop/OKF/AGENTS.md:24)"
 ---
 
 # Synthesis — OKF swarm → Sweet spec deltas and candidate specs
@@ -38,8 +38,8 @@ okf_usage:
 | 09 evidence quarantine | `09-evidence-quarantine-mimo.md` | 16 | 2 | 3 | 0 | 6 | 5 |
 | **Total (excl. 08 Bun skill)** | | **134** | **19** | **64** | **15** | **15** | **21** |
 
-Quarantine items (separate from REJECT counts): 01×8, 02×14, 03×7, 04×7, 05×16,
-06 (in-report), 07 (in-report), 09 Q-01…Q-16. Agent 08 delivered the reusable skill
+Quarantine items (separate from REJECT counts): 01×8, 02×14, 03×7, 04×7, 05×12,
+06×4 (plus 3 REJECT rows = R-1…R-7), 07×3 (plus 3 REJECT rows), 09 Q-01…Q-16. Agent 08 delivered the reusable skill
 at `.agents/skills/bun-rust-rewrite/` (+ enriched loop/verification specifics after
 the parent's audit). The reusable loop itself is implemented at
 `tools/scripts/spec_loop.py` (see `LOOP.md`).
@@ -48,7 +48,7 @@ the parent's audit). The reusable loop itself is implemented at
 
 | Topic | Agents | Reconciled disposition |
 |---|---|---|
-| Provider webhooks: durable inbox, raw-verify, signing, retries | 05 F-OBS-06 (WH-01…07), 06 F-03, 07 F-01/F-21 (WH-01…08) | **One candidate spec `sweet-webhooks`** (draft in `drafts/sweet-webhooks.md`). 05 owns inbox/ack atomicity + two-write trap; 07 owns outbound delivery/signing/rotation; 06 owns failure sequences. ID collision resolved there (entitlement state machine = WH-09, after 07's redirect rule WH-07). |
+| Provider webhooks: durable inbox, raw-verify, signing, retries | 05 F-OBS-06 (WH-01…07), 06 F-03, 07 F-01/F-21 (WH-01…08) | **One candidate spec `sweet-webhooks`** (draft in `drafts/sweet-webhooks.md`, WH-01…10). 05 owns inbox/ack atomicity + two-write trap; 07 owns outbound delivery/signing/rotation; 06 owns failure sequences. ID collision resolved there (entitlement state machine = WH-09, observability = WH-10, after 07's redirect/signing rules WH-07/08). |
 | Integration events + transactional outbox + relay + inbox | 06 F-01/F-02 (EVT-*, OBX-*), 07 F-02 (EV-*) | **One candidate spec `sweet-events`** (draft in `drafts/sweet-events.md`), keeping 06's EVT/OBX namespaces. 07's EV-* folded in (relay lease/fencing = OBX-03). |
 | Tenant isolation cross-cutting | 04 F-03/F-16, 07 F-03 (TEN-*) | **One candidate `sweet-tenancy`** (draft in `drafts/sweet-tenancy.md`) + AUTH-21 background-identity amendment in `sweet-auth`/`sweet-tasks`. |
 | Deployment skew / rollouts / wire compat | 05 F-OBS-04, 06 F-04/F-06 (SW215, Req 67), 07 F-05/F-08 (CMP-*) | **No new package initially**: amendments to `sweet-lifecycle` (skew window, expand→observe→contract), `sweet-api-framework` Req 23, `mojo-orm` Req 67 (expand-contract phasing), freeze gate SW215. Standalone `sweet-compat` only if owner wants policy+fixtures homed separately (07's CMP-* kept as the fallback shape). |
@@ -57,7 +57,7 @@ the parent's audit). The reusable loop itself is implemented at
 | Notifications | 05 F-OBS-11, 07 F-04/F-19 | Deferred P1/P2. Requirements belong atop `sweet-tasks`/`sweet-resilience` first (aging, TTL-at-dispatch, AIMD outbound limiter); `sweet-notify` package only if primitives prove insufficient. |
 | DBSC / WebAuthn / MCP tool gateway | 04 F-06/F-07/F-12 | OPEN product-scope decisions (owner). No drafts until scope is settled (04 open decisions 3). |
 | THP / dTLB claim | 02 T12, 03 F-03-06 | One obligation: prove slab backing (E8) or restate the design claim. Blocks freezing `sweet-memory/design.md` dTLB paragraph. |
-| Cancellation completeness + oldest-age | 03 P7/P8 | Amendments (scheduler/tkts/state metrics + properties). No overlap. |
+| Cancellation completeness + oldest-age | 03 P7/P8 | Amendments (scheduler/tasks/state metrics + properties). No overlap. |
 
 ## Ranked P0 amendments (exact insertion targets; all PROPOSED)
 
@@ -72,38 +72,50 @@ Ordered by leverage × blast radius. Full requirement text lives in the cited ag
    boundary matrix; per-mechanism owner/reuse-event/fallback/loopback rules;
    outstanding-byte caps. Replaces the bare ≥4 KiB `[design]` threshold.
 4. **Tier-1 io_uring mediation gate** (02 T05): `sweet-server` Req 13.2 + execution-model —
-   probe must record policy visibility (`io_uring_disabled`, seccomp facts), not only
-   kernel features.
-5. **THP/dTLB claim proof** (03 P5/E8): `sweet-memory/design.md` — E8 `thp_fault_alloc`
-   sampling or restate as 4 KiB coverage. Also 02 T11 evidence gate on `.text.sweet.hot`
-   packing claims.
+   probe must record policy visibility (`io_uring_disabled`, seccomp/LSM facts; note
+   inherited per-task cBPF filters are 2026 mainline post-6.19, not on Sweet's 6.1+ floor),
+   not only kernel features.
+5. **THP/dTLB claim proof** (03 P5/E8): `sweet-memory/design.md` — E8 per-VMA
+   `AnonHugePages` sampling in `/proc/<pid>/smaps` across warmup+load windows (with
+   `/proc/vmstat` deltas as supporting evidence) or restate as 4 KiB coverage. Also 02 T11
+   evidence gate on `.text.sweet.hot` packing claims.
 6. **ZII invariant INV-M9 + zero-state fuzz P-M13** (03 P1): `sweet-memory/design.md`
-   invariants/properties. Zero = invalid, already practiced, never stated.
-7. **Cancellation completeness P-S11 + `*_oldest_age_ms`** (03 P7/P8): scheduler
-   properties; metrics in scheduler/tasks/state. Makes unreachable Abort routes visible.
+   invariants/properties (after INV-M1…M8 and P-M1…M12). Zero = invalid, already practiced,
+   never stated.
+7. **Cancellation completeness P-S11 + `*_oldest_age_ms`** (03 P7/P8): `sweet-scheduler`
+   Property 11 (after Property 10); metrics in scheduler Req 10.3 / tasks / state. Makes
+   unreachable Abort routes visible.
 8. **Background execution identity AUTH-21** (04 P-03): `sweet-auth` + scheduler/tasks —
-   typed `(tenant, principal, auth_ver)` envelope, re-authorize at fire time, fail closed.
-9. **Cache authorization binding AUTH-19 / INV-AUTH-19** (04 P-01): `sweet-auth` §8.8 —
-   cached artifacts keyed by decision inputs; permission change fails the hit.
-10. **Role/scope watermark AUTH-20** (04 P-02): role/membership change advances `auth_ver`
-    so Phase-1 bitsets fail closed within the revocation bound, not at token `exp`.
-11. **GOAWAY retry classification + failover admission ramping** (05 F-OBS-05/07):
-    `sweet-resilience` RES-C1/C2 + `sweet-lifecycle` readiness. `Uncertain` never
-    auto-retried; promotable ≠ ready chairman.
-12. **Outbox relay commit-order rule OBX-02** (06): `sweet-events` draft — forbid
-    `WHERE id > last_seen` cursors; `SKIP LOCKED` claim or NOTIFY+poll; CDC deferred
-    with slot-lag obligations.
+   typed `(tenant, principal, auth_scheme, auth_ver, correlation_id)` envelope, re-authorize
+   at fire time against a fresh snapshot + current revocation watermark within `max_stale`
+   (`AtLeast(enqueue_ver)` alone can resurrect post-enqueue revocations), fail closed.
+9. **Cache authorization binding AUTH-19 / INV-AUTH-19** (04 P-01): `sweet-auth` new §8.8
+   (after §8.7) — cached artifacts keyed by decision inputs; permission change fails the hit.
+10. **Role/scope watermark AUTH-20 / INV-AUTH-20** (04 P-02): role/membership change advances
+    `auth_ver` so Phase-1 bitsets fail closed within the revocation bound, not at token `exp`.
+11. **GOAWAY uncertainty handoff + failover admission ramping** (05 F-OBS-05/07):
+    `sweet-resilience` RES-03-G (`RES-C1`, extending existing `sweet-http2` Req 9.5 and
+    `sweet-http-client` CLI-03.4 `> last_stream_id` retry) + RES-13 (`RES-C2`) +
+    `sweet-lifecycle` Req 8.13 (`LC-C3`) readiness. Close without usable GOAWAY and
+    `<= last_stream_id` return typed `UncertainOutcome(operation_id)` (never auto-retried
+    unless `OperationSpec.replay_safe == True`); promotable ≠ ready writer.
+12. **Outbox relay commit-order rule OBX-02 + producer-namespaced inbox** (06):
+    `sweet-events` draft — forbid `WHERE id > last_seen` cursors; `SKIP LOCKED` claim or
+    NOTIFY+poll (noting `SKIP LOCKED` does not preserve global commit order; dedupe by
+    `(source, event_id, consumer)` never `seq`); CDC deferred with slot-lag obligations.
 13. **Wire-compat freeze gate SW215 + expand-contract Req 67** (06 F-04/F-06):
-    `operation-ir.md` freeze list + `mojo-orm` Req 67.
+    `diagnostic-catalog.md` / `operation-ir.md` freeze list + `mojo-orm` Req 67 (with
+    post-drain backfill+verify parity before read cutover).
 14. **OKF citation convention (OKF-T0…T4) + no-OKF-in-specs rule** (09 P-1/P-3):
-    `docs/research/` front-matter convention; mirrors into `.greptile/rules.md`.
+    `docs/research/` front-matter convention (`OKF-T3` strictly `[reported, not reproduced]`,
+    never `[measured]`); mirrors into `.greptile/rules.md` and `.coderabbit.yaml`.
     Prerequisite for all of the above entering specs cleanly.
 
 ## Candidate specs (drafts written)
 
 | Draft | Source agents | Status |
 |---|---|---|
-| `drafts/sweet-webhooks.md` | 05, 06, 07 | Requirements-shaped draft (WH-01…09). P0. |
+| `drafts/sweet-webhooks.md` | 05, 06, 07 | Requirements-shaped draft (WH-01…10). P0. |
 | `drafts/sweet-events.md` | 06, 07 | Requirements-shaped draft (EVT-*, OBX-*). P0. |
 | `drafts/sweet-tenancy.md` | 04, 07 | Requirements-shaped draft (TEN-*). P0/P1. |
 | `sweet-loaded-latency` (02 T03) | 02 | Outline only in 02; needs owner package decision. |
@@ -177,8 +189,9 @@ that blocks promotion):
 - **Compile-green is near-zero evidence** (08/Bun): all three published Bun catches and
   most of the 19 regressions compiled cleanly. The durable mechanism is queue
   decomposition + split-context falsification + an oracle check that the tests *ran*.
-- **An OKF path is a lead, not a citation** (09): 624/624 documents sit at trust tier
-  `unverified` under structural validation. The moment a bundle path masquerades as a
+- **An OKF path is a lead, not a citation** (09): all 624 front-matter-tiered documents
+  (of 687 total validated documents) sit at trust tier `unverified` under structural
+  validation. The moment a bundle path masquerades as a
   source URL, provenance collapses — hence OKF-T0…T4 before any promotion.
 - **Alignment is not mapping; depth is not age; coverage is not correctness** (02/03/01):
   three instances of one shape — a healthy-looking local metric hiding the aggregate

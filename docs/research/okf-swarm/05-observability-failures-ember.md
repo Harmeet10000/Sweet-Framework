@@ -60,7 +60,10 @@ sources_inspected: see "Scope and sources inspected"
 - `.kiro/specs/sweet-debugging/requirements.md` (DBG-01…DBG-12, SW401–SW409) and
   `design.md` headings (§5.2 crash-vs-hang, §6 detector registry, §14 failure semantics).
 - `.kiro/specs/sweet-server/requirements.md` Reqs 5, 9–13 (admission, drain,
-  observability, measurement).
+  observability, measurement); `.kiro/specs/sweet-http2/{requirements,design}.md`
+  (Req 9.5 / §10 GOAWAY); `.kiro/specs/sweet-http-client/{requirements,design}.md`
+  (UC-CLI-04, CLI-03.4 GOAWAY retry); `.kiro/specs/mojo-orm/requirements.md`
+  (Req 60 automatic EXPLAIN ANALYZE).
 - `.kiro/specs/sweet-resilience/requirements.md` (UC-RES-01/02, RES-01…RES-12).
 - `.kiro/specs/sweet-lifecycle/requirements.md` Reqs 4–6, 8–10 (shutdown budgets,
   supervision, health/probe mapping, reload, signals).
@@ -81,10 +84,11 @@ sources (RFC 9113, k8s probe docs, Vercel docs), never as a current provider con
 ## Executive verdict
 
 Counts over 11 findings (F-OBS-01…F-OBS-11): **AMEND ×8, NEW-SPEC ×2, OPEN ×1**
-(F-OBS-09 counts as NEW-SPEC with an OPEN scope question; see table). **ADOPT ×0**
+(F-OBS-09 counts as NEW-SPEC with an OPEN scope question; F-OBS-10 is OPEN pending
+OPEN-D4 on whether Sweet ships entitlements at all; see table). **ADOPT ×0**
 verbatim — OKF material is never adopted unedited into Sweet; every delta below is
 a re-expression in Sweet's owner-spec + Mojo 1.2 vocabulary. **REJECT** applies to
-16 quarantined claims listed after the proposals.
+12 quarantined claims listed after the proposals.
 
 Sweet's existing posture is unusually strong on the *recording* side (WideEvent,
 sample weighting, CardinalityGuard, SLO flags, zero-I/O probes, `Outcome` Abort
@@ -107,27 +111,29 @@ Three highest-leverage findings:
    expired-deployment recovery response. A destructive migration breaks pinned old
    workers even when routing is perfect.
 3. **F-OBS-05 + F-OBS-07 (AMEND): recovery signals are half-specified.**
-   Server-side GOAWAY on drain exists (server Req 9.2), probes are well mapped
-   (lifecycle Req 8), yet (a) the *client-side* GOAWAY last-stream retry rule and
-   (b) failover *admission ramping* to a promoted writer ("promotable ≠ can carry
-   traffic") are absent. Both convert a recoverable event into duplicate effects
-   or a retry stampede.
+   Server-side GOAWAY on drain exists (server Req 9.2; `sweet-http2` Req 9.1–9.2),
+   client-side `stream_id > last_stream_id` retry exists (`sweet-http2` Req 9.5;
+   `sweet-http-client` CLI-03.4), and probes are well mapped (lifecycle Req 8), yet
+   (a) *close-without-usable-GOAWAY* and `<= last_stream_id` are not surfaced into
+   `sweet-resilience` as typed `UncertainOutcome(operation_id)`, and (b) failover
+   *admission ramping* to a promoted writer ("promotable ≠ can carry traffic") is
+   absent. Both convert a recoverable event into duplicate effects or a retry stampede.
 
 ## Findings table
 
 | ID | Verdict | OKF source(s) | Sweet target spec(s) | Current coverage | Gap / contradiction | Proposed change (short) | Evidence | Pri |
 |---|---|---|---|---|---|---|---|---|
-| F-OBS-01 | AMEND | telemetry-causality-11 (§§ signals, cardinality, "Proposed checks") | sweet-observability (T8, W1–W3); sweet-tasks (Req 12 header) | Trace context, `op_id`, `retry_count` stamped; CardinalityGuard M8/W2 caps metric labels | No normative attempt-vs-operation identity split across queue/retry handoffs; propagation ≠ authz/tenant/cancel/idempotency conflation risk unstated | PROPOSED OBS-C1: distinct `operation_id` (dedup) vs `attempt_id` (new span per attempt); propagation carries correlation only | [fact] OTel docs cited in OKF | P1 |
-| F-OBS-02 | AMEND | latency-debugging (CPU/off-CPU, quantiles, pool, discriminating experiment) | sweet-observability (M3, W1, W4, W5); sweet-debugging (DBG-03, DBG-05) | Histograms are cumulative buckets + `_sum/_count` (M3.2); WideEvent has `pool_wait_us`, `db_total_us` (W1.2) | No stage-budget decomposition requirement (admission vs pool-wait vs service vs TX) with overlap rule; no denominator discipline (timeouts/rejects/offered rate); quantile-averaging hazard unstated | PROPOSED OBS-C2: mandatory stage fields + `_count`/reject/timeout accounting on every latency cohort; forbid sum/average of parallel spans & per-instance quantiles | [fact] Prometheus histogram docs via OKF | P1 |
-| F-OBS-03 | AMEND | ghost-latency-cache-pollution (counters, experiment, guardrails); revisions/cfs-quota-throttling-2026-11-05 | sweet-debugging (DBG-10 SW410+); sweet-observability (M9, M10); sweet-server (Req 13) | Self-metrics include log/ring drops (M9); one-variable diff exists (DBG-05) | No cgroup-quota/PSI detector; leaf-vs-ancestor throttling invisibility unrecorded; no observability-cost budget (bytes+events/req, producer p99) or open-loop A/A protocol; "async" producer-cost illusion unaddressed | PROPOSED DBG-C1/C2: quota detector with ancestor walk + delta counters; observability budget gate in M10/W6 | [fact] kernel cgroup-v2/PSI docs (revision) | P1 |
-| F-OBS-04 | AMEND | deployment-skew (pin class, DB outside pin, failure sequences, tests); playbooks/rollout-compatible-version | sweet-lifecycle (new Req 11 PROPOSED); sweet-api-framework Req 23; sweet-tasks Req 13 (already pins journal schema) | Reload = full shutdown+boot (lifecycle Req 9); signed build identity on events (W1.2); task envelope `version u16` | No skew window, no expand/observe/contract rule, no expired-deployment behaviour, cache-key↔deployment↔schema triple unowned; rollback defined for code only | PROPOSED LC-C1: declared `skew_window`, expand-migrate-observe-contract, deliberate expired-deployment response, code+data rollback plan | [inf] over Vercel docs; stale_after passed | P1 |
-| F-OBS-05 | AMEND | http2-probe-recovery-11 (GOAWAY, probes, proposed checks) | sweet-http2 + sweet-http-client (via sweet-resilience RES-03); sweet-lifecycle Req 8; sweet-server Req 9 | Drain sends GOAWAY (server 9.2); liveness shallow, readiness hysteresis + state-only checks (lifecycle 8.2–8.6); zero-I/O probes (GRD-08) | Client retry rule keyed on GOAWAY `last_stream_id` + method/idempotency absent; "close without GOAWAY = uncertain, not retryable" unstated; startup-budget = worst legitimate init path not normative | PROPOSED RES-C1: GOAWAY classification table `>last` retryable iff replay-safe/idempotent, `≤last` uncertain; LC-C2 probe-depth rules | [fact] RFC 9113 §GOAWAY; k8s docs | P1 |
-| F-OBS-06 | NEW-SPEC | webhook-delivery (raw-verify, two-write trap, 4 failure sequences); playbooks/receive-webhook | **new `sweet-webhooks`** candidate; interim pointers in sweet-guard (GRD-05 sibling), sweet-tasks (Reqs 2–3), sweet-validator (raw body) | GRD-05 covers inbound API idempotency; tasks Req 2.4 distinguishes commit outcomes (local/tx/confirmed/unknown) | No provider-webhook inbox state machine; raw-byte signature ordering vs parse unspecified; out-of-order version guard, duplicate-ID-different-payload anomaly, signed-timestamp vs business-time split all missing | PROPOSED WH-01…WH-06 in candidate spec: atomic inbox record, ack= durable acceptance, lease-claimed processing, outbox publication, fault-injection suite | [fact] Stripe/Svix/AWS outbox docs cited in OKF | P0 |
-| F-OBS-07 | AMEND (+OPEN owner) | database-failover-stampede (first queue, warm-up, drill, veteran notes) | sweet-resilience (RES-06/RES-07); sweet-lifecycle (Req 8 readiness); mojo-orm pool (owner OPEN) | Retry budget ≤20%/10s per port (RES-06); breaker infra-only (RES-03); pool gauges (M5) | "Single writer" capacity admission ramp absent; fleet connection-budget multiplication (poolers×pairs×reserves, incl. rollout overlap) uncounted; shrinking-wait-queue-via-timeout misread risk; multi-layer retry (gateway+client+pool) unbounded | PROPOSED RES-C2: one-layer retry accounting across stack; LC-C3: readiness = writer-exclusivity ∧ admission-cohort, never role-only; widen on distinct on-time completions | [inf] over PG/Patroni/PgBouncer docs | P1 |
-| F-OBS-08 | AMEND | postgres-evidence-11 (plan as data-flow, memory multiplication, parameters change plan); playbooks/triage-slow-query | sweet-debugging (DBG-10, new detector); sweet-observability (W1/W2 fields); `mojo-orm` (cross-ref, owner OPEN) | SW404 long-tx detector, SW405 over-wide SELECT (DBG-10); WideEvent allows `sql_plan_hash` (W2.2) | No plan-evidence capture contract (actual rows×loops, spills, buffers, param distribution, cold vs warm); `work_mem`×operators×sessions×hash-multiplier×workers budget formula absent; EXPLAIN ANALYZE executes writes hazard silent | PROPOSED DBG-C3 detector + OBS-C3 mandatory plan fields when a plan is captured; memory-budget formula owned by mojo-orm | [fact] PG docs cited in OKF | P2 |
+| F-OBS-01 | AMEND | telemetry-causality-11 (§§ signals, cardinality, "Proposed checks") | sweet-observability (T8, W1–W3); sweet-tasks (Req 12 header) | Trace context, `op_id`, `retry_count` stamped; CardinalityGuard M8/W2 caps metric labels | No normative attempt-vs-operation identity split across queue/retry handoffs; propagation ≠ authz/tenant/cancel/idempotency conflation risk unstated | PROPOSED T12 (`OBS-C1`): distinct `operation_id` (dedup) vs `attempt_id` (new span per attempt); propagation carries correlation only | [fact] OTel docs cited in OKF | P1 |
+| F-OBS-02 | AMEND | latency-debugging (CPU/off-CPU, quantiles, pool, discriminating experiment) | sweet-observability (M3, W1, W4, W5); sweet-debugging (DBG-03, DBG-05) | Histograms are cumulative buckets + `_sum/_count` (M3.2); WideEvent has `pool_wait_us`, `db_total_us` (W1.2) | No stage-budget decomposition requirement (admission vs pool-wait vs service vs TX) with overlap rule; no denominator discipline (timeouts/rejects/offered rate); quantile-averaging hazard unstated | PROPOSED W1.2 + M12 (`OBS-C2`): mandatory stage fields + `_count`/reject/timeout accounting on every latency cohort; forbid sum/average of parallel spans & per-instance quantiles | [fact] Prometheus histogram docs via OKF | P1 |
+| F-OBS-03 | AMEND | ghost-latency-cache-pollution (counters, experiment, guardrails); revisions/cfs-quota-throttling-2026-11-05 | sweet-debugging (DBG-05, DBG-10); sweet-observability (M9, M10, W6); sweet-server (Req 13) | Self-metrics include log/ring drops (M9); one-variable diff exists (DBG-05) | No cgroup-quota/PSI detector; leaf-vs-ancestor throttling invisibility unrecorded; no observability-cost budget (bytes+events/req, producer p99) or open-loop A/A protocol; "async" producer-cost illusion unaddressed | PROPOSED SW410/SW411 + DBG-05.5 (`DBG-C1/C2`): quota detector with ancestor walk + delta counters; observability budget gate in M10.5/W6.4 | [fact] kernel cgroup-v2/PSI docs (revision) | P1 |
+| F-OBS-04 | AMEND | deployment-skew (pin class, DB outside pin, failure sequences, tests); playbooks/rollout-compatible-version | sweet-lifecycle (new Req 11 PROPOSED); sweet-api-framework Req 23; sweet-tasks Req 13 (already pins journal schema) | Reload = full shutdown+boot (lifecycle Req 9); signed build identity on events (W1.2); task envelope `version u16` | No skew window, no expand/observe/contract rule, no expired-deployment behaviour, cache-key↔deployment↔schema triple unowned; rollback defined for code only | PROPOSED lifecycle Req 11 + Req 23.8 + tasks Req 13.8 (`LC-C1`): declared `supported_skew`, expand-migrate-observe-contract, deliberate expired-deployment response, code+data rollback plan | [inf] over Vercel docs; stale_after passed | P1 |
+| F-OBS-05 | AMEND | http2-probe-recovery-11 (GOAWAY, probes, proposed checks) | sweet-http2 Req 9.5 + sweet-http-client CLI-03.4 + sweet-resilience RES-03; sweet-lifecycle Req 8; sweet-server Req 9 | Drain sends GOAWAY (server 9.2, H2 9.1–9.2); client retries only `> last_stream_id` (H2 9.5, CLI-03.4); liveness shallow, readiness state-only (lifecycle 8.2–8.6, GRD-08) | Close without usable GOAWAY = `Uncertain` (not retryable unless `replay_safe`) unstated; typed `UncertainOutcome(operation_id)` handoff to `RES-03` absent; startup-budget = worst legitimate init path not normative | PROPOSED RES-03-G (`RES-C1`) + lifecycle Req 8.10–8.12 (`LC-C2`): `>last` `Unprocessed`, `<=last` or no-GOAWAY close = `UncertainOutcome(operation_id)`; probe-depth rules | [fact] RFC 9113 §GOAWAY; k8s docs | P1 |
+| F-OBS-06 | NEW-SPEC | webhook-delivery (raw-verify, two-write trap, 4 failure sequences); playbooks/receive-webhook | **new `sweet-webhooks`** candidate; interim pointers in sweet-guard (GRD-05 sibling), sweet-tasks (Reqs 2–3), sweet-validator (raw body) | GRD-05 covers inbound API idempotency; tasks Req 2.4 distinguishes commit outcomes (local/tx/confirmed/unknown) | No provider-webhook inbox state machine; raw-byte signature ordering vs parse unspecified; out-of-order version guard, duplicate-ID-different-payload anomaly, signed-timestamp vs business-time split all missing | PROPOSED WH-01…WH-06 in candidate spec (reconciled to WH-01…10 in `drafts/sweet-webhooks.md`): atomic inbox record, ack= durable acceptance, lease-claimed processing, outbox publication, fault-injection suite | [fact] Stripe/Svix/AWS outbox docs cited in OKF | P0 |
+| F-OBS-07 | AMEND (+OPEN owner) | database-failover-stampede (first queue, warm-up, drill, veteran notes) | sweet-resilience (RES-06/RES-07); sweet-lifecycle (Req 8 readiness); mojo-orm pool (owner OPEN) | Retry budget ≤20%/10s per port (RES-06); breaker infra-only (RES-03); pool gauges (M5) | "Single writer" capacity admission ramp absent; fleet connection-budget multiplication (poolers×pairs×reserves, incl. rollout overlap) uncounted; shrinking-wait-queue-via-timeout misread risk; multi-layer retry (gateway+client+pool) unbounded | PROPOSED RES-13 (`RES-C2`) + lifecycle Req 8.13 (`LC-C3`): one-layer retry accounting across stack; readiness = writer-exclusivity ∧ admission-cohort, never role-only; widen on distinct on-time completions | [inf] over PG/Patroni/PgBouncer docs | P1 |
+| F-OBS-08 | AMEND | postgres-evidence-11 (plan as data-flow, memory multiplication, parameters change plan); playbooks/triage-slow-query | sweet-debugging (DBG-10, new detector); sweet-observability (W1/W2 fields); `mojo-orm` Req 60 (cross-ref, owner OPEN) | SW404 long-tx, SW405 SELECT* (DBG-10); `sql_plan_hash` (W2.2); `mojo-orm` Req 60.1 auto-runs `EXPLAIN ANALYZE` on slow queries | **Hazard in `mojo-orm` Req 60.1**: auto-`EXPLAIN ANALYZE` on write queries executes mutations twice! Also missing: `actual×loops`/spills/buffers/cold-vs-warm contract + `work_mem×…×(parallel_workers+1)` formula | PROPOSED SW412 (`DBG-C3`) + W2.2 (`OBS-C3`) + amend `mojo-orm` Req 60.1 (forbid auto `EXPLAIN ANALYZE` on mutating SQL; rollback-wrap manual probes) + memory-budget formula | [fact] PG docs cited in OKF | P2 |
 | F-OBS-09 | NEW-SPEC (+OPEN scope) | flag-experiment-11 (stable exposure, exposure≠assignment, SRM); product-experiments-and-entitlements (unit/denominator, entitlement state machine) | **new `sweet-experiments`** candidate OR fold into sweet-observability as telemetry-only slice (OPEN) | `feature_flags` allowed as WideEvent field (W2.2); guard has ShadowMode (GRD-03.3) | No bucketing function, eval-reason enum, exposure-event identity, or SRM gate; entitlement durability unowned (belongs with F-OBS-06, not flags) | PROPOSED FX-01…FX-04 candidate: `hash(subject‖flag‖hash_version)`, reason enum, assignment/exposure split, SRM blocks interpretation; scope decision OPEN-D3 | [fact] Microsoft Research SRM via OKF | P3 |
-| F-OBS-10 | AMEND (via F-OBS-06) | product-experiments-and-entitlements (entitlement durable state machine) | candidate `sweet-webhooks` (entitlement events are provider webhooks) | None (billing/entitlement not in Sweet scope docs inspected) | Old renewal must not undo later revocation; pending-vs-double-charge state after lost ack — same inbox/version-guard machinery as webhooks | PROPOSED WH-07 (in candidate): versioned entitlement record, monotonic transitions, reconciliation state — **[open]** whether Sweet ships entitlements at all (OPEN-D4) | [inf] | P3 |
-| F-OBS-11 | AMEND | notification-systems-architecture §§1–3 (starvation `μ_low=max(0,μ−λ_high)`, durable digest, 429/Retry-After, AIMD); database-failover-stampede (retry storm) | sweet-tasks (Reqs 4, 8; V2 priorities); sweet-resilience (RES-02/RES-06) | Full jitter (tasks Req 4.3, RES-02); fairness = per-name caps (tasks Req 8); `Retry-After` floor + tarpit cap (RES-02) | Strict-priority starvation bound absent (aging/min-share); dispatch-time TTL check (expired OTP must not burn provider quota) absent; durable-digest bucket-claim pattern absent; adaptive outbound rate (AIMD w/ ceiling+cooldown) absent; per-process limiter ×N cores hazard only solved inbound (GRD-01) | PROPOSED TASK-C1: aging/min-share when priorities land; RES-C3: outbound provider limiter counted fleet-wide, TTL-aware dispatch, AIMD params as config not constants | [fact] RFC 9110/6585/5681 cited; numbers [inf] | P2 |
+| F-OBS-10 | OPEN (via F-OBS-06) | product-experiments-and-entitlements (entitlement durable state machine) | candidate `sweet-webhooks` (entitlement events are provider webhooks) | None (billing/entitlement not in Sweet scope docs inspected) | Old renewal must not undo later revocation; pending-vs-double-charge state after lost ack — same inbox/version-guard machinery as webhooks | PROPOSED WH-07 (`WH-09` in `drafts/sweet-webhooks.md`): versioned entitlement record, monotonic transitions, reconciliation state — **[open]** whether Sweet ships entitlements at all (OPEN-D4) | [inf] | P3 |
+| F-OBS-11 | AMEND | notification-systems-architecture §§1–3 (starvation `μ_low=max(0,μ−λ_high)`, durable digest, 429/Retry-After, AIMD); database-failover-stampede (retry storm) | sweet-tasks (Reqs 4, 6, 8; V2 priorities); sweet-resilience (RES-02/RES-06) | Full jitter (tasks Req 4.3, RES-02); fairness = per-name caps (tasks Req 8); `Retry-After` floor + tarpit cap (RES-02) | Strict-priority starvation bound absent (aging/min-share); dispatch-time TTL check (expired OTP must not burn provider quota) absent; durable-digest bucket-claim pattern absent; adaptive outbound rate (AIMD w/ ceiling+cooldown) absent; per-process limiter ×N cores hazard only solved inbound (GRD-01) | PROPOSED tasks Req 8.3–8.5 (`TASK-C1`) + dispatch TTL (`TASK-C2`) + RES-14 (`RES-C3`): aging/min-share when priorities land; fleet-counted outbound limiter, DB-clock→monotonic TTL dispatch, AIMD params as config | [fact] RFC 9110/6585/5681 cited; numbers [inf] | P2 |
 
 ## Detailed proposals
 
@@ -369,26 +375,37 @@ readiness only withdraws traffic; overly deep liveness turns dependency outage
 into cascading restarts; readiness from bounded/cached state, not a DB query per
 probe; probe endpoints tiny, must not create the load they report.
 
-**Current Sweet (mostly covered — say so).** Server Req 9.2 sends GOAWAY on
-drain; lifecycle 8.2 liveness = cores-heartbeat only, "SHALL NOT check services";
-8.4 hysteresis, no rate/queue thresholds; 8.5 startupProbe=`/readyz` until first
-success, budget = threshold×period; 8.6 callbacks non-blocking state reads;
-GRD-08 `/healthz /readyz` pre-baked `<50ns`, zero DB/network I/O, bitmask +
-drain latch. Gaps are client-side + two normative tightenings. (Owner of client
-GOAWAY handling is sweet-http2/sweet-http-client; resilience RES-03 owns typed
-`RetryIf` — delta lands there as classification input.)
+**Current Sweet (mostly covered — say so).** Server Req 9.2 and `sweet-http2`
+Req 9.1–9.2 send two-phase GOAWAY on drain; `sweet-http2` Req 9.5 and
+`sweet-http-client` CLI-03.4 already specify that the client retries *only*
+streams above `last_stream_id` known to be unprocessed and permitted by
+operation replay policy, deadline, and retry budget; lifecycle 8.2 liveness =
+cores-heartbeat only, "SHALL NOT check services"; 8.4 hysteresis, no rate/queue
+thresholds; 8.5 startupProbe=`/readyz` until first success, budget =
+threshold×period; 8.6 callbacks non-blocking state reads; GRD-08 `/healthz
+/readyz` pre-baked `<50ns`, zero DB/network I/O, bitmask + drain latch. The
+remaining gaps are: (a) classifying connection close *without* a usable GOAWAY
+as `Uncertain` (not `Unprocessed`), (b) surfacing a typed
+`UncertainOutcome(operation_id)` from `sweet-http-client` into
+`sweet-resilience` RES-03, and (c) two probe-budget tightenings.
 
 **PROPOSED insertions:**
 
 1. `.kiro/specs/sweet-resilience/requirements.md` RES-03 — add sub-clause
-   (**PROPOSED RES-03-G**): WHEN an HTTP/2 attempt fails with GOAWAY carrying
-   `last_stream_id`, the runner SHALL classify the attempt `Unprocessed` iff
-   `stream_id > last_stream_id`, else `Uncertain`. `Unprocessed` MAY retry under
-   RES-05 replay-safety (or IdempotencyContract); `Uncertain` SHALL NOT auto-retry
-   a non-idempotent operation — return `Fail` with a typed `UncertainOutcome`
-   cause carrying `operation_id` (F-OBS-01) for reconciliation. Connection close
-   without usable GOAWAY SHALL classify as `Uncertain`. GET/HEAD (safe methods)
-   remain retryable per existing policy on either classification.
+   (**PROPOSED RES-03-G**, table alias `RES-C1`): WHEN an HTTP/2 or HTTP/3 attempt
+   fails with GOAWAY carrying `last_stream_id`, the runner (extending
+   `sweet-http2` Req 9.5 and `sweet-http-client` CLI-03.4) SHALL classify the
+   attempt `Unprocessed` iff `stream_id > last_stream_id`, else `Uncertain`;
+   connection close without a usable GOAWAY after request bytes left the socket
+   SHALL also classify as `Uncertain`. `Unprocessed` MAY retry under RES-05
+   (`OperationSpec.replay_safe == True` or `IdempotencyContract` within
+   `abs_deadline_ns` and `RetryBudget`). `Uncertain` SHALL NOT auto-retry unless
+   `OperationSpec.replay_safe == True` (raw HTTP verb `GET`/`HEAD` alone NEVER
+   overrides `OperationSpec.replay_safe == False`, `SW208`; an
+   `IdempotencyContract` mutation on `Uncertain` may sequentially retry only
+   with the identical `operation_id`/idempotency key, never `Hedge` per RES-05)
+   — otherwise return `Fail` with a typed `UncertainOutcome` cause carrying
+   `operation_id` (F-OBS-01) for reconciliation.
 2. `.kiro/specs/sweet-http-client` (cross-ref pointer only from resilience;
    owner reconciliation OPEN): client SHALL surface `last_stream_id` +
    classification on the failure value; SHALL NOT internally retry above the
@@ -519,7 +536,7 @@ state, no fleet-connection accounting, no single-retry-layer rule across
       requires explicit config change; autoscaling pooler count alone SHALL NOT
       silently raise the DB backend budget (alert/metric, owner mojo-orm OPEN-D6).
 2. `.kiro/specs/sweet-lifecycle/requirements.md` Req 8 — append (**PROPOSED
-   8.DR**): readiness for a writer-dependent service SHALL require
+   8.13**, table alias `LC-C3`, after F-OBS-05's 8.10–8.12): readiness for a writer-dependent service SHALL require
    (a) confirmed single-writer exclusivity (fenced predecessor) AND
    (b) admission state `ramping|open` with cohort bound; role/leader-lock alone
    SHALL NOT report ready. Admission widens only while distinct on-time
@@ -555,23 +572,34 @@ warning; median AND heavy tenants).
 the multiplication reading above is the corrected one; do not re-import the old claim.
 
 **Current Sweet.** WideEvent may carry `sql_plan_hash` (W2.2); SW404/SW405 exist;
-mojo-orm owns pooling (not inspected in depth for this theme — agent 06 overlap).
-No evidence-capture contract.
+`mojo-orm` Requirement 60 (`Automatic Query Plan Analysis`,
+`mojo-orm/requirements.md:1052`) **currently specifies** `THE Session SHALL
+automatically execute EXPLAIN ANALYZE for queries exceeding slow_query_threshold`
+— a live correctness/data-corruption defect if applied to `INSERT`/`UPDATE`/
+`DELETE` or side-effecting functions, because `EXPLAIN ANALYZE` actually executes
+the statement! Nor does Req 60 capture `actual×loops`, spills, buffer hits/reads,
+cold-vs-warm cache temperature, or parameter selectivity classes.
 
 **PROPOSED insertions:**
 
-1. `.kiro/specs/sweet-debugging/requirements.md` DBG-10 — new detector row
-   (**PROPOSED `SW412`**, reconcile registry): plan-shape regression — estimated
+1. `.kiro/specs/mojo-orm/requirements.md` Req 60.1 — **AMEND (P1 safety fix):**
+   automatic `EXPLAIN ANALYZE` on live slow queries SHALL be restricted strictly
+   to read-only (`SELECT` without volatile/mutating functions) queries or replaced
+   by `auto_explain`-equivalent passive plan capture; manual `EXPLAIN ANALYZE` on
+   write statements in `sweet doctor`/tests SHALL execute inside an explicit
+   `BEGIN … ROLLBACK` transaction.
+2. `.kiro/specs/sweet-debugging/requirements.md` DBG-10 — new detector row
+   (**PROPOSED `SW412`**, table alias `DBG-C3`, reconcile registry): plan-shape regression — estimated
    vs actual rows diverge beyond declared factor at some node, work multiplied
    by loops, spills, or buffer reads spike for `sql_plan_hash`, per tenant class.
    Evidence SHALL include parameter distribution class (median/heavy tenant),
    never raw bind secrets (DBG-06.4).
-2. `.kiro/specs/sweet-observability/requirements.md` — amend W2.2 field list
-   (PROPOSED): when a plan is captured (debug bundles DBG-06 / `sweet doctor`
+3. `.kiro/specs/sweet-observability/requirements.md` — amend W2.2 field list
+   (**PROPOSED**, table alias `OBS-C3`): when a plan is captured (debug bundles DBG-06 / `sweet doctor`
    live probes only, never hot path), record planning_ms, execution_ms,
    rows_est/actual×loops per node, buffers, spill bytes, cache temperature
    (cold|warm), stats age. Hot-path WideEvents carry the hash + counts only.
-3. `mojo-orm` (owner OPEN-D6) — PROPOSED budget formula requirement:
+4. `mojo-orm` (owner OPEN-D6) — PROPOSED budget formula requirement:
    `peak_mem ≤ Σ_sessions Σ_operators work_mem × (hash_multiplier if hash)
    × (parallel_workers + 1)` — participating processes INCLUDE the query leader,
    so zero parallel workers still budgets the leader's own `work_mem` (e.g. an
@@ -675,15 +703,20 @@ fleet-counted provider limiter, adaptive controller.
    guarantee per class, with starvation metrics (oldest-wait per class) in
    Req 9 observability. Prefetch/unacked buffers SHALL be counted as reserved
    capacity in fairness accounting (broker prefetch hazard, generic form).
-2. `sweet-tasks` Req 4 + Req 6 — append (**PROPOSED**): at dispatch/claim time
-   (not only enqueue), if `now > message_ttl_deadline` the task SHALL dead-letter
-   with reason `expired_before_dispatch` WITHOUT invoking the handler/provider
-   call; TTL SHALL be persisted as a portable expiry (wall-clock deadline plus claim
-   counter) — a bare monotonic timestamp is not comparable across hosts/boots —
-   and the worker SHALL derive a local monotonic deadline at claim time,
-   compared on that host's monotonic clock (the same clock leases use).
-3. `.kiro/specs/sweet-resilience/requirements.md` — new (**PROPOSED RES-14**):
-   Outbound provider rate limiting.
+2. `sweet-tasks` Req 4 + Req 6 — append (**PROPOSED TASK-C2**): at dispatch/claim
+   time (not only enqueue), if the task's TTL has elapsed the task SHALL
+   dead-letter with reason `expired_before_dispatch` WITHOUT invoking the
+   handler/provider call. Because bare `CLOCK_MONOTONIC` timestamps are not
+   comparable across hosts/boots and host wall clocks can skew across producers
+   and workers, durable `PostgresBroker` rows SHALL persist `expires_at_utc`
+   computed on the store's clock (alongside `attempt` count for retry caps) and
+   the `FOR UPDATE SKIP LOCKED` claim query SHALL return
+   `remaining_ttl_ms = (expires_at_utc - clock_timestamp())` (or dead-letter
+   `remaining_ttl_ms <= 0` directly in SQL); on positive claim, the worker
+   anchors `local_deadline_mono_ns = mono_now_ns + remaining_ttl_ns` on its own
+   monotonic clock (the same clock leases use).
+3. `.kiro/specs/sweet-resilience/requirements.md` — new (**PROPOSED RES-14**,
+   table alias `RES-C3`): Outbound provider rate limiting.
    1. Provider quotas are fleet-scoped: local per-core/per-process limiters
       SHALL be configured as partition of one declared fleet budget (analog of
       GRD-01 `LimitScope` outbound), or coordinated via shared store/egress

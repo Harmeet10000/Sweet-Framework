@@ -10,8 +10,8 @@ Sweet's spec-first, S1-held workflow.
 - **Scope lock.** Only the repo-relative `--target` files may change. The loop snapshots
   pre-existing dirty files (the Sweet checkout usually has user work in flight) and
   blocks if anything outside targets or the state directory changes.
-- **Authorship / review separation.** One author/fixer model edits; two or more
-  reviewer models receive only the task brief, target files, diff against the loop
+- **Authorship / review separation.** The author and fixer edit files. Two or more
+  review sessions receive only the task brief, target files, diff against the loop
   baseline, and deterministic check results — never the author's or fixer's reasoning.
 - **Deterministic gates before review.** Markdown H1/structure, trailing whitespace,
   local link resolution, added-line Mojo 1.2 vocabulary (for `.kiro/specs/**`),
@@ -46,16 +46,25 @@ spec files do not trigger false failures; only the loop's own edits are reviewed
 
 ## Usage
 
+New loops default to `openai/gpt-6.3-astra` for the author. Override it with
+`--author-model`. The fixer inherits that choice unless you supply `--fixer-model`.
+Resuming a loop keeps its saved model choices.
+
+Connect OpenAI in OpenCode or set `OPENAI_API_KEY` in your environment, then check
+that `opencode models openai --pure --refresh` lists `openai/gpt-6.3-astra`.
+API usage may incur charges.
+
+The example runs two separate Astra reviews. To get reviews from different models,
+pass different `--reviewer` values. Create the task file before running `init`.
+
 ```sh
 # 1. Initialize with a task file and one or more editable target files.
 python3 tools/scripts/spec_loop.py init \
   --task docs/research/okf-swarm/SYNTHESIS_TASK.md \
   --target docs/research/okf-swarm/SYNTHESIS.md \
   --state docs/research/okf-swarm/loop-state \
-  --author-model opencode/deepseek-v4.1-flash-free \
-  --fixer-model opencode/muse-ember-1.1-free \
-  --reviewer opencode/muse-ember-1.1-free \
-  --reviewer opencode/mimo-v2.6-flash-free \
+  --reviewer openai/gpt-6.3-astra \
+  --reviewer openai/gpt-6.3-astra \
   --max-iterations 3 \
   --external none
 

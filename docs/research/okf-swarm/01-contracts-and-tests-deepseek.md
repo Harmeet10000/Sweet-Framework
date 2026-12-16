@@ -50,7 +50,7 @@ Evidence labels used below: **(a)** verified/primary-source fact, **(b)** infere
 ## Executive verdict
 
 Counts over the 20 findings in the table: **ADOPT 6 · AMEND 11 · NEW-SPEC 1 · OPEN 2**
-(quarantine items are separate and not counted). Highest-leverage:
+(ADOPT = 3 existing-design confirmations `F18–F20` + 3 standalone contract adoptions `F01, F02, F09`; OPEN = `F03` gated on O3 and `F06` gated on O1; quarantine items `Q1–Q8` are separate and not counted). Highest-leverage:
 
 1. **Sweet has no requirement→distinguishing-test trace and no criteria digest.**
    `sweet-verification/requirements.md:1-5` binds evidence to a *revision*, and the run
@@ -76,28 +76,28 @@ Counts over the 20 findings in the table: **ADOPT 6 · AMEND 11 · NEW-SPEC 1 ·
 
 ## Findings table
 
-| ID | OKF source(s) | Sweet target(s) | Current coverage | Gap / contradiction | Proposed change | Evidence | Prio |
-|---|---|---|---|---|---|---|---|
-| F01 | `requirements-as-observable-contracts.md:37-43`; `concepts/specification.md:25-32` | `.kiro/specs/README.md`; all requirements | Most Sweet criteria already use WHEN/IF/WHILE + SHALL (Req 1-28) | No authoring rule for negative conditions, preservation ("shall continue to"), or observable timing scope; "test all error paths" (Req 21.7) is unfalsifiable | Add SPEC-RULE-1..5 (P1) | a | P1 |
-| F02 | `concepts/specification.md:29,32`; `knowledge-contracts.md:33-35` | `sweet-verification/*`; `formal-verification-methodology/*` | Evidence keyed by revision + source hash (`sweet-verification/design.md:2-4`) | Criterion wording change does not invalidate evidence; requirement IDs renumber when amended (see "Amended:" annotations, Req 5/10/11/14) | V-SPEC-01..03 + criteria digest (P2) | a | P1 |
-| F03 | `test-contracts.md:53-57`; `requirements-as-observable-contracts.md:63` | `sweet-api-framework/requirements.md` Req 21 | 21.1-21.7 generic unit/property/integration/benchmark + coverage % | Coverage % is a gate; no requirement→distinguishing-test link; no test matrix | Amend Req 21, add 21.8-21.12 (P3) | a | P1 |
-| F04 | `test-contracts.md:55`; `deep-module-lifetimes.md:65-69` | Req 15.8, Req 21 | Req 15.8 substitutes adapters at composition | No semantic contract required for fakes; no durable-boundary injection classes | Amend Req 15.8 + Req 21.8 (P4) | a | P2 |
-| F05 | `engineering-constraints.md:32-36` | Req 7/8/19/20; `sweet-static-analysis` | Bounds exist; most have HTTP responses | No rule that *each* bound names its response; budgets may be reused for convenience | ARCH-009 (P5) | a | P1 |
-| F06 | `engineering-constraints.md:38-42`; `concepts/architecture.md:36` | `formal-verification-methodology`; `sweet-verification` | Defect vs expected failure separated (Req 6.1, 6.11, 20.4) | No release-mode assertion policy; access/integrity gates could sit behind removable asserts | EV-ASSERT-1..3 (P6) | a/b | P1 |
-| F07 | `engineering-constraints.md:56,60`; `sweet-style/design.md:70-78,114-121` | `sweet-static-analysis`; `sweet-style` | Rule IDs + negative (must-fail) controls exist | No "example that must remain valid" (benign must-pass) or "defect it prevents" field; no near-miss | Rule-ledger fields + benign control (P7) | a | P1 |
-| F08 | `pattern-boundaries.md:50-52`; `concepts/architecture.md:31-35` | `sweet-static-analysis` ARCH-001..008 | Boundary import rules + lifecycle checks exist | No architecture test for "invalid transition runs no side effect", "retry shares one operation identity", "context change cannot alter a pure helper" | ARCH-010..012 (P8) | a | P1 |
-| F09 | `knowledge-contracts.md:37-41`; `systems/research-and-corrections.md:20-41`; `revisions/cfs-quota-throttling-2026-11-05.md:36,44,73` | `formal-verification-methodology`; `sweet-verification` | Evidence classes + independence of mapping/replay (`formal-verification-methodology/requirements.md:299-309`) | No rule that correlated citations are not independent evidence; digest ≠ truth; observed config ≠ declared manifest; no mandatory falsifying observation | Requirement 17 EV-IND-1..5 (P9) | a | P1 |
-| F10 | `evaluation-contracts.md:42-62`; `agent-evaluations.md:20-63` | `sweet-agent-experience` AX-09; Req 18 | Strong trial design, held-out oracles, sample counts, offline/live split | No explicit measurement-contract header; no segment/risk stratification; scoring-function change does not invalidate prior comparisons | AX-09.x + Req 18.8 (P10) | a | P2 |
-| F11 | `requirements-as-observable-contracts.md:59-63` | AX-04 (`sweet-agent-experience/requirements.md:29-33`) | Impact selection + compatibility findings | No behavioral-compat test classes (older client fixture, transition table, durable-boundary injection); schema diff treated as a signal only implicitly | AX-04.4 (P11) | a | P2 |
-| F12 | `requirements-as-observable-contracts.md:53-55` | Req 16 | OpenAPI 3.1 from one AppPlan; `/openapi.json` | No AND/OR security-requirement exactness; no "validate the generated doc as data" | Req 16.9-16.10 (P12) | a | P2 |
-| F13 | `deep-module-lifetimes.md:61-69`; `pattern-boundaries.md:38-42` | Req 17; `design.md:183-217` | Config cascade + `@secret`; explicit typed args | No tri-state (inherit/disable/value) rule; no caller-obligation review | Req 17.15 + design review (P13) | a/b | P2 |
-| F14 | `requirements-as-observable-contracts.md:43`; `engineering-constraints.md:48` | Req 18; roadmap DR-23 | Profiles + percentiles + 3% variance gate (Req 18.1-18.7) | "fast/quick" adjectives can appear without workload/boundary/percentile/timeout treatment; some targets are `[design]` | Req 18.8 (P14) | a | P1 |
-| F15 | `knowledge-contracts.md:31-53` | AX invariant registry; diagnostic catalog | Stable IDs, retirement→migration, one catalog row per code (`sweet-agent-experience/invariant-registry.md:1-10`) | Spec *sections* have no stable address/forwarding rule; requirement IDs are positional | SPEC-RULE-4 + optional registry (P1/P15) | a | P3 |
-| F16 | `test-contracts.md:35-39`; `concepts/testing.md:23-33` | Req 21; `sweet-simulation` | Property tests for parsers/router/serializer (21.2); stateful simulation | No rule that a property must express an *independent* invariant; mock call-count can freeze implementation detail | Amend 21.11; cite simulation | a | P2 |
-| F17 | `knowledge-contracts.md:39`; `evaluation-contracts.md:48` | `sweet-verification/design.md`; formal methodology | Evidence hashes + replay commands | No "schema validity ≠ truth/authorization" rule for generated docs and read-only projections | Fold into P9/P12 | a | P2 |
-| F18 | `formal-verification-methodology/requirements.md:299-309`; `evaluation-contracts.md:44-48` | both | Five evidence classes already separate surfaces | **ADOPT** — keep; only add independence/provenance (P9) | none beyond P9 | a | — |
-| F19 | `sweet-simulation/requirements.md:1-3`; `engineering-constraints.md:44-48` | simulation + replay | Substitute ports, record choices, replay, fail-closed | **ADOPT** — determinism captured at the boundary is already the design | none | a | — |
-| F20 | `requirements-as-observable-contracts.md:57`; Req 6.3/20 | error model | Stable tags + RFC 9457 Problem Details | **ADOPT** — errors are already stable client decisions | none | a | — |
+| ID | Verdict | OKF source(s) | Sweet target(s) | Current coverage | Gap / contradiction | Proposed change | Evidence | Prio |
+|---|---|---|---|---|---|---|---|---|
+| F01 | ADOPT | `requirements-as-observable-contracts.md:37-43`; `concepts/specification.md:25-32` | `.kiro/specs/README.md`; all requirements | Most Sweet criteria already use WHEN/IF/WHILE + SHALL (Req 1-28) | No authoring rule for negative conditions, preservation ("shall continue to"), or observable timing scope; "test all error paths" (Req 21.7) is unfalsifiable | Add SPEC-RULE-1..5 (P1) | a | P1 |
+| F02 | ADOPT | `concepts/specification.md:29,32`; `knowledge-contracts.md:33-35` | `sweet-verification/*`; `formal-verification-methodology/*` | Evidence keyed by revision + source hash (`sweet-verification/design.md:2-4`) | Criterion wording change does not invalidate evidence; requirement IDs renumber when amended (see "Amended:" annotations, Req 5/10/11/14) | V-SPEC-01..03 + criteria digest (P2) | a | P1 |
+| F03 | OPEN (O3) | `test-contracts.md:53-57`; `requirements-as-observable-contracts.md:63` | `sweet-api-framework/requirements.md` Req 21 | 21.1-21.7 generic unit/property/integration/benchmark + coverage % | Coverage % is a gate; no requirement→distinguishing-test link; no test matrix | Amend Req 21, add 21.8-21.12; demote 21.5/21.6 per O3 (P3) | a | P1 |
+| F04 | AMEND | `test-contracts.md:55`; `deep-module-lifetimes.md:65-69` | Req 15.8, Req 21 | Req 15.8 substitutes adapters at composition | No semantic contract required for fakes; no durable-boundary injection classes | Amend Req 15.8 + Req 21.8 (P4) | a | P2 |
+| F05 | AMEND | `engineering-constraints.md:32-36` | Req 7/8/19/20; `sweet-static-analysis` | Bounds exist; most have HTTP responses | No rule that *each* bound names its response; budgets may be reused for convenience | ARCH-009 (P5) | a | P1 |
+| F06 | OPEN (O1) | `engineering-constraints.md:38-42`; `concepts/architecture.md:36` | `formal-verification-methodology`; `sweet-verification` | Defect vs expected failure separated (Req 6.1, 6.11, 20.4) | No release-mode assertion policy; access/integrity gates could sit behind removable asserts | Requirement 17 EV-ASSERT-1..3, gated on S1 probe O1 (P6) | a/b | P1 |
+| F07 | AMEND | `engineering-constraints.md:56,60`; `sweet-style/design.md:70-78,114-121` | `sweet-static-analysis`; `sweet-style` | Rule IDs + negative (must-fail) controls exist | No "example that must remain valid" (benign must-pass) or "defect it prevents" field; no near-miss | Rule-ledger fields + benign control (P7) | a | P1 |
+| F08 | AMEND | `pattern-boundaries.md:50-52`; `concepts/architecture.md:31-35` | `sweet-static-analysis` ARCH-001..008 | Boundary import rules + lifecycle checks exist | No architecture test for "invalid transition runs no side effect", "retry shares one operation identity", "context change cannot alter a pure helper" | ARCH-010..012 (P8) | a | P1 |
+| F09 | ADOPT | `knowledge-contracts.md:37-41`; `systems/research-and-corrections.md:20-41`; `revisions/cfs-quota-throttling-2026-11-05.md:36,44,73` | `formal-verification-methodology`; `sweet-verification` | Evidence classes + independence of mapping/replay (`formal-verification-methodology/requirements.md:299-309`) | No rule that correlated citations are not independent evidence; digest ≠ truth; observed config ≠ declared manifest; no mandatory falsifying observation | Requirement 18 EV-IND-1..5 (P9) | a | P1 |
+| F10 | AMEND | `evaluation-contracts.md:42-62`; `agent-evaluations.md:20-63` | `sweet-agent-experience` AX-09; Req 18 | Strong trial design, held-out oracles, sample counts, offline/live split | No explicit measurement-contract header; no segment/risk stratification; scoring-function change does not invalidate prior comparisons | AX-09.x + Req 18.8 (P10) | a | P2 |
+| F11 | AMEND | `requirements-as-observable-contracts.md:59-63` | AX-04 (`sweet-agent-experience/requirements.md:29-33`) | Impact selection + compatibility findings | No behavioral-compat test classes (older client fixture, transition table, durable-boundary injection); schema diff treated as a signal only implicitly | AX-04.4 (P11) | a | P2 |
+| F12 | AMEND | `requirements-as-observable-contracts.md:53-55` | Req 16 | OpenAPI 3.1 from one AppPlan; `/openapi.json` | No AND/OR security-requirement exactness; no "validate the generated doc as data" | Req 16.9-16.10 (P12) | a | P2 |
+| F13 | AMEND | `deep-module-lifetimes.md:61-69`; `pattern-boundaries.md:38-42` | Req 17; `design.md:183-217` | Config cascade + `@secret`; explicit typed args | No tri-state (inherit/disable/value) rule; no caller-obligation review | Req 17.15 + design review (P13) | a/b | P2 |
+| F14 | AMEND | `requirements-as-observable-contracts.md:43`; `engineering-constraints.md:48` | Req 18; roadmap DR-23 | Profiles + percentiles + 3% variance gate (Req 18.1-18.7) | "fast/quick" adjectives can appear without workload/boundary/percentile/timeout treatment; some targets are `[design]` | Req 18.9 (P14) | a | P1 |
+| F15 | NEW-SPEC | `knowledge-contracts.md:31-53` | AX invariant registry; diagnostic catalog | Stable IDs, retirement→migration, one catalog row per code (`sweet-agent-experience/invariant-registry.md:1-10`) | Spec *sections* have no stable address/forwarding rule; requirement IDs are positional | SPEC-RULE-4 + registry artifact (P1/P15) | a | P3 |
+| F16 | AMEND | `test-contracts.md:35-39`; `concepts/testing.md:23-33` | Req 21; `sweet-simulation` | Property tests for parsers/router/serializer (21.2); stateful simulation | No rule that a property must express an *independent* invariant; mock call-count can freeze implementation detail | Amend 21.11; cite simulation | a | P2 |
+| F17 | AMEND | `knowledge-contracts.md:39`; `evaluation-contracts.md:48` | `sweet-verification/design.md`; formal methodology | Evidence hashes + replay commands | No "schema validity ≠ truth/authorization" rule for generated docs and read-only projections | Fold into P9/P12 | a | P2 |
+| F18 | ADOPT | `formal-verification-methodology/requirements.md:299-309`; `evaluation-contracts.md:44-48` | both | Five evidence classes already separate surfaces | **ADOPT** — keep; only add independence/provenance (P9) | none beyond P9 | a | — |
+| F19 | ADOPT | `sweet-simulation/requirements.md:1-3`; `engineering-constraints.md:44-48` | simulation + replay | Substitute ports, record choices, replay, fail-closed | **ADOPT** — determinism captured at the boundary is already the design | none | a | — |
+| F20 | ADOPT | `requirements-as-observable-contracts.md:57`; Req 6.3/20 | error model | Stable tags + RFC 9457 Problem Details | **ADOPT** — errors are already stable client decisions | none | a | — |
 
 Additional ADOPT-only rows (no delta): stable IDs + retirement→migration
 (`invariant-registry.md:1-10`); report-only→failing-control→replay evidence ladder
@@ -211,7 +211,7 @@ claims.
 ### P5 — Every bound names a boundary response (ARCH-009)
 
 **Target:** `.kiro/specs/sweet-static-analysis/requirements.md`, add row after ARCH-008
-(line 25). **ID space:** ARCH-009 is the next free number; no `SW` code is added (avoid
+(line 14, before the `SW301` row at line 15). **ID space:** ARCH-009 is the next free number; no `SW` code is added (avoid
 the `SW1xx/SW3xx` owner partitions in `diagnostic-catalog.md:11-19`). If a diagnostic is
 required, request one from `sweet-api-framework` (`SW1xx`) or `native-migration` (`SW3xx`).
 
@@ -252,7 +252,7 @@ report-only and record the uncertainty (never claim enforcement).
 
 ### P7 — Rule ledger: defect, scope, mechanism, benign must-pass, near-miss
 
-**Targets:** `sweet-static-analysis/requirements.md` after line 8; `sweet-style/design.md`
+**Targets:** `sweet-static-analysis/requirements.md` after the preamble paragraph (line 3, before the rule table at line 5); `sweet-style/design.md`
 §6 after line 116.
 
 **Proposed language:** "Each rule SHALL record the defect it prevents, its scope, the
@@ -286,7 +286,7 @@ branch.
 
 ### P9 — Evidence independence, provenance, and falsification (EV-IND-1..5)
 
-**Target:** `formal-verification-methodology/requirements.md`, new Requirement 17 (or
+**Target:** `formal-verification-methodology/requirements.md`, new Requirement 18 (after P6's proposed Requirement 17, or
 criteria under Req 1 / the "Evidence categories" section at 299-309). **ID space:**
 `EV-IND-*` is PROPOSED; do not collide with `INV-*`, `AX-*`, `V-*`.
 
@@ -372,9 +372,9 @@ must be rejected; a returned stream/iterator fixture must have an explicit early
 cleanup test. **Risk:** Sweet's `Pull` streams and `BodyLease` already encode ownership;
 apply the review to new public modules, not retroactively.
 
-### P14 — Observable timing scope for performance requirements (Req 18.8)
+### P14 — Observable timing scope for performance requirements (Req 18.9)
 
-**Target:** Req 18 after 18.7 (line 297). **Proposed language:** "Every latency,
+**Target:** Req 18 after P10's proposed 18.8 (currently ends at 18.7, line 297). **Proposed language:** "Every latency,
 throughput, or allocation requirement SHALL name the workload, the measurement boundary,
 the percentile or bound, the offered rate, and the treatment of timeouts. A target without
 these fields SHALL be labelled `[design]` and excluded from release gates." (OKF
@@ -397,7 +397,7 @@ scope, mechanism, benign_example, near_miss, negative_control, toolchain_digest}
 **Acceptance:** `verification/sweet verify --pr` joins both and reports unvalidated
 requirements and rules missing a benign control. **Risk:** duplicate sources of truth —
 either derive from the specs or make the registries authoritative; do not maintain both by
-hand (Sweet's "zero shadow manifests" rule, README line 25).
+hand (Sweet's "zero shadow manifests" rule, `.kiro/specs/README.md` line 25).
 
 ## Rejection / quarantine list
 
@@ -424,7 +424,7 @@ hand (Sweet's "zero shadow manifests" rule, README line 25).
    reporting and gate on distinguishing tests (recommended)? Changing a gate changes the
    release contract.
 4. **O4 — Registry location (P15).** New `requirements.json`/`rules.json`, or extend
-   `invariants.json`/`targets.json`? Sweet forbids shadow manifests (README line 25).
+   `invariants.json`/`targets.json`? Sweet forbids shadow manifests (`.kiro/specs/README.md` line 25).
 5. **O5 — Benign-control scope (P7).** Require a benign must-pass example for every rule,
    or only for rules promoted to blocking tiers?
 6. **O6 — Evidence independence accounting (P9).** How should one experiment that feeds
