@@ -320,3 +320,110 @@ struct ConnectionPool:
                 self.metrics.closed += 1
         # Clear all pools
         self.pools = List[HostPool]()
+
+
+from std.bit import count_trailing_zeros
+from std.collections import Array
+from sweet.client.types import GenerationalHandle
+
+
+struct SingleFlight(Movable):
+    var deadlines: Array[UInt64, 64]
+    var waiters: UInt64
+
+    def __init__(out self):
+        self.deadlines = Array[UInt64, 64](fill=0)
+        self.waiters = 0
+
+    def join(mut self, waiter: Int, deadline: UInt64) -> Bool:
+        if not 0 <= waiter < 64 or deadline == 0 or self.deadlines[waiter] != 0:
+            return False
+        self.deadlines[waiter] = deadline
+        self.waiters |= UInt64(1) << UInt64(waiter)
+        return True
+
+    def cancel(mut self, waiter: Int) -> Bool:
+        """Only a transition to empty aborts the shared operation."""
+        if not 0 <= waiter < 64 or self.deadlines[waiter] == 0:
+            return False
+        self.deadlines[waiter] = 0
+        self.waiters &= ~(UInt64(1) << UInt64(waiter))
+        return self.waiters == 0
+
+    def deadline(self) -> UInt64:
+        var pending = self.waiters
+        var result = ~UInt64(0)
+        while pending != 0:
+            result = min(result, self.deadlines[Int(count_trailing_zeros(pending))])
+            pending &= pending - 1
+        return result
+
+
+comptime PendingDial = SingleFlight
+
+
+struct OriginPool(Movable):
+    var idle_bitmask: UInt64
+    var available_bitmask: UInt64
+    var limit: Int
+    var outstanding: Array[UInt32, 64]
+    var capacity: Array[UInt32, 64]
+    var generation: Array[UInt32, 64]
+    var dial: PendingDial
+
+    def __init__(out self, limit: Int = 20):
+        self.idle_bitmask = 0
+        self.available_bitmask = 0
+        self.limit = limit if 1 <= limit <= 64 else 0
+        self.outstanding = Array[UInt32, 64](fill=0)
+        self.capacity = Array[UInt32, 64](fill=0)
+        self.generation = Array[UInt32, 64](fill=1)
+        self.dial = PendingDial()
+
+    def install(mut self, i: Int, streams: UInt32 = 1) -> Bool:
+        if (not 0 <= i < self.limit or streams == 0 or self.capacity[i] != 0
+            or self.generation[i] == 0xFFFFFFFF):
+            return False
+        self.capacity[i] = streams
+        self.idle_bitmask |= UInt64(1) << UInt64(i)
+        self.available_bitmask |= UInt64(1) << UInt64(i)
+        return True
+
+    def acquire(mut self, op: UInt8) -> GenerationalHandle:
+        var i = -1
+        if self.idle_bitmask != 0:
+            i = Int(count_trailing_zeros(self.idle_bitmask))
+        else:
+            var bits = self.available_bitmask
+            while bits != 0:
+                var j = Int(count_trailing_zeros(bits))
+                if i < 0 or self.outstanding[j] < self.outstanding[i]:
+                    i = j
+                bits &= bits - 1
+        if i < 0:
+            return GenerationalHandle(0)
+        var bit = UInt64(1) << UInt64(i)
+        self.idle_bitmask &= ~bit
+        self.outstanding[i] += 1
+        if self.outstanding[i] == self.capacity[i]:
+            self.available_bitmask &= ~bit
+        return GenerationalHandle.pack(op, self.generation[i], UInt32(i))
+
+    def release(mut self, handle: GenerationalHandle, retire: Bool = False) -> Bool:
+        var i = Int(handle.slab_index())
+        if (i >= self.limit or self.generation[i] != handle.generation()
+            or self.outstanding[i] == 0):
+            return False
+        var bit = UInt64(1) << UInt64(i)
+        if retire:
+            self.available_bitmask &= ~bit
+            self.idle_bitmask &= ~bit
+            self.capacity[i] = 0
+            self.outstanding[i] = 0
+            self.generation[i] += 1
+        else:
+            self.outstanding[i] -= 1
+            self.available_bitmask |= bit
+            if self.outstanding[i] == 0:
+                self.idle_bitmask |= bit
+        return True

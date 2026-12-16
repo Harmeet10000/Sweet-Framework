@@ -24,3 +24,32 @@ def dispatch(id: Int, authorized: Bool, found: Bool) -> Int:
     if not found:
         return UserLookup.missing
     return UserLookup.ok
+
+
+@fieldwise_init
+struct FreezeDiagnostic(Movable):
+    var code: String
+    var detail: String
+
+
+struct OperationSpec(Copyable, Movable):
+    var operation: String
+    var method: String
+    var path: String
+    var port: String
+    var errors: Dict[String, Int]
+    var maximum: Int
+    var success: Int
+
+    def __init__(out self):
+        self.operation = UserLookup.operation
+        self.method = UserLookup.method
+        self.path = UserLookup.path
+        self.port = UserLookup.port
+        self.maximum = UserLookup.max_id
+        self.success = UserLookup.ok
+        self.errors = {
+            "Denied": UserLookup.denied,
+            "UserMissing": UserLookup.missing,
+            "ValidationError": UserLookup.invalid,
+        }

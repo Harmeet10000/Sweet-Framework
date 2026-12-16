@@ -270,3 +270,130 @@ def exchange(
     if parser.status != COMPLETE:
         raise Error("HTTP response framing failed " + String(parser.status))
     return parser^
+
+
+def redirect_headers(mut headers: Dict[String, String], cross_origin: Bool,
+                     source_https: Bool, target_https: Bool) -> Int:
+    if source_https and not target_https:
+        return 320
+    if cross_origin:
+        var remove = List[String]()
+        for entry in headers.items():
+            var name = entry.key.lower()
+            if name == "authorization" or name == "cookie" or name == "proxy-authorization":
+                remove.append(entry.key.copy())
+        for key in remove:
+            _ = headers.pop(key, String())
+    return 0
+
+
+struct ResponseFraming(Movable):
+    """Incremental H1 head decoder. Stop exactly at the body boundary."""
+    var method: String
+    var status: Int
+    var error: Int
+    var complete: Bool
+    var header_bytes: Int
+    var fields: Int
+    var interim: Int
+    var body_length: Int
+    var chunked: Bool
+    var cr: Bool
+    var line: List[UInt8]
+
+    def __init__(out self, var method: String = "GET"):
+        self.method = method^
+        self.status = 0
+        self.error = 0
+        self.complete = False
+        self.header_bytes = 0
+        self.fields = 0
+        self.interim = 0
+        self.body_length = -1
+        self.chunked = False
+        self.cr = False
+        self.line = []
+
+    def _line(mut self, text: String) -> Int:
+        if self.status == 0:
+            var parts = text.split(" ", maxsplit=2)
+            if len(parts) != 3 or String(parts[0]) != "HTTP/1.1" or parts[1].byte_length() != 3:
+                return 316
+            for c in parts[1].as_bytes():
+                if c < 48 or c > 57:
+                    return 316
+                self.status = self.status * 10 + Int(c) - 48
+            if not 100 <= self.status <= 599 or self.status == 101:
+                return 316
+            return 0
+        if text == "":
+            if self.status < 200:
+                self.interim += 1
+                if self.interim > 4 or self.body_length >= 0 or self.chunked:
+                    return 316
+                self.status = 0
+                return 0
+            if self.method == "CONNECT":
+                if not 200 <= self.status < 300 or self.body_length >= 0 or self.chunked:
+                    return 324
+                self.body_length = 0
+            elif self.method == "HEAD" or self.status == 204 or self.status == 304:
+                self.body_length = 0
+                self.chunked = False
+            elif self.body_length > 16777216:
+                return 318
+            self.complete = True
+            return 0
+        self.fields += 1
+        var pair = text.split(":", maxsplit=1)
+        if self.fields > 128 or len(pair) != 2 or not token(String(pair[0])):
+            return 316
+        var name = String(pair[0]).lower()
+        var value = String(pair[1].strip())
+        if name == "content-length":
+            if self.chunked or self.body_length >= 0 or value == "":
+                return 316
+            self.body_length = 0
+            for c in value.as_bytes():
+                if c < 48 or c > 57:
+                    return 316
+                # Saturate above the cap so even huge HEAD metadata stays safe.
+                self.body_length = min(16777217, self.body_length * 10 + Int(c) - 48)
+        elif name == "transfer-encoding":
+            if self.chunked or self.body_length >= 0 or value.lower() != "chunked":
+                return 316
+            self.chunked = True
+        return 0
+
+    def feed(mut self, data: Span[UInt8, _], eof: Bool = False) -> Int:
+        var used = 0
+        for byte in data:
+            if self.error != 0 or self.complete:
+                break
+            used += 1
+            self.header_bytes += 1
+            if self.header_bytes > 16384:
+                self.error = 316
+            elif self.cr:
+                self.cr = False
+                if byte != 10:
+                    self.error = 316
+                    break
+                try:
+                    var text = String(from_utf8=self.line)
+                    self.line.clear()
+                    self.error = self._line(text)
+                except:
+                    self.error = 316
+            elif byte == 13:
+                self.cr = True
+            elif (byte < 32 and byte != 9) or byte > 126:
+                self.error = 316
+            else:
+                self.line.append(byte)
+        if eof and not self.complete and self.error == 0:
+            self.error = 316
+        if self.method == "CONNECT" and (used < len(data) or self.error != 0):
+            self.error = 324
+            self.complete = False
+        return used

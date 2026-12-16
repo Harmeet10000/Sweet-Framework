@@ -1,4 +1,5 @@
 """HTTP/1.1 server with ordered responses and owned request bytes."""
+from sweet.app import FrozenPlan, Auth
 from sweet.server.tcp import TcpServer
 from sweet.http.parser import RequestParser, COMPLETE, NEED_INPUT, MAX_BODY, token
 from sweet.http.request import HttpRequest
@@ -13,12 +14,23 @@ comptime RouteHandler = def(HttpRequest) raises Error thin -> Result[
 ]
 
 
+comptime Authenticate = def(HttpRequest) thin -> Auth
+
+
+def deny(request: HttpRequest) -> Auth:
+    return Auth(False)
+
+
 struct Routes(Protocol):
+    var plan: Optional[FrozenPlan]
+    var authenticate: Authenticate
     var table: Dict[String, RouteHandler]
 
     var limit: Int
 
     def __init__(out self, limit: Int = MAX_BODY):
+        self.plan = None
+        self.authenticate = deny
         self.limit = limit
         self.table = Dict[String, RouteHandler]()
 
@@ -44,12 +56,18 @@ struct Routes(Protocol):
                 var denied = HttpResponse.error(405, "Method Not Allowed")
                 denied.set_header("Allow", ", ".join(allow))
                 return denied^
+        if handler is None and self.plan is not None:
+            try:
+                ref plan = self.plan.value()
+                return plan.dispatch(method, path, self.authenticate(parser.request), plan.users)
+            except:
+                return HttpResponse.error(500, "Internal Server Error")
         if handler is None:
             return HttpResponse.error(404, "Not Found")
         try:
             var result = handler.value()(parser.request)
             if result.is_ok():
-                return result.unwrap()
+                return result^.unwrap()
         except:
             pass
         return HttpResponse.error(500, "Internal Server Error")
@@ -77,6 +95,10 @@ struct HttpServer:
             raise Error("Invalid HTTP body limit")
         self.tcp_server = TcpServer(host, port)
         self.routes = Routes(body_limit)
+
+    def mount(mut self, var plan: FrozenPlan, authenticate: Authenticate = deny):
+        self.routes.plan = plan^
+        self.routes.authenticate = authenticate
 
     def route(mut self, path: String, handler: RouteHandler, method: String = "") raises Error:
         if not path.startswith("/") or " " in path or (method != "" and not token(method)):

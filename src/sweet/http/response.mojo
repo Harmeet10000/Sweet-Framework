@@ -1,5 +1,6 @@
 # HTTP Response struct
 
+from sweet.http.status import reason_phrase
 from sweet.http.parser import token, valid_field
 
 comptime MAX_RESPONSE = 2097152
@@ -87,30 +88,7 @@ struct HttpResponse:
 
     def status_text(self) -> String:
         """Get status text for status code."""
-        if self.status == 200:
-            return "OK"
-        elif self.status == 201:
-            return "Created"
-        elif self.status == 204:
-            return "No Content"
-        elif self.status == 400:
-            return "Bad Request"
-        elif self.status == 404:
-            return "Not Found"
-        elif self.status == 405:
-            return "Method Not Allowed"
-        elif self.status == 413:
-            return "Content Too Large"
-        elif self.status == 414:
-            return "URI Too Long"
-        elif self.status == 431:
-            return "Request Header Fields Too Large"
-        elif self.status == 501:
-            return "Not Implemented"
-        elif self.status == 500:
-            return "Internal Server Error"
-        else:
-            return "Unknown"
+        return reason_phrase(self.status)
 
     @staticmethod
     def error(status: Int, message: String) -> HttpResponse:
