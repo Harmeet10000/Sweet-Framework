@@ -24,7 +24,7 @@ def _number(raw: String, maximum: Int) raises -> Int:
 
 def _db(mut leaves: Dict[String, Setting], entry: Setting) raises:
     var text = entry.value.copy()
-    var r = Reader[origin_of(text)](StringSpan(text))
+    var r = Reader(StringSpan(text))
     r.skip()
     r.expect(123)
     r.skip()

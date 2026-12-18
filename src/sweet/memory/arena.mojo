@@ -144,16 +144,16 @@ struct BlockCursor(Movable):
         # SIMD_TAIL_PAD (>= 64) bounds self.used <= UInt64.MAX - 64 so + mask cannot wrap.
         var mask = alignment - 1
         var start = (self.used + mask) & ~mask
-        var guard = DEBUG_CANARY_BYTES if self.checked else UInt64(0)
+        var canary_bytes = DEBUG_CANARY_BYTES if self.checked else UInt64(0)
         var size = UInt128(count) * UInt128(stride)
         if (
             start > cap
-            or guard > cap - start
-            or size > UInt128(cap - start - guard)
+            or canary_bytes > cap - start
+            or size > UInt128(cap - start - canary_bytes)
         ):
             return ReserveResult.fail(ArenaError(ArenaError.exhausted))
         var end = start + UInt64(size)
-        self.used = end + guard
+        self.used = end + canary_bytes
         if self.checked:
             self.last_canary_end = end
             self.has_canary = True
@@ -185,8 +185,8 @@ struct BlockCursor(Movable):
             return False
         if r.start == r.end:
             return r.end <= self.used
-        var guard = DEBUG_CANARY_BYTES if self.checked else UInt64(0)
-        return r.end <= self.used and guard <= self.used - r.end
+        var canary_bytes = DEBUG_CANARY_BYTES if self.checked else UInt64(0)
+        return r.end <= self.used and canary_bytes <= self.used - r.end
 
     def borrow(mut self) -> Bool:
         if (

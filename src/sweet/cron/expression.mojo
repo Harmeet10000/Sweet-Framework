@@ -155,11 +155,11 @@ struct CronExpr(Trigger):
         while d > month_days(y, m):
             d -= month_days(y, m)
             m += 1
-        var union = self.day_or and not self.DOM_STAR and not self.DOW_STAR
+        var match_either = self.day_or and not self.DOM_STAR and not self.DOW_STAR
         while day <= (after + HORIZON) // DAY_MS:
             var dm = _has(self.dom, d)
             var dw = _has(self.dow, (day + 4) % 7)
-            if _has(self.months, m) and ((dm or dw) if union else (dm and dw)):
+            if _has(self.months, m) and ((dm or dw) if match_either else (dm and dw)):
                 var floor = max(0, start - day * 1440)
                 var hours = self.hours & (~UInt64(0) << UInt64(floor // 60))
                 while hours != 0:

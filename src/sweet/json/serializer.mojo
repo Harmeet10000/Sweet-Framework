@@ -207,13 +207,13 @@ struct Reader[origin: Origin[mut=False]]:
 
 
 def validate_json(text: String) raises:
-    var r = Reader[origin_of(text)](StringSpan(text))
+    var r = Reader(StringSpan(text))
     r.value()
     r.finish()
 
 
 def decode_id(text: String) raises -> Int:
-    var r = Reader[origin_of(text)](StringSpan(text))
+    var r = Reader(StringSpan(text))
     r.skip()
     r.expect(123)
     r.skip()

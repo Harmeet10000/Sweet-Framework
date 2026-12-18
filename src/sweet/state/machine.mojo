@@ -310,16 +310,16 @@ struct MachineBuilder(Movable):
         priority: UInt16 = 0,
         flags: UInt16 = 0,
         action: UInt16 = 0,
-        guard: UInt16 = 0,
+        `guard`: UInt16 = 0,
         reenter: Bool = True,
     ) raises:
-        if guard > 64 or len(self.rows) >= 65535:
+        if `guard` > 64 or len(self.rows) >= 65535:
             raise Error("InvalidTransition")
         self.rows.append(
             TransitionRow(
                 0,
                 0,
-                guard,
+                `guard`,
                 action,
                 flags | UInt16(not reenter),
                 0,

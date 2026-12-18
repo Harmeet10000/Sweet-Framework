@@ -110,3 +110,31 @@ struct Channel(Movable):
             for i in range(n):
                 data.append(chunk[i])
         return data^
+
+
+trait ExchangeDriver:
+    """Cooperative peer work after a request has reached the kernel."""
+    def step(mut self, deadline: Int) raises Error:
+        ...
+
+
+@fieldwise_init
+struct Standalone(ExchangeDriver):
+    def step(mut self, deadline: Int) raises Error:
+        pass
+
+
+def delay_until(wake: Int) raises Error:
+    var ep = poll_create()
+    if ep < 0:
+        raise Error("Retry timer unavailable")
+    var events = List[Event](length=1, fill=Event(0, 0, 0))
+    try:
+        while True:
+            var left = wake - now_ms()
+            if left <= 0:
+                break
+            if wait(ep, events, left) < 0 and not transient():
+                raise Error("Retry wait failed")
+    finally:
+        close_fd(ep)

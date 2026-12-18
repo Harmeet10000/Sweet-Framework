@@ -12,11 +12,12 @@ first. All Mojo implementation is held pending per-API stable markers. Start wit
 [execution model](sweet-api-framework/execution-model.md) and [active work](sweet-api-framework/tasks.md#active-design-and-formal-work).
 Run `bash verification/setup.sh tlc && python3 verification/check.py pipeline` for a socket-free model.
 
-1. Read Sweet's [engineering philosophy](sweet-api-framework/philosophy.md) (anchored in the systems literature canon + Axum, Actix-web, Elysia v2, EffectTS, Seastar, Flare, and Platformatic), the [10-stage request-lifecycle performance & Flare adoption blueprint](sweet-api-framework/request-lifecycle-perf.md), and the [Mojo-only runtime decision and migration plan](sweet-api-framework/native-migration.md).
-2. Read the [Canonical Operation IR](sweet-api-framework/operation-ir.md) — **the single source of truth** uniting routes, schemas, `Outcome[A, E]`, Applicative validation, `Pull` streams, providers, Profile-Stratified Hybrid Lowering, OpenAPI 3.1, AX graphs, and derived obligations — alongside the [worked operation and runtime design](sweet-api-framework/design.md).
-3. Read the [agent experience contract](sweet-agent-experience/design.md) for the shared semantic graph, offline tools and [runnable AX experiments](sweet-agent-experience/experiments/README.md).
-4. Run `pixi run python .kiro/specs/experiments/verify.py` from the repository root. See [what this proves](experiments/README.md).
-5. After S1 admission, pick a cleared item from the [implementation sequence](sweet-api-framework/tasks.md). Check the [master requirements](sweet-api-framework/requirements.md) and the relevant owner below. Use the [roadmap](sweet-api-framework/implementation-roadmap.md) for performance gates and deferrals.
+1. Read the **[Master Implementation Order & Agent Handoff Guide](../../IMPLEMENTATION-ORDER.md)** first if you are choosing what to build next or delegating work to coding agents (Waves 0 → 7, placing `sweet-state` at Wave 1 below every protocol/lifecycle/workflow subsystem).
+2. Read Sweet's [engineering philosophy](sweet-api-framework/philosophy.md) (anchored in the systems literature canon + Axum, Actix-web, Elysia v2, EffectTS, Seastar, Flare, and Platformatic), the [10-stage request-lifecycle performance & Flare adoption blueprint](sweet-api-framework/request-lifecycle-perf.md), and the [Mojo-only runtime decision and migration plan](sweet-api-framework/native-migration.md).
+3. Read the [Canonical Operation IR](sweet-api-framework/operation-ir.md) — **the single source of truth** uniting routes, schemas, `Outcome[A, E]`, Applicative validation, `Pull` streams, providers, Profile-Stratified Hybrid Lowering, OpenAPI 3.1, AX graphs, and derived obligations — alongside the [worked operation and runtime design](sweet-api-framework/design.md).
+4. Read the [agent experience contract](sweet-agent-experience/design.md) for the shared semantic graph, offline tools and [runnable AX experiments](sweet-agent-experience/experiments/README.md).
+5. Run `pixi run python .kiro/specs/experiments/verify.py` from the repository root. See [what this proves](experiments/README.md).
+6. After S1 admission, pick a cleared item from the [implementation sequence](sweet-api-framework/tasks.md). Check the [master requirements](sweet-api-framework/requirements.md) and the relevant owner below. Use the [roadmap](sweet-api-framework/implementation-roadmap.md) for performance gates and deferrals.
 
 | Question | Owning spec | First invariant to check |
 |---|---|---|

@@ -50,3 +50,28 @@ def ensure_required_header(headers: Dict[String, String], name: String, abort_me
         return
     if name not in headers:
         raise Error(abort_message)
+
+
+struct FrozenChain(Movable):
+    """Snapshot once per logical request so retries cannot re-inject secrets."""
+    var requests: List[RequestInterceptor]
+    var responses: List[ResponseInterceptor]
+
+    def __init__(out self, requests: List[RequestInterceptor], responses: List[ResponseInterceptor]):
+        self.requests = requests.copy()
+        self.responses = responses.copy()
+
+    def prepare(self, mut headers: Dict[String, String], mut metadata: Dict[String, String]) raises Error:
+        for rule in self.requests:
+            ensure_required_header(headers, rule.required_header, rule.abort_message)
+            for item in rule.headers_to_add.items():
+                headers[item.key] = item.value
+            for item in rule.metadata_to_add.items():
+                metadata[item.key] = item.value
+
+    def finish(self, status: Int, mut metadata: Dict[String, String]) raises Error:
+        for rule in self.responses:
+            if 0 < rule.force_error_status_at_or_above <= status:
+                raise Error("response interceptor aborted")
+            for item in rule.metadata_to_add.items():
+                metadata[item.key] = item.value

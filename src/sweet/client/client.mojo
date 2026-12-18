@@ -1,10 +1,19 @@
+from sweet.client.config import BinaryIP, EgressPolicy, validate_egress_ip
+from sweet.client.interceptor import FrozenChain
+from sweet.client.protocol import Target, parse_target, redirect_headers, ResponseFraming
+from sweet.client.pool import OriginPool
+from sweet.client.types import BodyLease, GenerationalHandle
+from sweet.client.retry import CircuitBreakerSlot, CircuitBreakerSpec, TestRng
+from sweet.http.parser import RequestParser, COMPLETE, NEED_INPUT, token, valid_field, MAX_BODY
+from sweet.platform.linux import ipv4
+from sweet.reactor.outbound import Channel, ExchangeDriver, Standalone, remaining, delay_until
 # HTTP client foundations for the enhancement spec.
 
 from sweet.client.config import ClientConfig, PoolConfig, DNSConfig
 from sweet.client.interceptor import RequestInterceptor, ResponseInterceptor, ensure_required_header
 from sweet.client.pool import HostPort, Connection, ConnectionPool, ConnectionMetrics
 from sweet.client.dns import DNSResolver
-from sweet.client.protocol import ProtocolHandler, create_http1_handler, create_http2_handler, exchange
+from sweet.client.protocol import ProtocolHandler, create_http1_handler, create_http2_handler
 from sweet.platform.linux import now_ms as monotonic_ms
 from sweet.client.retry import RetryPolicy
 from sweet.core.error import Error
@@ -71,6 +80,7 @@ struct ClientRequest(Movable):
     var allow_non_idempotent_retry: Bool
     var follow_redirects: Bool
     var use_http2: Bool
+    var discard_body: Bool
     var use_pipelining: Bool
 
     def __init__(out self, method: String, url: String):
@@ -87,6 +97,7 @@ struct ClientRequest(Movable):
         self.allow_non_idempotent_retry = False
         self.follow_redirects = False
         self.use_http2 = False
+        self.discard_body = False
         self.use_pipelining = False
 
     def with_header(mut self, key: String, value: String):
@@ -167,7 +178,52 @@ struct ClientResponse(Movable):
         self.stream_complete = True
 
 
+struct _Origin(Movable):
+    # Synchronous ownership permits one outstanding request per origin.
+    var key: String
+    var pool: OriginPool
+    var sockets: List[Channel]
+    var breaker: CircuitBreakerSlot
+    var peer_ip: Int
+    var last_used: Int
+
+    def __init__(out self, key: String):
+        self.key = key
+        self.pool = OriginPool(1)
+        self.sockets = []
+        self.breaker = CircuitBreakerSlot()
+        self.peer_ip = -1
+        self.last_used = 0
+
+    def release(mut self, handle: GenerationalHandle, retire: Bool):
+        _ = self.pool.release(handle, retire)
+        if retire:
+            self.sockets.clear()
+
+
+def follow_location(source: String, location: String, mut headers: Dict[String, String]) raises Error -> String:
+    var secure = source.lower().startswith("https://")
+    if secure and location.lower().startswith("http://"):
+        raise Error("SW320 HTTPS downgrade")
+    var old = parse_target(source)
+    var url = location.copy()
+    if location.startswith("//"):
+        url = "http:" + location
+    elif location.startswith("/"):
+        url = "http://" + old.authority + location
+    var target = parse_target(url)
+    var cross = old.host != target.host or old.port != target.port
+    if redirect_headers(headers, cross, secure, False) != 0:
+        raise Error("SW320 HTTPS downgrade")
+    return url^
+
+
 struct HTTPClient:
+    var origins: List[_Origin]
+    var egress: EgressPolicy
+    var discard_drain_max_bytes: UInt64
+    var breaker_spec: CircuitBreakerSpec
+    var rng: TestRng
     var config: ClientConfig
     var default_headers: Dict[String, String]
     var pool: ConnectionPool
@@ -178,7 +234,12 @@ struct HTTPClient:
     var clock_ms: Int
     var redirect_count: Int
 
-    def __init__(out self, config: ClientConfig = ClientConfig()):
+    def __init__(out self, config: ClientConfig = ClientConfig(), egress: EgressPolicy = EgressPolicy.PublicOnly()):
+        self.origins = []
+        self.egress = egress.copy()
+        self.discard_drain_max_bytes = 65536
+        self.breaker_spec = CircuitBreakerSpec()
+        self.rng = TestRng(1)
         self.config = config.copy()
         self.default_headers = Dict[String, String]()
         self.default_headers["User-Agent"] = "SweetHTTPClient/0.1.0"
@@ -221,13 +282,8 @@ struct HTTPClient:
             updated.headers[item.key] = item.value
         for item in req.metadata.items():
             updated.metadata[item.key] = item.value
-        for i in range(len(self.request_interceptors)):
-            var interceptor = self.request_interceptors[i].copy()
-            ensure_required_header(updated.headers, interceptor.required_header, interceptor.abort_message)
-            for item in interceptor.headers_to_add.items():
-                updated.headers[item.key] = item.value
-            for item in interceptor.metadata_to_add.items():
-                updated.metadata[item.key] = item.value
+        updated.discard_body = req.discard_body
+        FrozenChain(self.request_interceptors, self.response_interceptors).prepare(updated.headers, updated.metadata)
         return updated^
 
     def apply_response_interceptors(mut self, response: ClientResponse) raises Error -> ClientResponse:
@@ -242,12 +298,7 @@ struct HTTPClient:
             updated.metadata[item.key] = item.value
         for i in range(len(response.body_chunks)):
             updated.body_chunks.append(response.body_chunks[i])
-        for i in range(len(self.response_interceptors)):
-            var interceptor = self.response_interceptors[i].copy()
-            if interceptor.force_error_status_at_or_above > 0 and updated.status >= interceptor.force_error_status_at_or_above:
-                raise Error("response interceptor aborted")
-            for item in interceptor.metadata_to_add.items():
-                updated.metadata[item.key] = item.value
+        FrozenChain(self.request_interceptors, self.response_interceptors).finish(updated.status, updated.metadata)
         return updated^
 
     def new_request(self, method: String, url: String) -> ClientRequest:
@@ -320,25 +371,102 @@ struct HTTPClient:
         return self.execute_async(self.post(url, body))
 
     def execute(mut self, req: ClientRequest) raises Error -> ClientResponse:
-        if req.timeout_ms <= 0 or req.connect_timeout_ms <= 0 or max(req.timeout_ms, req.connect_timeout_ms) > 2147483647:
+        var driver = Standalone()
+        return self.execute_with(req, driver)
+
+    def execute_with[D: ExchangeDriver](mut self, req: ClientRequest, mut driver: D) raises Error -> ClientResponse:
+        if min(req.timeout_ms, req.connect_timeout_ms) <= 0 or max(req.timeout_ms, req.connect_timeout_ms) > 2147483647:
             raise Error("Invalid request deadline")
         var deadline = monotonic_ms() + req.timeout_ms
-        var request = self.apply_request_interceptors(req)
-        if request.use_http2 or request.use_pipelining or request.streaming_body.chunked_transfer:
-            raise Error("SW302 unsupported_capability client.transport on linux-64. Use single HTTP/1.1 requests with fixed bodies")
-        var parser = exchange(self.dns, request.method, request.url, request.headers, request.body, deadline, request.connect_timeout_ms)
-        var response = ClientResponse(parser.code)
-        response.headers = parser.request.headers.copy()
-        response.trailers = parser.request.trailers.copy()
-        try:
-            response.body = parser.request.text()
-        except:
-            raise Error("Non-UTF-8 response. Use exchange for raw bytes")
-        if request.follow_redirects and response.is_redirect() and "location" in response.headers:
-            raise Error("SW302 unsupported_capability client.follow_redirects on linux-64")
-        self.apply_redirect_and_compression_metadata(request, response)
-        response.metadata["retryable"] = String(self.retry_policy.should_retry(request.method, 0, response.status, False))
-        return self.apply_response_interceptors(response)
+        var chain = FrozenChain(self.request_interceptors, self.response_interceptors)
+        var headers = req.headers.copy()
+        var metadata = req.metadata.copy()
+        chain.prepare(headers, metadata)
+        if req.use_http2 or req.use_pipelining or req.streaming_body.chunked_transfer:
+            raise Error("SW302 unsupported_capability client.transport")
+        var url = req.url.copy()
+        var method = req.method.copy()
+        var body = req.body.copy()
+        var redirects = 0
+        var attempt = 1
+        while True:
+            _ = remaining(deadline)
+            var target = parse_target(url)
+            var wire = _encode(target, method, headers, body)
+            var addresses = self.dns.resolve_until(target.host, deadline)
+            if len(addresses) == 0:
+                raise Error("No IPv4 answer")
+            var ip = ipv4(addresses[0])
+            var network = UInt32(0)
+            for i in range(4):
+                network = (network << 8) | UInt32((ip >> (8*i)) & 255)
+            if ip < 0 or not validate_egress_ip(BinaryIP.ipv4(network), self.egress):
+                raise Error("SW323 egress denied")
+            var key = target.host + ":" + String(target.port)
+            var idx = 0
+            while idx < len(self.origins) and self.origins[idx].key != key:
+                idx += 1
+            if idx == len(self.origins):
+                self.origins.append(_Origin(key))
+            ref origin = self.origins[idx]
+            var now = monotonic_ms()
+            var ticket = origin.breaker.before_call(UInt64(now)*1000000, self.breaker_spec)
+            if not ticket.allowed:
+                raise Error("Circuit open")
+            var response = ClientResponse()
+            try:
+                if len(origin.sockets) and (
+                    origin.peer_ip != ip or now - origin.last_used >= req.idle_timeout_ms
+                ):
+                    var stale = origin.pool.acquire(1)
+                    origin.release(stale, True)
+                if not len(origin.sockets):
+                    var socket = Channel(addresses[0], target.port, min(deadline, now + req.connect_timeout_ms))
+                    if not origin.pool.install(0):
+                        raise Error("Origin slot unavailable")
+                    origin.peer_ip = ip
+                    origin.sockets.append(socket^)
+                var handle = origin.pool.acquire(1)
+                if handle.bits == 0:
+                    raise Error("Origin busy")
+                try:
+                    var retire = _transfer(origin.sockets[0], handle, driver, wire, body, method, deadline, req.discard_body, self.discard_drain_max_bytes, response)
+                    origin.last_used = monotonic_ms()
+                    origin.release(handle, retire)
+                except err:
+                    origin.release(handle, True)
+                    raise err^
+            except err:
+                origin.breaker.complete(ticket, CircuitBreakerSlot.ProbeFail, UInt64(monotonic_ms())*1000000, self.breaker_spec, self.rng)
+                raise err^
+            now = monotonic_ms()
+            origin.breaker.complete(ticket, CircuitBreakerSlot.ProbeFail if response.status >= 500 else CircuitBreakerSlot.ProbeOk, UInt64(now)*1000000, self.breaker_spec, self.rng)
+            var status = response.status
+            if req.follow_redirects and (status == 301 or status == 302 or status == 303 or status == 307 or status == 308):
+                var location = response.headers.get("location")
+                if location is not None:
+                    if redirects >= 5:
+                        raise Error("Redirect limit exceeded")
+                    redirects += 1
+                    url = follow_location(url, location.value(), headers)
+                    if (status == 303 and method != "HEAD") or ((status == 301 or status == 302) and method == "POST"):
+                        method = "GET"
+                        body = ""
+                    continue
+            var retryable = self.retry_policy.is_idempotent_method(method) and self.retry_policy.should_retry(method, attempt, status)
+            if retryable and attempt <= req.max_retries:
+                var delay = self.retry_policy.jittered_delay_ms(attempt-1)
+                if 0 <= delay < deadline - now:
+                    delay_until(now + delay)
+                    attempt += 1
+                    continue
+            _ = remaining(deadline)
+            response.metadata = metadata^
+            response.metadata["retryable"] = String(retryable)
+            response.metadata["redirect_count"] = String(redirects)
+            self.redirect_count += redirects
+            chain.finish(status, response.metadata)
+            return response^
 
     def execute_result(mut self, req: ClientRequest) -> Result[ClientResponse, Error]:
         try:
@@ -353,3 +481,109 @@ struct HTTPClient:
     def post_response(mut self, url: String, body: String) raises Error -> ClientResponse:
         var request = self.post(url, body)
         return self.execute(request)
+
+
+def _encode(target: Target, method: String, headers: Dict[String, String], body: String) raises Error -> String:
+    if (
+        not token(method)
+        or len(headers) > 97
+        or method.byte_length() > 64
+        or method == "CONNECT"
+    ):
+        raise Error("Invalid HTTP method or header count")
+    if body.byte_length() > MAX_BODY:
+        raise Error("Request exceeds body budget")
+    var wire = (
+        method + " " + target.path + " HTTP/1.1\r\nHost: " + target.authority
+    )
+    wire += (
+        "\r\nConnection: keep-alive\r\nContent-Length: "
+        + String(body.byte_length())
+        + "\r\n"
+    )
+    var names = Dict[String, Bool]()
+    for entry in headers.items():
+        if (
+            wire.byte_length()
+            + entry.key.byte_length()
+            + entry.value.byte_length()
+            + 6
+            > 8192
+        ):
+            raise Error("Request header budget exceeded")
+        var key = entry.key.lower()
+        if (
+            key in names
+            or not token(entry.key)
+            or not valid_field(entry.value)
+            or key == "connection"
+            or key == "host"
+            or key == "transfer-encoding"
+            or key == "content-length"
+            or key == "upgrade"
+            or key == "expect"
+            or key == "trailer"
+        ):
+            raise Error("Invalid or transport-owned HTTP field")
+        names[key] = True
+        wire += entry.key + ": " + entry.value + "\r\n"
+    wire += "\r\n"
+    if wire.byte_length() > 8192:
+        raise Error("Request header budget exceeded")
+    return wire^
+
+
+def _transfer[D: ExchangeDriver](
+    mut channel: Channel, handle: GenerationalHandle, mut driver: D,
+    wire: String, body: String, method: String, deadline: Int,
+    discard: Bool, budget: UInt64, mut response: ClientResponse,
+) raises Error -> Bool:
+    channel.write(wire.as_bytes(), deadline)
+    channel.write(body.as_bytes(), deadline)
+    driver.step(deadline)
+    var framing = ResponseFraming(method)
+    var parser = RequestParser(MAX_BODY, method)
+    var lease = BodyLease.open(handle, 0, handle.generation(), 1, 1, 0)
+    var buf = List[UInt8](length=8192, fill=0)
+    var eof = False
+    while parser.status == NEED_INPUT:
+        var n = channel.read(buf, deadline)
+        if n == 0:
+            eof = True
+            parser.eof()
+            break
+        var offset = 0
+        if not framing.complete:
+            offset = framing.feed(Span(buf)[:n])
+            if framing.error != 0:
+                raise Error("SW" + String(framing.error) + " invalid response")
+            _ = parser.consume(Span(buf)[:offset])
+            if framing.complete and discard and parser.status == NEED_INPUT:
+                # Unknown lengths cannot promise a bounded drain.
+                if framing.body_length < 0 or lease.discard(UInt64(framing.body_length), budget) == BodyLease.RETIRE:
+                    response.status = parser.code
+                    response.headers = parser.request.headers.copy()
+                    response.stream_complete = False
+                    return True
+        if offset < n:
+            var step = parser.consume(Span(buf)[offset:n])
+            if step.consumed != n-offset:
+                raise Error("SW316 unsolicited response bytes")
+    if parser.status != COMPLETE or not framing.complete:
+        raise Error("SW316 incomplete response")
+    response.status = parser.code
+    response.headers = parser.request.headers.copy()
+    response.trailers = parser.request.trailers.copy()
+    if not discard:
+        if lease.read(handle.bits, 0, handle.generation(), 1, 1, 0, UInt64(len(parser.request.body))) != 0:
+            raise Error("SW319 response body budget")
+        try:
+            response.body = parser.request.text()
+        except:
+            raise Error("Non-UTF-8 response")
+    var connection = response.headers.get("connection")
+    if connection is not None:
+        for option in connection.value().split(","):
+            if String(option.strip()).lower() == "close":
+                return True
+    return eof
