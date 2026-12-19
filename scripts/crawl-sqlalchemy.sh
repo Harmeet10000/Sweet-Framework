@@ -2,7 +2,9 @@
 # SQLAlchemy Documentation Crawler
 
 set -e
-OUTPUT_DIR="/home/harmeet/Desktop/Projects/sweet/.firecrawl"
+# Override the project-local cache with FIRECRAWL_OUTPUT_DIR.
+PROJECT_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
+OUTPUT_DIR="${FIRECRAWL_OUTPUT_DIR:-$PROJECT_ROOT/.firecrawl}"
 mkdir -p "$OUTPUT_DIR"
 
 echo "Starting SQLAlchemy documentation crawl..."

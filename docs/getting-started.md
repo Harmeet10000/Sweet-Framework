@@ -15,7 +15,7 @@ for the platform assumptions.
 ## Start a local server
 
 ```sh
-pixi run --locked mojo run -I src examples/week2-http-server/main.mojo
+pixi run --locked mojo run -I src examples/http-server/main.mojo
 ```
 
 In another terminal, request the root route and then an unknown route.
@@ -30,7 +30,7 @@ path. The root route accepts GET and HEAD. Other methods on that route return
 `405`. Stop the server with Ctrl+C.
 
 If the port is busy, append `127.0.0.1 8001` to the server command and change
-the port in both requests. The [example](../examples/week2-http-server/main.mojo)
+the port in both requests. The [example](../examples/http-server/main.mojo)
 takes an IPv4 address and port in that order. Keep the loopback address for
 local experiments. For request ownership and connection limits see the
 [bootstrap profile](../.kiro/specs/sweet-api-framework/native-migration.md).

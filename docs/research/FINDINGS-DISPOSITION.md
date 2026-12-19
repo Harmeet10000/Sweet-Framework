@@ -372,7 +372,7 @@ configuration through the service does not indicate deployment.
 | Audit line | ID | Status | Evidence or remaining action |
 |---:|---|---|---|
 | 1057 | R12 F.1 | Pending | Confirm the plan in organization billing. CLI sign-in and repository enablement establish access only. |
-| 1059 | R12 F.3 | Pending | [PR #2](https://github.com/Harmeet10000/Sweet-Framework/pull/2) delivered the 145-file review. Look up the actual tier for `2efae77` before considering any rerun. The request for Apex alone cannot establish the tier used. |
+| 1059 | R12 F.3 | Pending | [PR #2](https://github.com/Harmeet10000/Sweet-Framework/pull/2) delivered the 145-file review. On 2026-12-19, `greptile review status --commit … --json` returned null status and run ID for both `493ac43` and `2efae77`. Obtain the tier from the original PR review record before considering any rerun. The Apex request alone cannot establish which tier ran. |
 | 1061 | R12 F.5 | Covered | [.greptile/files.json](../../.greptile/files.json) — Review context includes report 09, supported environments and memory and scheduler requirements. |
 | 1063 | R12 F.7 | Pending | Greptile resolved local rules and disabled auto-approval for Tasks, Events and ORM. Compare deployed settings with learned rules, clusters and knowledge-base state in the dashboard. |
 | 1064 | R12 F.8 | Pending | Use [targeted feedback](https://www.greptile.com/docs/code-review/training-the-learning-system) on confirmed findings such as the three migration errors. No reactions or comments were sent. |
@@ -395,9 +395,11 @@ configuration through the service does not indicate deployment.
 
 ## Kept research notes
 
-The driver report informed the server boundary, explicit steering observations,
+The [driver report](../sweet-api-framework/KERNEL_NETWORK_DRIVER_RESEARCH.md)
+informed the server boundary, explicit steering observations,
 failure reporting and per-profile measurement plan. Proposed driver tiers stay
-outside release scope. For the data structures report, use the
+outside release scope. For the
+[data structures report](../sweet-api-framework/HIGH_PERFORMANCE_DATA_STRUCTURES_RESEARCH.md), use the
 [simulation schedule](../../.kiro/specs/sweet-simulation/requirements.md) for
 model comparisons. Swiss tables, Eytzinger indexes and loser-tree merging remain
 measurement candidates. No new log store, probabilistic membership dependency or

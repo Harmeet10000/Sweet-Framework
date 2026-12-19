@@ -12,7 +12,7 @@ repository root.
 
 ```sh
 ./scripts/install-deps.sh
-pixi run --locked mojo run -I src examples/week2-http-server/main.mojo
+pixi run --locked mojo run -I src examples/http-server/main.mojo
 ```
 
 In another terminal, run `curl -i http://127.0.0.1:8000/`. Look for a 200
@@ -23,6 +23,7 @@ holds implementation and release pending evidence for the required Mojo APIs.
 
 ## Explore Sweet
 
+- [Example inventory](examples/README.md) separates bootstrap programs from sketches and placeholders.
 - [Getting started](docs/getting-started.md) covers the server, CLI and transport examples.
 - [Supported environments](docs/supported-environments.md) explains the platform and compiler lock.
 - [Specification index](.kiro/specs/README.md) identifies the owner of each behavior.

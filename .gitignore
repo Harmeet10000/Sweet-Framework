@@ -24,3 +24,7 @@ Thumbs.db
 /vendor/llhttp/
 /vendor/yyjson/
 /vendor/c-ares/
+
+# Local research downloads and agent continuation state
+/.firecrawl/
+/.omo/run-continuation/

@@ -192,6 +192,11 @@ IR, validator and ORM. None requires a second policy catalog.
 
 ## Research and tooling
 
+Skills, agent prompts and reviewer instructions are tooling. If a suggestion
+conflicts with a live contract, follow its owning package and flag the
+disagreement. A cached crawl, an example or a successful tool invocation
+cannot amend a requirement or waive S1.
+
 > **Finalized · 2026-12-19 · Decisions 11 and 12**
 >
 > Use OKF as an external secondary source. An unpinned bundle serves discovery

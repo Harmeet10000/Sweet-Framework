@@ -185,8 +185,8 @@ def fingerprint():
     for folder in [
         "src",
         "verification",
-        "examples/week2-http-server",
-        "examples/week2-tcp-server",
+        "examples/http-server",
+        "examples/tcp-echo-server",
         "tools/sweet",
         "tools/transport",
         ".github/workflows",

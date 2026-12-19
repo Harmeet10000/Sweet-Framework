@@ -10,8 +10,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 MOJO = ["pixi", "run", "--locked", "mojo"]
 TARGETS = (
-    "examples/week2-http-server/main.mojo",
-    "examples/week2-tcp-server/main.mojo",
+    "examples/http-server/main.mojo",
+    "examples/tcp-echo-server/main.mojo",
     "tools/transport/main.mojo",
     "tools/sweet/cli.mojo",
     ".kiro/specs/experiments/endpoint.mojo",

@@ -69,8 +69,8 @@ def main():
             "src",
             "tools/sweet",
             "tools/transport",
-            "examples/week2-http-server",
-            "examples/week2-tcp-server",
+            "examples/http-server",
+            "examples/tcp-echo-server",
         ):
             shutil.copytree(ROOT / relative, work / relative)
         (work / "baseline.mojo").write_text('def main():\n    print("baseline")\n')
@@ -95,8 +95,8 @@ def main():
         observed = observed_loads(work / "baseline", work)
         products = {}
         for name, source in [
-            ("http", "examples/week2-http-server/main.mojo"),
-            ("tcp", "examples/week2-tcp-server/main.mojo"),
+            ("http", "examples/http-server/main.mojo"),
+            ("tcp", "examples/tcp-echo-server/main.mojo"),
             ("cli", "tools/sweet/cli.mojo"),
             ("transport", "tools/transport/main.mojo"),
         ]:

@@ -15,7 +15,17 @@ Do not execute the old checklist as a current plan.
   decision. Implementation and calibration are pending.
 - [The first slice](../.kiro/specs/sweet-api-framework/mojo-stability.md#first-slice-candidate)
   is a design candidate. No implementation, verification or admission follows
-  from this cleanup. Unrelated housekeeping proposals below remain proposals.
+  from this cleanup.
+- E1–E7 are addressed. Local crawler and session data are ignored. The
+  [pull request template](../.github/PULL_REQUEST_TEMPLATE.md) asks for scoped
+  evidence, the [examples](../examples/README.md) have descriptive paths, and
+  [benchmarks](../benchmarks/README.md) documents the remaining script. The
+  comment-only workflow and benchmark files are retired.
+- A8 preserves [both invokable agent versions](../.agents/versions/README.md)
+  for comparison. The old text paths are links to the v1 definitions.
+  C3 and C4 retain the audit and the two reviewed research reports as evidence.
+  The [disposition](research/FINDINGS-DISPOSITION.md) tracks outstanding work
+  and records which ideas were adopted or deferred.
 
 ## Original inventory · written 02:35 Asia/Kolkata
 
