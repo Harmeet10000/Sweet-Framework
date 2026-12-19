@@ -24,7 +24,7 @@ skill `pstack-formal-verification`, and `.opencode/AGENTS.md`.
 3. **N1 purity.** Pure-Mojo runtime/libraries; `vendor/{llhttp,yyjson,c-ares}` are
    out-of-tree differential oracles only, never runtime dependencies (AGENTS.md stack
    snapshot). Any Bun-style "embed the C++ library" step is rejected on sight.
-4. **Mojo 1.2 vocabulary only.** `def`, `(imm)`/`mut`/`var`/`out`/`deinit`/`ref`,
+4. **Pinned Mojo vocabulary only** (the syntax current since Mojo 1.2; the pin is in `pixi.toml`). `def`, `(imm)`/`mut`/`var`/`out`/`deinit`/`ref`,
    `StringSpan`, `Array`, `alloc(Layout)`. No `fn`, `borrowed`/`inout`/`^`/`StringSlice`/
    `InlineArray` in new text (BRIEF rule 5).
 5. **No scope-exit RAII assumption.** Mojo 1.2 ASAP destruction drops locals after last
@@ -39,7 +39,7 @@ skill `pstack-formal-verification`, and `.opencode/AGENTS.md`.
 | Bun tactic | Sweet equivalent | Guardrail |
 |---|---|---|
 | Language-independent TS test suite as oracle | Registered properties + differential oracles: `vendor/llhttp|yyjson|c-ares` reference impls over seeded corpora (pstack skill), spec conformance under `.kiro/specs/` | Oracle must be independent of the artifact under test; corpus + tool versions pinned; claim covers only the compared corpus (pstack anti-patterns) |
-| `PORTING.md` (pattern map) | Per-slice porting/spec map: source pattern → Mojo 1.2 pattern + stability admission + owning spec | Held/unknown patterns block their consumers; no `fn`/pre-1.2 vocabulary |
+| `PORTING.md` (pattern map) | Per-slice porting/spec map: source pattern → pinned-vocabulary Mojo pattern + stability admission + owning spec | Held/unknown patterns block their consumers; no `fn`/pre-1.2 vocabulary |
 | `LIFETIMES.tsv` (field lifetimes) | Ownership map in `sweet-memory` terms: arena/`PendingSlot` parking, generational handles, epochs, escape/copy-out rules | Formalize lifetime class, don't just test instances (pstack bug-class #1: lifetime/ABA) |
 | 3-file trial | Smallest admitted slice or isolated replay fixture; observer outside `src/` (pstack: "Isolated fixture ≠ production evidence") | Trial success authorizes scaling the *loop*, not shipping the slice |
 | 1 implementer + 2 adversarial reviewers (diff-only) | Split-context review of specs/proofs/fixtures; reviewer assumes the claim is wrong | Reviewer gets the artifact + oracle, not the author's rationale; implementer ≠ reviewer |

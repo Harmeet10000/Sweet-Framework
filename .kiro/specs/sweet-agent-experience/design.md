@@ -1,5 +1,7 @@
 # Sweet agent experience architecture
 
+[Architectural review](requirements.md#architectural-review)
+
 Start with the [requirements](requirements.md), [implementation sequence](tasks.md) or
 [reproducible experiments](experiments/README.md). This is a product design. Commands
 beginning with `sweet` describe intended behavior. Only commands in the experiment

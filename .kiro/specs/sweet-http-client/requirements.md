@@ -2,7 +2,7 @@
 
 **Status:** Normative design target; implementation is held by S1 and N1.
 **Scope:** Outbound HTTP client runtime, its offline frozen endpoint descriptors, and diagnostic projections.
-**Authority:** Sweet Constitution v3.2.0; [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md); [Canonical Operation IR](../sweet-api-framework/operation-ir.md); [Request Lifecycle Performance](../sweet-api-framework/request-lifecycle-perf.md); [Sweet Memory](../sweet-memory/design.md); [N1 native migration](../sweet-api-framework/native-migration.md); ratified HTTP transport requirements in [http-client-and-logger-enhancement](../http-client-and-logger-enhancement/requirements.md).
+**Authority:** [Sweet Constitution](../../../sweet/.specify/memory/constitution.md); [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md); [Canonical Operation IR](../sweet-api-framework/operation-ir.md); [Request Lifecycle Performance](../sweet-api-framework/request-lifecycle-perf.md); [Sweet Memory](../sweet-memory/design.md); [N1 native migration](../sweet-api-framework/native-migration.md); the ratified HTTP transport requirements carried forward from the historical [http-client-and-logger-enhancement](../http-client-and-logger-enhancement/requirements.md) and mapped in the traceability table below.
 **Evidence precedence:** Sweet research and established `.kiro/specs/` contracts take precedence over generic defaults. References to Undici, fasthttp, libcurl, Hyper/Reqwest, and Flare are design-study anchors, not runtime dependencies or proof of Sweet performance.
 
 ## 1. Purpose, Scope, and Normative Language
@@ -120,7 +120,7 @@ The stable caller-facing interface is conceptually `request(ClientEndpointSpec, 
   5. The first valid response wins; the client cancels other attempts and applies the response body terminal contract.
   6. Metrics and a wide event record bounded outcome and attempt counts without body or credential values.
 - **Extensions:**
-  - **1a.** Operation is not replay-safe, body was consumed, or an idempotency key lacks a declared server deduplication contract: do not retry or hedge.
+  - **1a.** Refuse both policies if the body cannot be replayed. If the operation lacks replay safety, refuse hedging and allow sequential retry only with a valid key covered by the declared server deduplication contract.
   - **3a.** Retry budget is exhausted or deadline cannot cover backoff plus another attempt: return the original typed failure.
   - **4a.** Candidate shares the same failing connection or bulkhead: do not treat it as an independent hedge.
   - **5a.** A losing request may have been processed upstream: do not claim rollback; report uncertain completion according to the operation contract.
@@ -168,7 +168,7 @@ The stable caller-facing interface is conceptually `request(ClientEndpointSpec, 
 1. WHEN TLS, ALPN, and H2 are admitted, THE client SHALL offer ALPN in the order `["h2", "http/1.1"]` and route exclusively through the negotiated protocol handler.
 2. WHEN H2 is admitted, THE multiplexer SHALL respect peer `SETTINGS_MAX_CONCURRENT_STREAMS` and maintain bounded per-stream and per-connection flow-control state; initial receive-window configuration SHALL be explicit and have a design default of at least 4 MiB where the peer and memory ledger permit.
 3. WHEN an H2 `PUSH_PROMISE` arrives, THE client SHALL send `RST_STREAM(REFUSED_STREAM)`, increment a push-rejection metric, and never surface the pushed response.
-4. WHEN an H2 `GOAWAY` arrives, THE client SHALL retry only streams known to be unprocessed above `last_stream_id`, and only if their operation, body, deadline, and retry budget permit replay.
+4. On GOAWAY stop new streams and apply CLI-08 on another connection. H2 IDs above the final last-stream ID are known unprocessed. In H3 this includes the first rejected ID.
 5. WHEN H3 and H2 fallback are both admitted and a valid `Alt-Svc` entry exists, THE dial coordinator SHALL race eligible QUIC/H3 and TCP/H2 candidates as nonblocking states inside the worker reactor; it SHALL spawn zero threads.
 6. WHEN one secure candidate wins, THE client SHALL immediately pool the winner and cancel/retire every loser; no losing candidate may become visible to waiters or continue application writes after winner commitment.
 7. THE client SHALL cache `Alt-Svc` entries with bounded origin scope and expiry; stale, malformed, or incompatible entries SHALL be ignored without altering the origin identity.
@@ -209,19 +209,20 @@ The stable caller-facing interface is conceptually `request(ClientEndpointSpec, 
 5. WHEN establishing an HTTPS tunnel via HTTP/1.1 `CONNECT`, THE client SHALL reject any `2xx` `CONNECT` response carrying `Content-Length`, `Transfer-Encoding`, or extra bytes buffered past the response header terminator before TLS `ClientHello` as proxy response smuggling (`SW324`), and SHALL NEVER enter TLS or pool the socket on a non-`2xx` `CONNECT` status.
 6. THE cookie jar SHALL implement RFC 6265 domain, path, expiry, secure, and host-only scoping; cookies SHALL be isolated by configured jar and SHALL not cross origin boundaries by accidental pool reuse.
 7. WHERE the optional cache interceptor is enabled, THE client SHALL implement the bounded RFC 9111 freshness, validation, and invalidation contract; cache capacity, entry count, and body bytes SHALL be finite and accounted in `INV-M8`.
-8. THE cache SHALL be opt-in, SHALL not cache an unsafe response by default, and SHALL expose hit, miss, revalidation, eviction, and refusal counters.
+8. THE cache SHALL be opt-in, refuse unsafe responses by default and expose hit, miss, revalidation, eviction and refusal counters. For protected data apply AUTH-19 and TEN-04 on every release. When the client cannot establish current authorization, bypass storage and reuse. Never share an in-flight response across distinct authorization scopes.
 
 ### CLI-08 — Retry, Resilience, and SingleFlight
 
 1. THE client SHALL use an explicit clock and random source for deterministic timeout and retry verification.
 2. WHEN retry is enabled, THE client SHALL use full jitter: `random(0, min(max_delay, base_delay * 2^attempt))`; WHEN a retryable `429` or `503` includes a valid `Retry-After` header, THE client SHALL respect it if `now + retry_after < abs_deadline` and otherwise fail immediately without sleeping or retrying early.
-3. THE client SHALL enforce a per-origin retry budget of at most 20% of original requests in the configured accounting window, with a conservative per-core floor of `1` retry per window so multi-core workers do not amplify retry storms; a retry SHALL consume budget at the origin of its next attempt.
+3. THE client SHALL enforce the [RES-06](../sweet-resilience/requirements.md) per-origin retry budget. Its 20% default ratio has a low-volume floor of one per core per window. This may exceed 20% at low volume. Include every core’s floor in the RES-13 fleet allocation and charge the next attempt to its destination origin. No local allowance overrides an exhausted fleet allocation.
 4. THE client MAY retry idempotent methods only when policy, active waiter, replayable body, remaining absolute deadline, and failure phase permit; by default it SHALL NOT replay after response bytes have been delivered.
-5. THE client MAY retry POST/PATCH only when a caller-supplied `Idempotency-Key` is covered by a declared server deduplication contract; otherwise it SHALL refuse the retry.
+5. THE client MAY retry POST/PATCH only when a caller-supplied `Idempotency-Key` is covered by a declared server deduplication contract; otherwise it SHALL refuse the retry. Reuse the original scoped key and identical request fingerprint. Allow reconnection or failover only within the same enforcing ledger and retention window. Treat `InProgress` as pending, respect the wait budget, and never generate a fresh key to bypass a conflict. Stop automatic replay on mismatch, loss of coverage or `Indeterminate`.
 6. THE client SHALL provide per-origin bulkhead limits, circuit-breaker state, and optional core-local `SingleFlight` coalescing as explicit named policies with bounded state and standing metrics; `AppPlan.freeze()` SHALL reject `SingleFlight` on streaming operations or operations accepting per-caller `Authorization`/`Cookie` inputs, and active `SingleFlight` exchanges SHALL be pool-owned with uniform waiter detachment rather than leader ownership handoff.
 7. WHERE `Hedge(delay_ms)` is configured, THE client SHALL permit it only when the frozen `CanonicalOpIR` declares `replay_safe = True`; the second attempt SHALL use a distinct eligible connection, and the loser SHALL be cancelled and finalized once.
 8. THE circuit breaker SHALL trip per core and distribute state through bounded SPSC messages; it SHALL not add cross-core locks to the request path.
 9. WHEN a request is abandoned or its deadline expires, THE client SHALL stop scheduling retries and hedges and SHALL settle or generation-reject late completions.
+10. Incomplete streams without proof of non-processing are uncertain. Return a typed uncertain outcome unless the frozen operation is explicitly `replay_safe` and all retry guards pass. A deduplication key alone cannot authorize uncertain replay. Never repeat a completed response. Even proven non-processing requires a replayable body, policy authorization, no delivered response bytes, a live waiter, budget and remaining original deadline.
 
 ### CLI-08A — Request and Response Interceptors
 
@@ -246,7 +247,7 @@ The stable caller-facing interface is conceptually `request(ClientEndpointSpec, 
 3. BY DEFAULT (`EgressPolicy::PublicOnly`), THE client SHALL canonicalize IPv4-mapped (`::ffff:0:0/96`), IPv4-compatible, NAT64 (`64:ff9b::/96`), 6to4 (`2002::/16`), and Teredo (`2001:0000::/32`) IPv6 addresses to IPv4 and validate the exact binary peer IP immediately before every `connect()` or QUIC dial (covering initial dials, DNS responses, redirects, and `Alt-Svc`), rejecting unspecified (`0.0.0.0/8`, `::/128`), loopback (`127.0.0.0/8`, `::1/128`), RFC 1918 private (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), CGNAT (`100.64.0.0/10`), link-local and cloud metadata (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254/128`), unique-local (`fc00::/7`), and multicast/reserved (`224.0.0.0/4`, `240.0.0.0/4`, `ff00::/8`) ranges with `EgressBlocked` (`SW323`) unless explicitly permitted by the operation's frozen `AllowInternal` CIDR list.
 4. THE client SHALL validate certificates, peer identity (including original-origin SAN verification for `Alt-Svc`), and TLS policy when HTTPS is enabled; missing TLS capability SHALL be reported as `SW302`, never replaced by cleartext or an external implementation.
 5. THE client SHALL apply bounded `Cookie`, `Authorization`, proxy, redirect, DNS, decompression, and cache state; secrets and body bytes SHALL not appear in ordinary diagnostics.
-6. THE client SHALL integrate `SW401` (ephemeral-port exhaustion), `SW402` (zombie idle connection), and `SW406` (unsafe retry without idempotency key) with bounded evidence; `SW403` may report H2 flow-control starvation where H2 is admitted.
+6. THE client SHALL integrate `SW401` (ephemeral-port exhaustion), `SW402` (zombie idle connection), and `SW406` (unsafe replay even when a key is present) with bounded evidence; `SW403` may report H2 flow-control starvation where H2 is admitted.
 7. WHEN an unsupported configured feature is selected, THE client SHALL return `SW302` with feature, target, configuration path or operation ID, and the relevant capability hold.
 8. THE client SHALL distinguish `Fail(E)` from cancellation/defect `Abort`; retries or interceptors SHALL not swallow `Abort`.
 
@@ -275,7 +276,7 @@ The stable caller-facing interface is conceptually `request(ClientEndpointSpec, 
 - **CLI-I1 — Origin isolation:** Every pooled connection and cache/Alt-Svc entry is scoped to the complete registered origin identity.
 - **CLI-I2 — Body terminality:** Every response body has one terminal disposition; no incomplete H1 response is pooled.
 - **CLI-I3 — Deadline monotonicity:** Every nested phase and retry uses a deadline no later than its parent absolute deadline.
-- **CLI-I4 — Replay proof:** Retry and hedge require explicit replay safety, replayable input, an active waiter, budget, and time.
+- **CLI-I4 — Replay proof:** Retry and hedge require replayable input, an active waiter, budget, time and the corresponding [RES-05 gate](../sweet-resilience/requirements.md). Apply the additional POST/PATCH key requirement above.
 - **CLI-I5 — Capability honesty:** Held or unsupported features fail explicitly before use; no silent downgrade or foreign fallback.
 - **CLI-I6 — Boundedness:** Every queue, body, cache, stream table, retry state, decompression stage, and dial candidate has a hard configured bound.
 - **CLI-I7 — Single completion:** Success, error, timeout, cancellation, peer reset, and shutdown converge on one exactly-once resource cleanup path.
@@ -297,7 +298,7 @@ The stable caller-facing interface is conceptually `request(ClientEndpointSpec, 
 
 | Evidence | Design use | Trace |
 |---|---|---|
-| Sweet Constitution v3.2.0, Principles I–IX and XIV | Verified vocabulary, S1, memory law, variance gate, N1, explicit knobs, evidence, AX | CLI-01..12; design §§4–10 |
+| [Sweet Constitution](../../../sweet/.specify/memory/constitution.md), Principles I–IX and XIV | Verified vocabulary, S1, memory law, variance gate, N1, explicit knobs, evidence, AX | CLI-01..12; design §§4–10 |
 | [Historical HTTP client requirements](../http-client-and-logger-enhancement/requirements.md), Req 1–9, 16, 18, 19, 21, 23, 25 | Ratified pool, pipeline, H2, streaming, timeout, DNS, retry, interface, benchmark, lifecycle, concurrency, property, integration, and memory obligations | CLI-02..11 |
 | [N1 native migration](../sweet-api-framework/native-migration.md) | Pure-Mojo DNS/reactor, nonblocking I/O, explicit unsupported capabilities, no foreign runtime dependency | CLI-04, CLI-06, CLI-10; design §9 |
 | [Canonical Operation IR](../sweet-api-framework/operation-ir.md), §§3.3–3.4.1, 4, 6–9 | Typed operation metadata, effects, replay safety, budgets, S1 hold, `SW302` | CLI-01, CLI-08, CLI-12 |
@@ -310,3 +311,21 @@ The stable caller-facing interface is conceptually `request(ClientEndpointSpec, 
 | [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html), [RFC 9112](https://www.rfc-editor.org/rfc/rfc9112.html), [RFC 2308](https://www.rfc-editor.org/rfc/rfc2308.html), [RFC 5452](https://www.rfc-editor.org/rfc/rfc5452.html), [RFC 4291](https://www.rfc-editor.org/rfc/rfc4291.html), [RFC 6890](https://www.rfc-editor.org/rfc/rfc6890.html) | HTTP semantics/proxy `CONNECT`/strict framing, DNS negative caching/correlation, IPv4-mapped IPv6 canonicalization, and special-purpose CIDR egress blocking | CLI-03, CLI-06, CLI-07, CLI-08, CLI-10 |
 
 No performance result is asserted by this specification. Any later `[measured]` claim must identify commit, toolchain, hardware, workload, protocol semantics, run count, variance, tail percentiles, allocations, and memory.
+
+## Architectural review
+
+### Response disposition (CLI-02, CLI-03, CLI-04, CLI-05)
+
+- **Identity** — A sent H1 exchange keeps its FIFO position through informational responses. A multiplexed exchange keeps its connection and stream ID.
+- **Authority** — Abandonment stops consumer delivery. The pool checks framing and drain limits before permitting reuse.
+- **Ownership** — The caller holds the body handle. Discard returns cleanup responsibility to the owning reactor.
+- **Lifetime** — Keep a cancelled H1 position until final drain or close. Reset an abandoned H2/H3 stream independently. Release buffers only after outstanding reads and writes retire.
+- **Evidence (hypothetical)** — Cancel the FIFO head after a 103 response and the next caller receives the cancelled request's 200 body.
+
+### Shared calls and attempts (CLI-06, CLI-08, CLI-I10)
+
+- **Identity** — A coalesced exchange survives its first waiter's departure. Each waiter and each competing attempt has a separate terminal outcome.
+- **Authority** — Exclude streaming and per-caller credentials at freeze. Recheck deadline, cancellation, replay permission and budget before launching another attempt. Deliver only to attached waiters.
+- **Ownership** — The pool owns the exchange and detaches each waiter independently. Winning an attempt transfers result delivery while the pool cleans up losers.
+- **Lifetime** — A winner ends competition. Drain or reset losers and settle waiter references before reclaiming shared storage. Reject stale completions against the slot generation.
+- **Evidence (hypothetical)** — The first waiter times out while a second remains eligible and the pool cancels the second caller's response.

@@ -1,5 +1,7 @@
 # Design Document: Sweet Scheduler
 
+[Architectural review](requirements.md#architectural-review)
+
 **Recorded SP-2 decision.** Under [S1](../sweet-api-framework/mojo-stability.md),
 parse cron once at startup into normalized bitsets and reject invalid expressions before admission.
 This selects the documented baseline for design. Compile-time alternatives and
@@ -91,7 +93,7 @@ sequenceDiagram
         J->>J: overrun_total += 1; apply Skip or latch PENDING_MISFIRE
         J->>W: re-arm next_fire(after = now)
     else is_leader && in_flight < max_instances (Inline)
-        J->>J: in_flight += 1 (explicit Mojo 1.2 try/finally across Ok|Fail|Abort; never implicit-drop RAII)
+        J->>J: in_flight += 1 (explicit Mojo try/finally across Ok|Fail|Abort; never implicit-drop RAII)
         J->>W: re-arm next_fire; invoke handler with deadline token
     else is_leader && in_flight < max_instances (Enqueue)
         J->>B: try_enqueue durable task (occurrence key)
@@ -108,7 +110,7 @@ sequenceDiagram
 struct TimerWheel:                     # 4-level flat hashed wheel, Varghese-Lauck / Kafka shape
     var tick_ms: UInt32                # default 1
     var active_levels: UInt8           # bitmask over MAX_WHEEL_LEVELS = 4 (span 2^44 ms ≈ 557.8 yr)
-    var levels: InlineArray[WheelLevel, 4] # 2048 bucket heads + SIMD[UInt64, 32] bitmap per level
+    var levels: Array[WheelLevel, 4] # 2048 bucket heads + SIMD[UInt64, 32] bitmap per level
     var nodes: SlotPool[TimerNode]     # pre-allocated 32 B intrusive nodes + emergency quota
     var cursor_ms: UInt64              # monotonic ms, rounded to tick (monotonically non-decreasing)
 
@@ -264,6 +266,11 @@ A pause with known history permits at most one catch-up per job. A cold restart 
 
 *For any* `IntervalTrigger` with > 100 instances, initial placement is uniformly full-jittered over `[0, every_ms)` while subsequent deadlines follow `anchor_mono_ms + k * every_ms` (+ optional bounded non-accumulating jitter), exhibiting zero cumulative drift across $10^6$ firings.
 
+Collisions are valid. Include 101 instances on a ten-tick interval and
+a one-tick interval. For a distribution check, predeclare seeds, sample
+count, bins and tolerance against the discrete uniform distribution.
+Check drift independently of initial placement.
+
 **Validates:** Requirements 3.2, 7.1–7.2
 
 ### Property 6: Core-Local Confinement & SPSC Command Routing
@@ -295,6 +302,23 @@ For N ≥ 2 schedulers sharing PostgreSQL: (a) transaction-mode poolers changing
 *For any* inline or enqueued job exiting with `Outcome::Ok`, `Outcome::Fail`, or `Outcome::Abort`, `in_flight` returns to `0` (`Pause` during `in_flight > 0` remains `Paused` on completion), and during Shutdown Steps 1–7 `JobScheduler` dispatches zero new jobs while `TimerWheel` continues expiring HTTP/task drain deadlines.
 
 **Validates:** Requirements 6.3, 12.2–12.3 (INV-S3, INV-S9)
+
+### Property 11: Cancellation completeness (P-S11)
+
+At freeze enumerate wait sites from operation and consumer tables. Each entry names
+owner, absolute deadline, Abort route, cleanup and shutdown budget. Include timers,
+command rings, enqueue/commit waits, mailboxes, lease renewal, leader freshness and
+parked continuations. Reject an unbounded or unreachable wait. At each site cancel
+before registration, while blocked and racing completion. Within the budget the waiter
+must terminate once, with no permit leak, stale callback or resumed business effect.
+Keep a detached completion owner until the underlying resource is safe to retire.
+
+### Calendar arithmetic
+
+Compute civil weekdays when selecting the next firing, outside the per-tick loop.
+Use an independent calendar reference for leap years, century boundaries and
+pre-epoch dates. Consider unsigned multiply-shift only after bounding the date range,
+establishing equivalence and measuring improvement. Retain the simpler path otherwise.
 
 ## Non-Goals
 
@@ -356,7 +380,7 @@ Explicitly avoids both Flare's `List[UInt64]` per-tick heap-copy trap and 40-byt
 ### 4. Formal Orthogonal Job Execution FSM (`JobSlot.state` × `in_flight`)
 
 **Execution & Permit Boundary:**
-- `Inline` mode wraps the single runner callsite in an explicit `try: ... finally:` block (never a non-existent `defer` keyword and never an unused local `__deinit__` RAII struct, which Mojo 1.2 ASAP destruction would drop *before* `handler()` executes) that posts `RunFinished` across `Outcome::Ok | Fail | Abort`.
+- `Inline` mode wraps the single runner callsite in an explicit `try: ... finally:` block (never a non-existent `defer` keyword and never an unused local `__deinit__` RAII struct, which Mojo ASAP destruction would drop *before* `handler()` executes) that posts `RunFinished` across `Outcome::Ok | Fail | Abort`.
 - `Enqueue` mode increments `in_flight` *only after* `Intent_Ring.try_enqueue` succeeds (on ring backpressure, applies misfire policy without leaking `in_flight`). Cross-core `RunFinished` notifications set a **coalescable per-slot atomic completion bitmask** (never dropped by a full SPSC ring) and decrement `in_flight` on **execution receipt** rather than enqueue-commit; external multi-process `sweet worker` concurrency/dedup is enforced in PostgreSQL via `(namespace, job_id, scheduled_utc_ms)`.
 
 | `state` | Event | Guard | Next `state` | Action |

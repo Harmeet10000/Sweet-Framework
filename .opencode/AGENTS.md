@@ -6,7 +6,7 @@ Use the repository docs as the source of truth for how this framework is meant t
 
 ## Stack Snapshot
 
-- Pinned Mojo 1.2.0 (`>=1.2.0,<1.3.0` via `pixi`, pure-Mojo runtime under N1 `SW301`; `vendor/{llhttp,yyjson,c-ares}` are out-of-tree differential oracles only)
+- Locked Mojo 1.3.0 (421b1046), requirement `>=1.3.0,<1.4.0` via `pixi` (pure-Mojo runtime under N1 `SW301`; `vendor/{llhttp,yyjson,c-ares}` are out-of-tree differential oracles only)
 - Thread-per-core server model (`io_uring` Tier-1 / level-triggered `epoll` Tier-0)
 - `CanonicalOpIR` (`OperationSpec` + `SchemaNode`), closed 3-exit `Outcome[A, E]`, 256 B `PendingSlot` detached-arena parking
 - HTTP/1.1, HTTP/2, HTTP/3, routing, guard perimeter, validation, serialization, background tasks, cron, SSE, WebSocket, structured logging
@@ -33,8 +33,8 @@ Use the repository docs as the source of truth for how this framework is meant t
 
 ## Audit Findings
 
-- Live `.mojo` sources use Mojo 1.2 `def` declarations (`fn` was removed and is 0 in `src/`); pre-1.2 fences in historical docs are pseudocode only.
-- Watch Mojo 1.2 ASAP destruction: local `var` bindings drop after last lexical mention rather than lexical scope exit — never rely on unused C++/Rust-style scope-exit RAII guards.
+- Live `.mojo` sources use `def` declarations (`fn` was removed and is 0 in `src/`); pre-1.2 fences in historical docs are pseudocode only.
+- Watch Mojo ASAP destruction: a value can drop after its last use, including uses through references, before scope exit — never rely on unused C++/Rust-style scope-exit RAII guards.
 - Implementation of S1-held specs remains gated on `@stable` API marker verification (`mojo-stability.md`); correctness and honest evidence bounds (`verification/sweet verify --pr`) always come before scope growth.
 
 ## Example Paths

@@ -260,7 +260,7 @@
   },
   {
     "id": "INV-DEADLINE",
-    "owner": "http-client-and-logger-enhancement",
+    "owner": "sweet-http-client",
     "claim": "Retain the upstream deadline on retry",
     "target": "lifecycle",
     "predicate": "Lifecycle.Deadline",
@@ -273,7 +273,7 @@
   },
   {
     "id": "INV-REPLAY",
-    "owner": "http-client-and-logger-enhancement",
+    "owner": "sweet-http-client",
     "claim": "Never retry a consumed one-shot body",
     "target": "lifecycle",
     "predicate": "Lifecycle.Replay",

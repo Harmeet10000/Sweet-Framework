@@ -1,5 +1,7 @@
 # Sweet Validator and Settings port contract
 
+[Architectural review](requirements.md#architectural-review)
+
 [S1](../sweet-api-framework/mojo-stability.md) holds implementation. Model Pydantic
 behavior with explicit records, hook order and field metadata. Preserve host differences.
 Dynamic class creation, runtime reflection and decorator syntax remain deferred.

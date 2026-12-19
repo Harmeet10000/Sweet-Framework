@@ -1,5 +1,7 @@
 # Sweet language service
 
+[Architectural review](requirements.md#architectural-review)
+
 A Mojo service owns an immutable graph snapshot and versioned editor overlays. The CLI
 and editor use the same query library and diagnostic catalog. Start with standard editor
 requests. A future protocol adapter may expose the identical schemas to other clients.

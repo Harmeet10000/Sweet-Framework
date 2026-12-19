@@ -1,5 +1,7 @@
 # One event history for simulation, counterexamples and incidents
 
+[Architectural review](requirements.md#architectural-review)
+
 A history describes external choices and observed transitions for one declared scenario.
 The same handler and state machine run with substitute ports and a manual clock.
 Never grant a recording authority to open a connection or select an executable.

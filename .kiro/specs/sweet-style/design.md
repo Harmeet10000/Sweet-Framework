@@ -1,5 +1,7 @@
 # Sweet Style — design
 
+[Architectural review](requirements.md#architectural-review)
+
 Normative design target; implementation held by S1/N1. Evidence labels
 follow `../formal-verification-methodology/design.md` and are never
 upgraded here.
@@ -90,7 +92,7 @@ under the `SW600..SW699` (`sweet-style`) partition, and `sweet-debugging`
 | SW602 | Line budget (80) exceeded | T1 |
 | SW603 | Import grouping/order violation | T1→T3 |
 | SW604 | Naming convention violation | T1/T4 |
-| SW605 | Deprecated Mojo spelling (new/amended line) | T1 ratchet |
+| SW605 | Compiler-rejected spelling (new/amended line) | T1 for unambiguous tokens, require type context for methods |
 | SW606 | Identifier/catalog discipline breach | spec-link |
 | SW607 | Missing public docstring / unbounded claim | T4→T3 |
 | SW608 | Unowned TODO/FIXME marker | T1 |

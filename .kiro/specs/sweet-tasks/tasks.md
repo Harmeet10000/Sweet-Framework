@@ -1,5 +1,7 @@
 # Implementation Plan: Sweet Tasks
 
+[Architectural review](requirements.md#architectural-review)
+
 **[S1](../sweet-api-framework/mojo-stability.md) · implementation held.** Only design,
 external verification and observation of existing artifacts are active. All Mojo work
 below, including spikes, waits for per-API stable evidence.
@@ -70,8 +72,8 @@ that optional optimization and does not block the design of task 2 onward.
     - _Requirements: 14.1_
   - [ ] 5.3 Implement lease/ack/fail with renewal timer decoupled from the work loop; compare-and-set acquisition; fenced epochs (superseded writes = evidence)
     - _Requirements: 13.3, 13.4_
-  - [ ] 5.4 Implement the idempotency-key unique partial index and duplicate-return semantics
-    - _Requirements: 3.1, 3.2_
+  - [ ] 5.4 Enforce the scoped partial index, preserve the winning intent on duplicate return and commit the effect mapping before dispatch
+    - _Requirements: 3.1–3.4, 13.9–11_
   - [ ] 5.5 Implement the durability dial (`flush: local | replicated | survivable`) with documented failover gap, and the content-hash schema pin with loud replay failure on mismatch
     - _Requirements: 13.5, 13.6_
   - [ ] 5.6 Run the throughput gate (R6 E2): ≥ 2,000 tasks/s/core [est. target] on localhost PG; if fetch cannot hold ≥ 1,000/s/core at p99 < 5 ms, file the DR-28 Redis-promotion trigger
@@ -116,8 +118,8 @@ that optional optimization and does not block the design of task 2 onward.
     - _Requirements: 12.1, 12.2, 12.3_
 
 - [ ]* 10. Final property sweep
-  - Re-run the full property suite (Design Properties 1–9) with fault injection: crash between every envelope state transition, clock skew, batch-size boundaries, and the SP-3 allocation assertion on every dispatch path.
-  - **Validates: Design Properties 1–9**
+  - Re-run the full property suite (Design Properties 1–10) with fault injection: crash between every envelope state transition, clock skew, batch-size boundaries, and the SP-3 allocation assertion on every dispatch path.
+  - **Validates: Design Properties 1–10**
 
 - [ ] 11. Spike: SP-4 mini-WAL durability upgrade (V1.5 upgrade path — sequenced after the SP-1..3 gate phases and the V1 phases; no V1 phase depends on it; R8b §A8b-6 journal discipline) **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28
   - The intent ring writes to ONE pre-allocated, sequentially-appended journal file (bounded segments, single-writer, fencing tokens per A8b-6), replayed on boot; the existing numbering is untouched — this phase is additive
@@ -126,3 +128,11 @@ that optional optimization and does not block the design of task 2 onward.
   - **Acceptance (SP-4, criterion b):** crash-injection property test — `kill -9` between enqueue and durable-tier ack, then replay recovers every committed segment, or the loss is exactly the documented window (extends Design Property 1)
   - **Acceptance (SP-4, criterion c):** journal size grows sub-linearly with task count (R8b measured precedent: WAL 4.1× → RSS 1.22×, A8b-6.1)
   - **Acceptance (SP-4, criterion d):** no regression to the two-tier enqueue contract (`enqueue` async at-most-once / `enqueue_sync` durable) — SP-4 tightens the async tier's window, it does not change the API
+
+## External effects, expiry and queue alarms (Requirements 3, 9.3 and 13.9–11)
+
+- [ ] Race two publishers in one scope, then reuse the same key after completion and in a second tenant. Only the concurrent duplicate shares the original intent. With a fixed effect discriminator, verify each new intent gets a distinct downstream key and never receives the earlier token.
+- [ ] Run [Property 10](design.md#property-10-expiry-during-claim) with independent store and worker clocks. Delay the claim response past the remaining lifetime, then delay only the quota grant. Check the dead-letter reason and zero dispatches. Include a control whose remaining lifetime permits one call.
+
+- [ ] Replay one scoped task across three permitted attempts with a recording provider. Require identical effect keys and reuse of the issued token after restart. Change tenant or effect and require isolation. Lose an ack without downstream deduplication and require reconciliation before another send.
+- [ ] Hold depth constant as poison jobs enter the dead set and older records expire. Require a distinct dead-letter alert. Cross the configured lag, lease and arrival imbalance thresholds independently and compare with a healthy queue of equal depth.

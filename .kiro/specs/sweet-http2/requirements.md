@@ -1,8 +1,8 @@
 # Requirements: Sweet HTTP/2
 
 **Status:** Normative design requirements; Mojo implementation held by S1.
-**Toolchain target:** Mojo `>=1.2.0,<1.3.0`.
-**Authority:** Sweet Constitution v3.2.0; [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md); [Canonical Operation IR](../sweet-api-framework/operation-ir.md); [Execution Model](../sweet-api-framework/execution-model.md); [Sweet Memory](../sweet-memory/design.md).
+**Toolchain target:** Mojo `>=1.3.0,<1.4.0`.
+**Authority:** Sweet Constitution; [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md); [Canonical Operation IR](../sweet-api-framework/operation-ir.md); [Execution Model](../sweet-api-framework/execution-model.md); [Sweet Memory](../sweet-memory/design.md).
 **Scope:** HTTP/2 server and client protocol engines, HPACK, RFC 8441 Extended CONNECT, transport dispatch, Linux TCP/TLS integration, bounded streaming, lifecycle, diagnostics, and performance acceptance.
 
 ## 1. Introduction
@@ -115,7 +115,7 @@ Pure-Mojo TLS 1.3 remains behind `TlsProvider` and is not production-enabled unt
 4. WHEN `RST_STREAM` terminates a request stream, THE runtime SHALL immediately flip that stream's generational `Cancel` to `Abort(PeerClosed)` in its parked `PendingSlot`; sibling stream continuations and their cancellation state SHALL remain unchanged.
 5. THE single-stream writer SHALL reserve 9 bytes of headroom and prepend the HTTP/2 frame header in place when it exclusively owns the output slab.
 6. THE shared multi-stream, SSE, and WebSocket broadcast writer SHALL preserve its immutable shared payload and emit each frame as a two-entry scatter/gather vector `[stack_header_9B, shared_payload_slice]`; it SHALL apply per-connection stream IDs and flow-control chunking without modifying shared headroom. The same payload slab MAY be leased by H1, H2, and H3 serializers concurrently, with each protocol retaining its own framing metadata and lease.
-7. THE writer SHALL coalesce multiple stream frames into a tick-flushed `writev` or `io_uring` submission. When Tier-1 `SEND_ZC` is supported, it MAY use it for DATA payload slabs of at least 4 KiB `[design]`.
+7. THE writer SHALL coalesce multiple stream frames into a tick-flushed `writev` or `io_uring` submission. When Tier-1 `SEND_ZC` is supported, it MAY use it only under the [measured crossover and release rules](../sweet-memory/design.md#zero-copy-boundary-matrix). Treat 4 KiB as a study point.
 8. THE runtime SHALL retain every write slab until its final write completion and, for zero-copy sends, until the corresponding notification retires; no request arena is an I/O target.
 9. THE runtime SHALL account for a transfer as one live charge and for a copy as a second charge before copying; all pool refills and emergency refusal storage SHALL be included in the worker memory ledger.
 
@@ -140,7 +140,7 @@ Pure-Mojo TLS 1.3 remains behind `TlsProvider` and is not production-enabled unt
 2. THE server SHALL wait a configured, bounded grace interval for in-flight dispatch decisions, then send a second GOAWAY with the actual last processed client-initiated stream ID.
 3. THE server SHALL drain eligible active streams for at most `drain_ms`, then cancel remaining stream operations independently, retire connection resources after all borrowers and kernel operations release them, and close the connection.
 4. THE server SHALL make repeated shutdown requests idempotent and SHALL not extend the absolute drain deadline.
-5. WHEN the client receives GOAWAY, THE client SHALL retry only streams above the final `last_stream_id`, which the GOAWAY identifies as unprocessed, within the original deadline and bounded retry policy; it SHALL not automatically replay streams at or below the last processed ID.
+5. Only IDs strictly above the final GOAWAY boundary establish non-processing. For other incomplete streams treat processing as uncertain. Apply [CLI-08](../sweet-http-client/requirements.md) before any retry on a fresh connection.
 6. THE client SHALL preserve operation-level correlation and report a terminal outcome if a stream cannot be safely retried or its deadline expires.
 
 ### Requirement 10: TLS Gate and Platform Capability Reporting
@@ -184,7 +184,7 @@ Pure-Mojo TLS 1.3 remains behind `TlsProvider` and is not production-enabled unt
 1. Every peer-controlled length, count, stream identifier, table update, and queue depth SHALL be checked before growth or copy.
 2. Every connection, stream, table, queue, timer, and work loop SHALL have a hard bound and explicit capacity action.
 3. Linux Tier-1 features SHALL be independently configurable, probed, observable, and disableable without changing sans-I/O behavior.
-4. All design vocabulary SHALL follow Mojo 1.2.0 conventions, including `def`, `mut`, `var`, `out`, `deinit`, `^`, `Pointer`, `StringSpan`, `Span[UInt8]`, `Array`, `length`, and `alloc(Layout[...])`.
+4. All design vocabulary SHALL follow Mojo 1.3.0 conventions, including `def`, `mut`, `var`, `out`, `deinit`, `^`, `Pointer`, `StringSpan`, `Span[UInt8]`, `Array`, `length`, and `alloc(Layout[...])`.
 
 ## 5. Requirement Traceability
 
@@ -204,7 +204,7 @@ Pure-Mojo TLS 1.3 remains behind `TlsProvider` and is not production-enabled unt
 
 ## 6. Evidence & Traceability
 
-- Sweet Constitution v3.2.0: Principle I and S1 (stable marker hold); II (`INV-M1..M8`); III–IV (allocation budgets and variance gate); V (bounded observability); VII–VIII (Mojo-only runtime and protocol-first optimization); IX (evidence precedence); XIV (AX).
+- Sweet Constitution: Principle I and S1 (stable marker hold); II (`INV-M1..M8`); III–IV (allocation budgets and variance gate); V (bounded observability); VII–VIII (Mojo-only runtime and protocol-first optimization); IX (evidence precedence); XIV (AX).
 - Sweet Engineering Philosophy: L2–L4 (one IR, sans-I/O boundary, inert description); L5–L6 (core ownership and detach-before-park); L7–L9 (CPU frontend, kernel boundary, bounded work); L11–L12 (measurement and adversarial protocol validation).
 - Canonical Operation IR: `Unary | ServerStream | Duplex`, capability derivation, stream-isolated cancellation, `SW301`/`SW302`, and S1 implementation hold.
 - Execution Model: nonblocking worker ownership, bounded reads/writes, parser suffix retention, disconnect semantics, response commitment, and shutdown cleanup.
@@ -213,3 +213,21 @@ Pure-Mojo TLS 1.3 remains behind `TlsProvider` and is not production-enabled unt
 - Security source: CVE-2023-44487 (Rapid Reset). The rate limits in this document are design defaults, not claims that one threshold is universally optimal.
 - Flare is a design-study and measurement reference only under ratified DR-02. Pin its exact upstream revision and harness configuration before comparative benchmark claims.
 - No TLA+, Lean, or other formal proof is asserted. The explicit state machines and deterministic byte boundaries are readiness for possible future formal work only.
+
+## Architectural review
+
+### Compression and reset (Requirement 3, Requirement 4, Requirement 7)
+
+- **Identity** — Stream IDs distinguish requests within one connection whose HPACK history spans streams.
+- **Authority** — Reset aborts the matching continuation immediately. Recheck stream state before dispatch while preserving required connection-level decoding.
+- **Ownership** — The connection owns the dynamic table and field-section decoder. The parked request owns only its continuation.
+- **Lifetime** — Discard suppressed fields after required decoding. Keep dynamic entries until HPACK eviction or connection teardown, even after the originating stream ends.
+- **Evidence (hypothetical)** — Reset a stream during a field section and a sibling's valid reference to the newly inserted entry triggers a compression error.
+
+### Output and drain (Requirement 6, Requirement 7, Requirement 9)
+
+- **Identity** — Each DATA range belongs to one stream. A final GOAWAY identifies the last potentially processed stream on that connection.
+- **Authority** — Recheck stream state and both windows before DATA submission. Only IDs strictly above the usable final boundary prove non-processing through GOAWAY.
+- **Ownership** — The connection scheduler charges both windows and retains submitted write slabs for the transport.
+- **Lifetime** — Reset suppresses unsent work. Submitted slabs survive final write completion until any required zero-copy notification also arrives.
+- **Evidence (hypothetical)** — Reset after write completion but before notification lets a sibling overwrite bytes still visible to the kernel.

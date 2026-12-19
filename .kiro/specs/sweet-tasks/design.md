@@ -1,5 +1,7 @@
 # Design Document: Sweet Tasks
 
+[Architectural review](requirements.md#architectural-review)
+
 **Recorded SP-3 decision.** Under [S1](../sweet-api-framework/mojo-stability.md),
 validate the handler registry at startup and freeze dispatch entries before accepting jobs.
 This selects the documented baseline for design. Compile-time alternatives and
@@ -183,7 +185,9 @@ Retry parking uses the sweet-scheduler per-core TimerWheel (the shared substrate
 | task_id | u64 | monotonic per-producer + boot nonce |
 | name_hash | u32 | dispatch key (comptime task table) |
 | state | enum | `queued → running → done \| failed \| dead` |
-| idempotency_key | text, nullable | unique partial index WHERE state ≠ 'done' |
+| publish_scope | bounded bytes | canonical verified tenant and queue namespace, including a distinct single-tenant scope |
+| idempotency_key | text, nullable | unique with publish_scope while present and state differs from `done` |
+| intent_id | durable identifier | assigned once on acceptance, preserved across replay and never recycled for another intent |
 | payload | bytea | envelope header + bytes (version-tagged) |
 | attempt | u16 | incremented per delivery |
 | lease_until | timestamptz | redelivery scan key |
@@ -201,6 +205,7 @@ Retry parking uses the sweet-scheduler per-core TimerWheel (the shared substrate
 | Task row | PostgreSQL | dead-retention expiry (never silent drop) |
 | Completion slot | Worker completion pool | Retire at final broker outcome. Request end only detaches the waiter. Check generation before delivery |
 | Dead-set entry | PostgreSQL | retention window or replay |
+| Scoped effect key, outcome and protected token | Durable effect ledger | replay horizon elapsed and outcome resolved, independent of dead-set retention |
 
 ## Invariants (normative)
 
@@ -234,9 +239,14 @@ Expire a lease with an injected clock. At most one new worker claims the next ge
 
 ### Property 4: Idempotency-Key Dedup
 
-*For any* two enqueues sharing an `idempotency_key` while the first is not `done`, the second returns `Ok(duplicate)` with the first's task id, and exactly one row exists.
+For concurrent submissions with the same non-null publish key in one scope,
+only one active intent wins. Duplicates return its task ID. A different tenant
+or a new acceptance after completion gets a separate intent. Persist the
+downstream key and protected provider token under the intent and effect
+discriminator. Redelivery reuses that mapping, even after restart. Keep it
+through the replay horizon and while any result is uncertain.
 
-**Validates:** Requirement 3.1–3.2
+**Validates:** Requirements 3.1–3.4 and 13.9–11
 
 ### Property 5: Retry Ladder Shape
 
@@ -267,6 +277,16 @@ Expire a lease with an injected clock. At most one new worker claims the next ge
 *For any* 10^6 dispatch lookups through the comptime task table, the allocation-counting harness measures 0 heap allocations, and an unknown `name_hash` returns `Err(TaskError.UnknownTask)` without allocation (SP-3 acceptance criteria; fallback: boot-time registration meets the same property).
 
 **Validates:** Requirement 14 of tasks.md gate; NFP Performance 1 (INV-TK4)
+
+### Property 10: Expiry during claim
+
+With five milliseconds left at the store and eight milliseconds elapsed
+on the worker since it began the claim, the task is already ineligible.
+Repeat at equality and across a quota wait. Each expired attempt records
+`expired_before_dispatch` and issues zero provider calls. On redelivery
+obtain a fresh remaining interval against the original durable expiry.
+
+**Validates:** Requirement 13.10
 
 ## Non-Goals
 

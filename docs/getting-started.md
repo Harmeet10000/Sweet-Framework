@@ -1,6 +1,6 @@
 # Getting started with Sweet
 
-Use Linux x86-64 and Pixi. The repository lockfile supplies Mojo 1.2. Run from the project root.
+Use Linux x86-64 and Pixi. The repository lockfile supplies Mojo 1.3.0 (421b1046), with the `pixi.toml` requirement `>=1.3.0,<1.4.0`. Run from the project root.
 
 ```sh
 ./scripts/install-deps.sh

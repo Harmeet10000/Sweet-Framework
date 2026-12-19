@@ -1,5 +1,7 @@
 # Reviewable semantic migrations
 
+[Architectural review](requirements.md#architectural-review)
+
 A fix plan contains a stable action ID, schema version, intent, exact input digests,
 resolved symbols, edits with old and new ranges, preconditions, expected graph delta,
 verification selectors and rollback data. Untrusted plans are parsed as data.

@@ -1,117 +1,19 @@
 # Security Policy
 
-## Supported Versions
+## Supported versions
 
-We provide security updates for the following versions:
+Sweet has no released stable version. This repository does not currently publish a supported-version schedule or promise security fixes for a particular branch. Consumers should track the repository's current release information and review changes before upgrading.
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 0.x.x   | :white_check_mark: |
+## Reporting a vulnerability
 
-Once Sweet reaches 1.0.0:
+Do not post suspected vulnerabilities in public issues. Use GitHub's private vulnerability reporting feature if it is enabled for this repository. If it is unavailable, contact the repository maintainers through a private channel listed in the repository profile. Do not include secrets or personal data in a report.
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 1.x.x   | :white_check_mark: |
-| < 1.0   | :x:                |
+Include the affected revision or component, impact, reproduction steps, and any safe proof of concept. Allow maintainers time to investigate and coordinate disclosure before publishing details. No response or remediation deadline is currently promised.
 
-## Reporting Security Vulnerabilities
+## Security model and guidance
 
-**Please do not report security vulnerabilities through public GitHub issues.**
+For a new boundary, use the [threat model template](sweet/.specify/README.md#threat-model-template) in its owning specification.
 
-If you discover a security vulnerability in Sweet, please report it privately:
+Sweet is a systems framework. Applications remain responsible for deployment configuration, authentication and authorization policy, TLS termination, secret storage, and resource budgets. Treat network input, plugin or middleware code, configuration, and serialized data as untrusted.
 
-### How to Report
-
-1. **Email:** security@sweet-framework.dev (preferred)
-2. **GitHub Security Advisory:** Use the "Report a vulnerability" button in the Security tab
-
-### What to Include
-
-- **Description** of the vulnerability
-- **Steps to reproduce** (if applicable)
-- **Potential impact** and severity assessment
-- **Affected versions**
-- **Suggested fix** (if available)
-- **Your contact information** for follow-up
-
-### Response Timeline
-
-- **Acknowledgment:** Within 48 hours
-- **Initial assessment:** Within 5 business days
-- **Status updates:** Every 7 days until resolved
-- **Fix timeline:** Depends on severity (critical: <7 days, high: <30 days)
-
-### Disclosure Policy
-
-- We will work with you to understand and resolve the issue
-- We request that you do not publicly disclose the vulnerability until we've released a fix
-- We will credit you in the security advisory (unless you prefer to remain anonymous)
-- We may request a CVE for significant vulnerabilities
-
-## Security Considerations
-
-Sweet is designed with security in mind. Here are key security features and considerations:
-
-### Built-in Security Features
-
-#### Input Validation
-- **Maximum header size:** 8KB (configurable)
-- **Maximum body size:** 10MB (configurable)
-- **Maximum path length:** 2KB
-- **Maximum query string:** 4KB
-- **Maximum header count:** 100
-- **UTF-8 validation:** All string inputs validated
-- **Bounds checking:** All buffer accesses checked
-
-#### Memory Safety
-- **Arena allocator:** Prevents buffer overflows
-- **Zero-copy parsing:** Reduces attack surface
-- **Automatic cleanup:** Memory freed after each request
-- **No use-after-free:** Mojo's ownership system
-
-#### Network Security
-- **Rate limiting:** Built-in middleware support
-- **CORS:** Configurable cross-origin policies
-- **WebSocket security:** Origin validation, frame size limits
-- **SSE security:** Connection limits, keep-alive monitoring
-
-## Security Best Practices for Users
-
-1. **Keep Sweet Updated**: Regularly update to the latest version
-2. **Use HTTPS**: Always use HTTPS in production
-3. **Validate Input**: Implement comprehensive input validation
-4. **Rate Limiting**: Enable rate limiting on public endpoints
-5. **Authentication**: Implement strong authentication mechanisms
-6. **Secrets Management**: Never commit secrets to version control
-7. **Monitoring**: Set up proper logging and monitoring
-8. **Testing**: Include security testing in your CI/CD pipeline
-
-## Supported Versions
-
-Security updates are provided for:
-
-- Current major version (all minor versions)
-- Previous major version (critical fixes only)
-
-## Security Advisories
-
-Security advisories will be published on:
-
-- GitHub Security Advisories
-- Project website
-- Mailing list (when established)
-
-## Compliance
-
-Sweet aims to follow security best practices and standards:
-
-- OWASP Top 10
-- CWE/SANS Top 25
-- NIST Cybersecurity Framework
-
-## Contact
-
-For security-related inquiries, contact: security@sweet-framework.dev
-
-Thank you for helping keep Sweet secure!
+For deployments, keep dependencies and the compiler toolchain aligned with the repository's documented environment; validate and bound inputs at trust boundaries; enforce request, connection, and concurrency limits appropriate to the service; configure TLS and authentication explicitly; avoid logging secrets; and review parser, allocator, and asynchronous buffer-lifetime changes carefully. Do not rely on a feature being present merely because a design document describes it: verify the implementation and deployment configuration in use.

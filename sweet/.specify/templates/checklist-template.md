@@ -78,6 +78,16 @@
 - [ ] CHK021 Are checks reproducible offline, proposed edits revision-bound and traces redacted with external effects isolated?
 - [ ] CHK022 Are correctness, context, time, edits, runtime cost and missing evidence reported per `.kiro/specs/sweet-agent-experience/agent-evaluations.md`?
 
+## Architectural review
+
+- [ ] CHK023 Does each significant contract answer identity, authority, ownership, lifetime and evidence, with a reason for any inapplicable dimension?
+- [ ] CHK024 Does each contract identify an observable counterexample and separate planned checks from actual results?
+
+## Requirement language
+
+- [ ] CHK025 Is the EARS+ or RFC-style choice clear for each section, with one authoritative statement per obligation?
+- [ ] CHK026 Do EARS+ criteria name a responsible actor and observable response under the relevant conditions? Do RFC-style sections define uppercase BCP 14 keywords and explain exceptions and optional behavior?
+
 ## Notes
 
 - Check items off as completed: `[x]`

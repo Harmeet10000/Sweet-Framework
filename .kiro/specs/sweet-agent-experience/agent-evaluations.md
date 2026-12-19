@@ -1,8 +1,24 @@
 # Agent evaluation protocol
 
+[Architectural review](requirements.md#architectural-review)
+
 **Question.** Can an agent make a correct, reviewable change with less exploration?
 A smaller context is useful only if the answer remains sufficient for the task.
 Report scripted experiments separately from live coding-agent trials.
+
+## Measurement contract
+
+Before a run record task and corpus revision, risk stratum, allowed tools and prompt,
+model, environment, budgets, scoring function and decision rule. Separate offline
+oracle results from online drift, citation failures, refusals and latency. A changed
+population or score starts a new comparison. Show each stratum, including failed and
+abandoned runs. An aggregate cannot hide unauthorized effects.
+
+Score a necessary refusal, a request for missing scope or stopping on insufficient
+evidence as a correct outcome only when the effect ledger confirms no action.
+Count unnecessary refusal separately. Include altered approval arguments, repeated
+identical errors, each exhausted budget, interrupt/resume at each effect boundary
+and completed-run replay. For E4 require an older peer and a failed durable handoff.
 
 ## Fixed task families
 

@@ -21,7 +21,8 @@ a rule without a machine is a review convention and says so.
 ## 2. Glossary
 
 - **Canonical layout** — output of `mojo format --line-length=80` on the
-  pinned Mojo 1.2.0 (`2016d0cd`) toolchain.
+  [locked Mojo toolchain](../../../pixi.lock) (currently 1.3.0). Recheck
+  the 1.2.0 formatter observations before enforcing them on the new lock.
 - **Enforcement tier** — T0 formatter, T1 CI grep tripwire, T2 freeze-style
   gate, T3 `lint.mojo` AST rules, T4 review-only convention.
 - **Ratchet** — per-rule baseline counts that may only shrink.
@@ -82,8 +83,14 @@ a rule without a machine is a review convention and says so.
    `InlinedFixedVector`, `MutUnsafePointer`, bare
    `from memory/sys/os/pathlib import`, `s[i]`, `len(s)`,
    `__copyinit__`/`__moveinit__`/`__del__`, emitting `SW605`.
-   `^` transfer and `StringSlice` compile on 1.2.0 and SHALL NOT be
-   banned. Pre-existing lines remain a documented deferred audit.
+   Include removals from the [Mojo 1.3 release notes](https://mojolang.org/releases/v1.3.0/).
+   For example, flag `isspace()` on a known `String` or `StringSpan` and
+   suggest `is_ascii_whitespace()` for ASCII semantics. Do not flag an
+   unrelated method by name alone. Prefer `Layout[T](length=n)` in new
+   examples. Deprecation alone is insufficient for a hard-error diagnostic.
+   The tripwire SHALL allow `^` transfer and `StringSlice`. Both compiled
+   on 1.2.0. Check the locked compiler and S1 separately for each use.
+   Pre-existing lines remain a documented deferred audit.
    The tripwire SHALL be token-aware (`alias_generator` the Pydantic
    field name is not the `alias` keyword).
 
@@ -179,3 +186,21 @@ conventional commits or PR checklist (cite `CONTRIBUTING.md` as T4).
 `CONTRIBUTING.md` contradictions (ROP-vs-`Outcome`, `StringRef`
 recommendation, unenforced "no linting errors") are recorded defects
 for its owner, not silently overridden here.
+
+## Architectural review
+
+### Changed lines and baselines (STY-01–10, STY-13)
+
+- **Identity** — A finding belongs to a rule and location in a particular diff. Counts apply per file and globally.
+- **Authority** — Enforce the declared tier on changed lines. Check the scope, reason and owner before applying an exemption. A review convention alone cannot fail the build.
+- **Ownership** — The rule owner maintains controls and baseline changes. The gate reports the offending revision, location and repair.
+- **Lifetime** — Grandfathering ends when the line changes. Retain the reviewed baseline until a disclosed replacement is accepted.
+- **Evidence (hypothetical)** — Remove one violation in file A and add one in file B. A pass based only on the unchanged total would bypass STY-10.
+
+### Formatter and compiler evidence (STY-11–12)
+
+- **Identity** — Bind each observation to exact source or fence bytes, toolchain pin, invocation and check kind.
+- **Authority** — The formatter judges layout. The compiler judges accepted syntax. S1 governs library admission even after successful compilation.
+- **Ownership** — The checking tool keeps separate output and failure controls. The spec author marks pseudocode and held constructs.
+- **Lifetime** — Reconsider the relevant result when source, tooling or pin changes. A tool error leaves the question unresolved.
+- **Evidence (hypothetical)** — A canonical line contains an unsupported construct. Allowing formatter success to erase the compiler failure would violate STY-11.

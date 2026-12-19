@@ -1,8 +1,10 @@
 # Design: Sweet HTTP/2
 
+[Architectural review](requirements.md#architectural-review)
+
 **Status:** Normative architecture design; implementation held by S1.
-**Toolchain target:** Mojo `>=1.2.0,<1.3.0`.
-**Authority:** Sweet Constitution v3.2.0; [Requirements](requirements.md); [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md); [Canonical Operation IR](../sweet-api-framework/operation-ir.md); [Execution Model](../sweet-api-framework/execution-model.md); [Sweet Memory](../sweet-memory/design.md).
+**Toolchain target:** Mojo `>=1.3.0,<1.4.0`.
+**Authority:** Sweet Constitution; [Requirements](requirements.md); [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md); [Canonical Operation IR](../sweet-api-framework/operation-ir.md); [Execution Model](../sweet-api-framework/execution-model.md); [Sweet Memory](../sweet-memory/design.md).
 **Protocol scope:** RFC 9113, RFC 7541 HPACK, RFC 8441 Extended CONNECT.
 
 ## 1. Overview
@@ -85,7 +87,7 @@ EOF is applied after all available bytes have been offered, including any retain
 |---|---|---|---|---|
 | `AwaitServerSettings` | Server preface and initial settings | Peer setting snapshot and ACK state | Emit client preface and SETTINGS, with push disabled | Invalid preface/settings terminate connection |
 | `Open` | Frames, response headers, DATA and stream resets | Stream correlation, HPACK, credits | Deliver complete events, emit fair writes and control ACKs | Stream-local errors remain isolated |
-| `GoAway` | GOAWAY and active responses | Last accepted stream ID and retry eligibility | Retry only unprocessed streams within deadline/policy | No replay for uncertain or already processed streams |
+| `GoAway` | GOAWAY and active responses | Last accepted stream ID and retry eligibility | Classify per CLI-08 | Uncertain requires replay_safe, never repeat completed streams |
 | `Closing` | Close-only input | Connection generation and outstanding buffers | Retire resources after leases complete | Late events are discarded by generation check |
 
 ### 3.4 Frame parser
@@ -254,7 +256,7 @@ At request-header completion the runtime reserves stream slot and request/reply 
 
 One immutable broadcast payload slab may be leased by H1, H2, and H3 serializers concurrently; each protocol owns only its framing metadata and lease, never mutates shared payload bytes, and returns its lease after its own final write completion. For an exclusively owned H2 payload slab, the serializer reserves nine bytes of headroom and writes the frame header in place. For a shared H2 payload, it creates a per-connection nine-byte header on the current stack/write descriptor and submits two vectors: header and the bounded payload slice. Each connection independently selects `stream_id`, DATA chunk length, and window debit. Shared payload bytes and headroom are never mutated.
 
-The per-turn frame list is bounded and coalesced into a tick-flushed `writev` or a bounded `io_uring` submission. `SEND_ZC` is eligible only for DATA slabs at least 4 KiB `[design]` and only when completion/notification ownership is tracked. If the platform cannot keep a stack header alive for an async submission, the header is copied into an owned submission descriptor before enqueue.
+The per-turn frame list is bounded and coalesced into a tick-flushed `writev` or a bounded `io_uring` submission. `SEND_ZC` is subject to the [memory crossover gate](../sweet-memory/design.md#zero-copy-boundary-matrix) and eligible only when completion/notification ownership is tracked. If the platform cannot keep a stack header alive for an async submission, the header is copied into an owned submission descriptor before enqueue.
 
 ### 10.3 Arena detachment and cancellation
 
@@ -301,7 +303,7 @@ Shutdown is an absolute-deadline sequence:
 3. Send a second GOAWAY with the actual last processed client-initiated stream ID.
 4. Drain active eligible streams until `drain_ms`; then cancel outstanding stream work independently, retain any I/O buffers until terminal notification, and close.
 
-The first GOAWAY gives peers a race-free signal that shutdown started; the second communicates the final processing boundary. Both phases are idempotent and share one absolute shutdown deadline. A client may retry only streams above the final ID that were not processed, within the original deadline and retry budget. It does not replay a stream whose processing status is uncertain.
+The first GOAWAY gives peers a race-free signal that shutdown started; the second communicates the final processing boundary. Both phases are idempotent and share one absolute shutdown deadline. IDs above the final boundary establish non-processing. Other incomplete streams require explicit `replay_safe` and all CLI-08 guards before another attempt.
 
 Worker transitions follow [Execution Model](../sweet-api-framework/execution-model.md): bounded nonblocking receive; parse one bounded frame batch; process timers and local continuations fairly; queue writes; advance only by positive send counts; preserve suffixes on would-block; retire only when all views, completions, and slab leases are gone. No waiting operation can retain the request arena.
 
@@ -338,7 +340,7 @@ Measure one variable per comparison. Use the same host, kernel, Mojo pin, client
 
 ## 14. S1 Stability Hold
 
-Constitution S1 applies to the whole implementation, including optional and transitive APIs. The 1.2.0 stable channel alone is insufficient. Before implementation, inventory and verify stable markers for every required Mojo operation, container, trait behavior, pointer/layout API, runtime/library dependency, generated-code dependency, Linux binding, tooling path, and provider call. Review a compatible pin and re-run the inventory on pin changes.
+Constitution S1 applies to the whole implementation, including optional and transitive APIs. A stable compiler release alone is insufficient. Before implementation, inventory and verify stable markers for every required Mojo operation, container, trait behavior, pointer/layout API, runtime/library dependency, generated-code dependency, Linux binding, tooling path, and provider call. Review a compatible pin and re-run the inventory on pin changes.
 
 Until that review is complete, implementation, optimization spikes, and promotion remain held. Preserve this document as architecture only. The pure-Mojo TLS gate independently remains closed until its cryptographic test corpus and constant-time/secret-lifetime reviews pass. In particular, a TLS gate failure is `SW302`, not permission to load a foreign provider. Edge-proxy `h2c` is a separately described deployment capability, not a TLS substitute advertised to public clients.
 
@@ -377,7 +379,7 @@ This design specifies deterministic sans-I/O transitions as readiness for possib
 ## 17. Evidence & Traceability
 
 - [Requirements](requirements.md) defines EARS requirements, defaults, gates, diagnostics, and acceptance targets.
-- [Sweet Constitution v3.2.0](../../../sweet/.specify/memory/constitution.md) governs S1, Mojo vocabulary, ownership, budgets, evidence labels, variance gate, N1, and AX.
+- [Sweet Constitution](../../../sweet/.specify/memory/constitution.md) governs S1, Mojo vocabulary, ownership, budgets, evidence labels, variance gate, N1, and AX.
 - [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md) grounds the sans-I/O boundary, shared IR, shared-nothing ownership, detached arenas, CPU frontend discipline, kernel boundary, and adversarial parser posture.
 - [Canonical Operation IR](../sweet-api-framework/operation-ir.md) owns route, operation, effect, capability, `Outcome`, and verification-obligation truth.
 - [Execution Model](../sweet-api-framework/execution-model.md) owns bounded worker transitions, suffix preservation, send progress, disconnect behavior, and drain cleanup.

@@ -1,7 +1,9 @@
 # Design Document: Sweet Server-Sent Events (`sweet-sse`)
 
-**Status:** Normative architecture specification (Draft pending owner review) · **Toolchain:** Mojo `>=1.2.0,<1.3.0` ([S1](../sweet-api-framework/mojo-stability.md) holds Mojo implementation; [N1](../sweet-api-framework/native-migration.md) requires pure-Mojo runtime and libraries).
-**Authority:** Realizes [sweet-sse/requirements.md](requirements.md) under [Sweet Constitution v3.2.0](../../../sweet/.specify/memory/constitution.md), [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md), [Canonical Operation IR](../sweet-api-framework/operation-ir.md), [Execution Model](../sweet-api-framework/execution-model.md), and [Sweet Memory](../sweet-memory/design.md).
+[Architectural review](requirements.md#architectural-review)
+
+**Status:** Normative architecture specification (Draft pending owner review) · **Toolchain:** Mojo `>=1.3.0,<1.4.0` ([S1](../sweet-api-framework/mojo-stability.md) holds Mojo implementation; [N1](../sweet-api-framework/native-migration.md) requires pure-Mojo runtime and libraries).
+**Authority:** Realizes [sweet-sse/requirements.md](requirements.md) under [Sweet Constitution](../../../sweet/.specify/memory/constitution.md), [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md), [Canonical Operation IR](../sweet-api-framework/operation-ir.md), [Execution Model](../sweet-api-framework/execution-model.md), and [Sweet Memory](../sweet-memory/design.md).
 **Supersession:** Replaces Component 14 in [history/design.md](../sweet-api-framework/history/design.md) (lines 1010–1200).
 
 ---
@@ -42,7 +44,7 @@ The design solves four concrete failure modes common to naive SSE implementation
 
 ## 2. S1 Stability Hold & N1 Pure-Mojo Compliance
 
-- **S1 Hold ([mojo-stability.md](../sweet-api-framework/mojo-stability.md)):** All Mojo source interfaces in §5 are syntax-normative Mojo 1.2.0 design contracts. Implementation, spikes, SIMD kernels, and OS bindings remain **held** until Modular `@stable` markers cover every required stdlib and language API.
+- **S1 Hold ([mojo-stability.md](../sweet-api-framework/mojo-stability.md)):** §5 defines intended interfaces and contracts. The `SseEventView` and `SseClientParser` sketches in §§5.1 and 5.7 are illustrative, not syntax-normative Mojo 1.3.0 contracts: in particular, binding caller-owned spans to their buffer origins and expressing their lifetime constraints remains open. Implementation, spikes, SIMD kernels, and OS bindings remain **held** until Modular `@stable` markers cover every required stdlib and language API.
 - **N1 Pure-Mojo Boundary ([native-migration.md](../sweet-api-framework/native-migration.md)):** All SSE encoding, client parsing, `TopicRegistry`, `ReplayRing`, and framing logic are pure Mojo with zero foreign C/Rust libraries; only reviewed OS interfaces (`epoll`, `io_uring`, `eventfd`, `writev`/`send`) behind `sweet.platform` are used.
 
 ---
@@ -180,9 +182,9 @@ Pure state machine with zero sockets, timers, or heap allocations. Mirrors [exec
 
 ---
 
-## 5. Components and Interfaces (Mojo 1.2.0 Vocabulary)
+## 5. Components and Interfaces (Mojo 1.3.0 Vocabulary)
 
-All interfaces below obey Constitution Principle I (Mojo 1.2.0: `def`, `mut`, `var`, `out`, `deinit`, `^`, `Pointer`, `StringSpan`, `Span[UInt8]`, `Array`, `length`, `alloc(Layout[...])`) and are held from implementation under S1.
+The interface sketches target Constitution Principle I (Mojo 1.3.0: `def`, `mut`, `var`, `out`, `deinit`, `^`, `Pointer`, `StringSpan`, `Span[UInt8]`, `Array`, `length`, `alloc(Layout[...])`) and are held from implementation under S1.
 
 ### 5.1 Configuration, Policy & Event Views
 
@@ -213,7 +215,12 @@ struct SseConfig:
     var simd_scan_enabled: Bool             # Default: True (gated by G-PARSE)
 
 struct SseEventView:
-    # Borrowed views valid only within encode / parse callback epoch (INV-M5)
+    # INV-M5: a view expires at callback return or before the next parser step,
+    # whichever applies first. The illustrative fields borrow bytes from the
+    # caller-owned buffers that supplied them and remain valid only while those
+    # backing buffers remain alive and unmoved. The caller must not reuse or
+    # mutate the viewed ranges while a view is live; copy bytes before retaining
+    # them beyond that interval. Exact Mojo origin-binding syntax is open.
     var id: StringSpan
     var event: StringSpan
     var data: Span[UInt8]
@@ -349,6 +356,11 @@ struct SseParseStep:
     var error_code: UInt8                   # Valid when kind == ERROR
 
 struct SseClientParser:
+    # Illustrative only: these spans refer to caller-owned bounded buffers.
+    # The caller keeps each backing buffer alive and unmoved for the parser's
+    # use, and must not reuse or mutate its ranges while parser state or an
+    # emitted SseEventView can refer to them. Copy bytes before longer retention.
+    # Exact Mojo origin-binding syntax is an open design question.
     var phase: UInt8
     var bom_matched: UInt8
     var pending_cr: Bool
@@ -497,7 +509,7 @@ All measurements obey **Constitution Principle IV**: open-loop load generation, 
 
 ## 14. Evidence & Traceability
 
-- **Internal specifications:** [sweet-sse/requirements.md](requirements.md); [Constitution v3.2.0](../../../sweet/.specify/memory/constitution.md); [philosophy.md](../sweet-api-framework/philosophy.md) (Laws L1–L12); [operation-ir.md](../sweet-api-framework/operation-ir.md) (§3–§8); [execution-model.md](../sweet-api-framework/execution-model.md); [sweet-memory/design.md](../sweet-memory/design.md) (`INV-M1..M8`); [sweet-scheduler/design.md](../sweet-scheduler/design.md) (`TimerWheel`); [sweet-lifecycle/design.md](../sweet-lifecycle/design.md) (3-budget shutdown); [sweet-observability/design.md](../sweet-observability/design.md) (`CoreMetrics`, `CardinalityGuard`, `INV-LOG-1..10`, `T1..T9`); [mojo-stability.md](../sweet-api-framework/mojo-stability.md) (S1); [native-migration.md](../sweet-api-framework/native-migration.md) (N1).
+- **Internal specifications:** [sweet-sse/requirements.md](requirements.md); [Constitution](../../../sweet/.specify/memory/constitution.md); [philosophy.md](../sweet-api-framework/philosophy.md) (Laws L1–L12); [operation-ir.md](../sweet-api-framework/operation-ir.md) (§3–§8); [execution-model.md](../sweet-api-framework/execution-model.md); [sweet-memory/design.md](../sweet-memory/design.md) (`INV-M1..M8`); [sweet-scheduler/design.md](../sweet-scheduler/design.md) (`TimerWheel`); [sweet-lifecycle/design.md](../sweet-lifecycle/design.md) (3-budget shutdown); [sweet-observability/design.md](../sweet-observability/design.md) (`CoreMetrics`, `CardinalityGuard`, `INV-LOG-1..10`, `T1..T9`); [mojo-stability.md](../sweet-api-framework/mojo-stability.md) (S1); [native-migration.md](../sweet-api-framework/native-migration.md) (N1).
 - **Superseded historical artifact:** [history/design.md](../sweet-api-framework/history/design.md) Component 14 (lines 1010–1200).
 - **External primary sources:** WHATWG HTML Living Standard §9.2; RFC 9112 §7.1; RFC 9113 §8.2.2; RFC 9114 §4.2; RFC 9457; Flare design-study reference (DR-02, `docs/research/07-flare-foundation-evaluation.md`, `flare/http/sse.mojo` cross-wire streaming, lone-CR injection defense, and `EPOLLOUT` idle-spin analysis); Elysia 1.4.28/2.0 pull-based streaming backpressure.
 - **Async Header & `ReplayRing` Lifetime Closures (`INV-M4`):** Async `io_uring`/`SEND_ZC` SSE chunks use slot-pinned `HeadroomSlab` headers (never stack headers), and `ReplayRing` entries live in refcounted immutable slabs overwritten **only** when `refcount == 0`.

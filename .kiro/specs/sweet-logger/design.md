@@ -1,8 +1,10 @@
 # Design: Sweet Structured Logger ("Photon v2")
 
-**Status:** Normative architecture target; implementation is held by S1 and N1.
-**Toolchain target:** Mojo `>=1.2.0,<1.3.0`; every required API is independently subject to Constitution Principle I stable-marker admission.
-**Authority:** [Sweet Constitution v3.2.0](../../../sweet/.specify/memory/constitution.md), [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md), [Request Lifecycle Performance](../sweet-api-framework/request-lifecycle-perf.md), [Sweet Memory](../sweet-memory/design.md), [Sweet Observability](../sweet-observability/design.md), [Sweet Debugging](../sweet-debugging/design.md), and [requirements](requirements.md).
+[Architectural review](requirements.md#architectural-review)
+
+**Status:** Draft architecture. Only the [DR-19 defect IDs and order](tasks.md) are finalized. Implementation is held by S1 and N1.
+**Toolchain target:** Mojo `>=1.3.0,<1.4.0`; every required API is independently subject to Constitution Principle I stable-marker admission.
+**Authority:** [Sweet Constitution](../../../sweet/.specify/memory/constitution.md), [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md), [Request Lifecycle Performance](../sweet-api-framework/request-lifecycle-perf.md), [Sweet Memory](../sweet-memory/design.md), [Sweet Observability](../sweet-observability/design.md), [Sweet Debugging](../sweet-debugging/design.md), and [requirements](requirements.md).
 
 ---
 
@@ -29,11 +31,11 @@ Traditional structured loggers (even fast ones like Go's Zap or Node's Pino) sti
 Worker Core 0..N-1 (Hot Path: < 20 ns, 0 allocs, 0 locks, 0 syscalls)
   log.info("order.filled", order_id=id, price=px, api_key=secret_key)
        │
-       ├── 1. Comptime level check (0 instructions if below COMPTIME_MIN_LEVEL)
+       ├── 1. Comptime level check (stripped body, argument evaluation per R5 E2)
        ├── 2. Callsite.interest relaxed load (~0.5 ns if NEVER)
-       ├── 3. Core-local TickWindowSampler (if SOMETIMES, 0 atomics)
+       ├── 3. Core-local sampler if SOMETIMES (ERROR and FATAL bypass)
        ├── 4. Stamp tsc_raw (invariant TSC or vDSO CLOCK_MONOTONIC fallback)
-       └── 5. memcpy non-secret primitives + inline BoundContext -> CoreLogRing
+       └── 5. Stage permitted values after masking + inline BoundContext -> CoreLogRing
               (0 bytes emitted for @secret fields; worker-private BacktraceRing for DEBUG)
                     │
                     ▼  (Cache-line padded 64 B head/tail, 8 B aligned, release store)
@@ -42,7 +44,7 @@ Worker Core 0..N-1 (Hot Path: < 20 ns, 0 allocs, 0 locks, 0 syscalls)
   │   1. Refresh cached_write_pos; compute safe_tsc = now_tsc - grace_tsc   │
   │   2. Streaming N-way min-heap merge (1 head cursor/core, non-stalling)  │
   │   3. Resolve CallsiteId (.rodata) + splice Prebaked / inline Context    │
-  │   4. SIMD escape + "[REDACTED]" from secret_mask + monotonic TSC->UTC   │
+  │   4. SIMD escape + "[REDACTED]" from secret_mask + calibrated UTC       │
   │   5. Release-store read_pos AFTER formatting; writev() 64 KiB to Sinks  │
   └─────────────────────────────────────────────────────────────────────────┘
                     │
@@ -67,9 +69,10 @@ struct CallsiteDescriptor:
     var msg_len: UInt16
     var flags: UInt16               # bit0=backtrace_enabled
     var secret_mask: UInt64         # bit i = 1 => field i omitted by producer & emitted as "[REDACTED]"
-    var module_ptr: UnsafePointer[UInt8]
-    var msg_ptr: UnsafePointer[UInt8]
-    var schema_ptr: UnsafePointer[FieldSchema]  # static field names + primitive type tags
+    var module_ptr: Pointer[UInt8]
+    var msg_ptr: Pointer[UInt8]
+    var schema_ptr: Pointer[FieldSchema]  # static field names + primitive type tags
+    var source_span: SourceSpan     # static file and line, resolved off-core
 ```
 
 Each callsite also has a mutable 1-byte `interest: Atomic[UInt8]` (`0=NEVER, 1=SOMETIMES, 2=ALWAYS`) stored in a cache-friendly static table so dynamic level reloads (`R-LOG-10`) require only a single relaxed load on the worker core.
@@ -116,7 +119,7 @@ Cache Line 1 (64 B, Consumer-owned):
   pad: 32 B
 
 Data Region:
-  buffer: UnsafePointer[UInt8]  # 64 B aligned, allocated once at worker startup
+  buffer: Pointer[UInt8]  # 64 B aligned, allocated once at worker startup
 ```
 
 - **Zero false sharing:** Producer and consumer cursors live on separate 64 B cache lines and use shadow copies (`cached_read_pos` / `cached_write_pos`).
@@ -130,12 +133,21 @@ A naive global `PrebakedContext` slab fails in production when handlers call `lo
 
 ### 3.5 Lock-Free Tick-Window Sampler (Zap Pattern)
 
-Per-core, per-callsite `SamplerSlot` (16 B, zero atomics):
+Tick-window state per core and `(CallsiteId, level)` is a `SamplerSlot` (16 B, zero atomics):
 - `tick_epoch: UInt64` (coarse monotonic millisecond tick from the worker reactor — zero syscalls)
 - `count_in_tick: UInt32`
 - `first_n: UInt16`, `thereafter_m: UInt16`
 
-When `count_in_tick <= first_n`, emit; otherwise emit iff `(count_in_tick - first_n) % thereafter_m == 0`. Guarantees the first `N` occurrences of any error storm are always captured while capping steady-state flood rate.
+For enabled callsites, `ERROR` and `FATAL` bypass every sampler. Other levels may use the tick window, a deterministic rate keyed by the event tuple below, or a random rate using the per-core CSPRNG. In tick-window mode emit the first `first_n` records and then those with `(count_in_tick - first_n) % thereafter_m == 0`. Ring overflow is accounted separately from sampling.
+
+In deterministic mode reserve a separate worker-local `UInt64` counter per
+`(CallsiteId, level)`, initially zero. Use its current value as `attempt_seq`
+and increment it modulo 2⁶⁴ on every eligible attempt, even a discarded one.
+Hash `(CallsiteId, level, core_id, attempt_seq)` with a fixed seed and encoding.
+Keep when the unsigned 64-bit hash falls below `floor(rate × 2⁶⁴)`. Handle
+rates zero and one directly. The same worker assignment and attempt stream
+reproduce the decisions. Message text, clock time and ring pressure never
+select the sample. This counter is independent of the publication sequence.
 
 ### 3.6 Worker-Private `BacktraceRing` (`!Send`, `!Sync`)
 
@@ -148,17 +160,18 @@ When `count_in_tick <= first_n`, emit; otherwise emit iff `(count_in_tick - firs
 ## 4. Off-Core `Flusher` Pipeline
 
 1. **Streaming `N`-Way Merge Without Idle-Core Starvation or Consumer UAF:**
-   - Each core's `CoreLogRing` is already monotonically ordered internally. Rather than copying batches into an unbounded heap or advancing `read_pos` prematurely, the `Flusher` maintains a tiny `N`-element binary min-heap holding **at most one head cursor (`local_peek_pos`) per non-empty core**.
-   - At the start of each flush tick, the `Flusher` snapshots `cached_write_pos` across all `N` rings and sets `safe_tsc = now_tsc - reorder_grace_tsc` (`50 µs` default). Any head record with `tsc_raw <= safe_tsc` (or all records during `flush()` / `Draining`) is popped in global `tsc_raw` order and formatted directly into the 64 KiB sink buffer. Idle cores have no head entry and **never** stall active cores.
+   - Each ring preserves publication order `(core_id, seq)` per [Observability](../sweet-observability/design.md#cross-core-ordering-and-unified-clock-calibration). The ring identifies the core and FIFO position gives the publication sequence. Replayed backtrace records can carry older capture times. Do not repurpose `aux_seq` or sort a ring by timestamp. The `Flusher` maintains a bounded `N`-element binary min-heap holding **at most one head cursor (`local_peek_pos`) per non-empty core**.
+   - At the start of each flush tick, the `Flusher` snapshots `cached_write_pos` across all `N` rings and sets `safe_tsc = now_tsc - reorder_grace_tsc` (`50 µs` default). Pick the smallest `tsc_raw` among eligible heads in the shared clock domain, breaking ties by `(core_id, seq)` (`tsc_raw <= safe_tsc`, or all heads during `flush()` / `Draining`) and format directly into the 64 KiB sink buffer. This is a presentation heuristic without a cross-core chronology guarantee. Idle cores have no head entry and **never** stall active cores.
    - Critically, `atomic_store(ring[i].read_pos, local_peek_pos[i], Ordering.release)` executes **strictly after** records up to `local_peek_pos[i]` have been formatted into the sink buffer, making producer-overwrite UAF structurally impossible.
 2. **Invariant-Checked TSC Calibration & NTP / VM-Migration Immunity:**
+   - Every event-loop tick the worker refreshes `cached_timestamp_ms` from `CLOCK_REALTIME_COARSE` once for coarse wall time (D9). The per-record `tsc_raw` supports calibrated display. Neither clock is a sequence number.
    - At startup, Sweet probes `CPUID.80000007H:EDX.InvariantTSC` (`x86_64`) or `cntvct_el0`/`cntfrq_el0` (`aarch64`) and verifies cross-core sync; if unavailable or skewed, workers transparently stamp vDSO `CLOCK_MONOTONIC` (`~18 ns`, 0 syscalls).
-   - Every 100 ms off-core, the `Flusher` derives the cycle-to-nanosecond **slope** strictly from `CLOCK_MONOTONIC` (immune to backward NTP steps) and anchors the **UTC offset** from `(CLOCK_REALTIME - CLOCK_MONOTONIC)` (re-anchoring immediately if `|delta| > 1 s` after VM live migration or suspend/resume, incrementing `sweet_log_clock_reanchors_total`).
-   - Every emitted timestamp applies a **non-feedback epoch-scoped monotonic floor** clamping `utc_ns = max(calibrated_ns, last_emitted_utc_ns)` **only within `reorder_grace_ns` (`50 µs`)** of the current calibration epoch (incrementing `sweet_log_clock_clamps_total`). On any calibration re-anchor or `|calibrated_ns - last_emitted_utc_ns| > reorder_grace_ns`, the floor resets cleanly to `calibrated_ns` and emits an explicit `clock_jump_ns` marker (preventing a single forward-skewed sample from poisoning all future timestamps), while Hinnant's `DateCache` reuses the `YYYY-MM-DDTHH:MM:SS` prefix across subsecond writes.
+   - Every 100 ms off-core, the `Flusher` updates the shared seqlock `ClockCalibration` table. It derives the cycle-to-nanosecond **slope** strictly from `CLOCK_MONOTONIC` (immune to backward NTP steps) and anchors the **UTC offset** from `(CLOCK_REALTIME - CLOCK_MONOTONIC)` (re-anchoring immediately if `|delta| > 1 s` after VM live migration or suspend/resume, incrementing `sweet_log_clock_reanchors_total`).
+   - Use calibration observations to detect clock changes. On re-anchor, reset the display floor and emit one `clock_jump_ns` for the measured offset change. Within an epoch, clamp small display regressions up to `reorder_grace_ns` (`50 µs`) and increment `sweet_log_clock_clamps_total`. A delayed record outside that window keeps its earlier capture time without changing the floor or producing a clock-jump marker. Backtrace replay never updates calibration. Cache the common UTC date prefix separately.
 3. **SIMD JSON / TTY Escaping & Number Formatting:**
    - Strings are scanned 32 bytes at a time via `SIMD[DType.uint8, 32]` for control bytes, `"`, `\`, non-ASCII validation, and (in TTY mode) ANSI/C1/BiDi injection sequences (§9).
    - Integers use a 2-digit-per-step lookup table (`.rodata` `DIGIT_PAIRS[200]`, zero division in hot loop).
-   - Follows all four Mojo 1.2 rules from [request-lifecycle-perf.md §4](../sweet-api-framework/request-lifecycle-perf.md) (no `List.resize(n, 0)` memset tax, no `String(unsafe_from_utf8=...)` re-validation, `.rodata` spans).
+   - Follows the four performance rules from [request-lifecycle-perf.md §4](../sweet-api-framework/request-lifecycle-perf.md) (no `List.resize(n, 0)` memset tax, no `String(unsafe_from_utf8=...)` re-validation, `.rodata` spans).
 4. **Shared I/O with `WideEvent`:** `WideEvent` slots from [sweet-observability](../sweet-observability/design.md) drain through the same `Flusher` thread and sink pipeline, eliminating redundant background threads and unifying batch `writev()` I/O.
 
 ---
@@ -172,17 +185,17 @@ When `count_in_tick <= first_n`, emit; otherwise emit iff `(count_in_tick - firs
 | `INV-LOG-3` | Every dropped record is counted monotonically and surfaced via a synthetic `log.dropped` event upon recovery. |
 | `INV-LOG-4` | `@secret` fields, `SecretBytes`, and credential-denylist keys in `log.bind`/`contextualize` emit 0 value bytes into worker rings/contexts (`VAL_KIND_REDACTED`) and render as `"[REDACTED]"` across TTY, NDJSON, `SweetBin`, and crash dumps. |
 | `INV-LOG-5` | Every NDJSON output line is valid RFC 8259 UTF-8 JSON terminated by `\n` (with `U+2028`/`U+2029` escaped and invalid UTF-8 replaced by `\ufffd`), even under truncation. |
-| `INV-LOG-6` | `Flusher` streaming k-way merge never stalls on idle cores and clamps `utc_ns` strictly within `reorder_grace_ns` (`50 µs`) per calibration epoch, resetting the floor with a `clock_jump_ns` marker on re-anchor. |
-| `INV-LOG-7` | Graceful shutdown drains all committed SPSC bytes within `shutdown_drain_timeout_ms`. |
+| `INV-LOG-6` | `Flusher` streaming k-way merge never stalls on idle cores and preserves per-core publication order. It clamps `utc_ns` strictly within `reorder_grace_ns` (`50 µs`) per calibration epoch, resetting the floor with a `clock_jump_ns` marker on re-anchor. |
+| `INV-LOG-7` | Graceful shutdown drains until empty or `shutdown_drain_timeout_ms` expires and counts any residual records as dropped. |
 | `INV-LOG-8` | Dynamic keys/values in TTY dev mode never emit raw ESC, C0/C1 controls, `\r`/`\n`, or Unicode BiDi override sequences (`R-LOG-21`). |
-| `INV-LOG-9` | `RotatingFileSink` uses pinned `dir_fd` + `openat(..., O_NOFOLLOW | O_CLOEXEC, 0600)` + `fstat` regular-file verification, and chunked compression never stalls `Flusher` ticks. |
+| `INV-LOG-9` | `RotatingFileSink` uses pinned `dir_fd` + `openat(..., O_NOFOLLOW \| O_CLOEXEC, 0600)` + `fstat` regular-file verification, and chunked compression never stalls `Flusher` ticks. |
 | `INV-LOG-10` | `SweetBin` deserializers enforce 64-bit bounds + mandatory CRC32C with 0 panics, and `SIGSEGV` handlers enforce `crash_latch` + bounds/commit checks without re-faulting. |
 
 Phase 1 S1-exit registration prerequisite: populate `INV-LOG-1..10` in `verification/registry/invariants.json` (currently held; not yet populated in the active S1 registry) mapped to:
 - TLA+ SPSC 8-byte-aligned ring wraparound, post-format `read_pos` release, and drop-accounting model,
 - Differential JSON-escaping + invalid-UTF-8 + TTY ANSI/BiDi injection fuzz suite (100k inputs),
 - Adversarial `SweetBin` fuzz corpus (integer-overflow `payload_len`, `0`-length frames, bit-flipped CRC32C, OOB `callsite_id`),
-- Symlink/FIFO/hardlink rotation attack tests + property tests for `D1–D12`, and
+- Symlink/FIFO/hardlink rotation attack tests + regression tests for `D1–D12` plus Photon checks `P1–P12`, and
 - Benchmark gate comparing synchronous formatting vs. Photon v2 deferred SPSC (`>= 20×`–`100×` worker-core latency reduction `[design]`).
 
 ---
@@ -191,7 +204,15 @@ Phase 1 S1-exit registration prerequisite: populate `INV-LOG-1..10` in `verifica
 
 ### 6.1 Producer Push Protocol (Worker Core — Zero Locks, Zero Syscalls)
 
-**Preconditions enforced at `AppPlan.freeze()`:** `cap = ring_mask + 1` is a power of 2 (`>= 64 KiB`), `max_record_bytes <= (cap - error_reserve_bytes) / 4`, and `40 <= frame_bytes <= max_record_bytes`. Because `aligned` and `cap` are multiples of 8, `w % 8 == 0` is inductive, proving `tail_space == cap || tail_space >= 8` (never `< 4`).
+**Freeze checks.** Require power-of-two `cap = ring_mask + 1` of at least
+64 KiB, a valid reserve smaller than capacity and an eight-byte-aligned
+`max_record_bytes <= (cap - error_reserve_bytes) / 4`.
+
+**Per-record checks.** Sum frame components with checked arithmetic before
+narrowing to the length field. Include the 40-byte header. Reject overflow
+and lengths above the configured maximum per R-LOG-07 before ring admission.
+The following sketch receives a checked length. Aligned writes and capacity
+ensure at least eight tail bytes at each cursor position.
 
 ```text
 function push_frame(ring: CoreLogRing, frame_bytes: UInt32, level: UInt8) -> Bool:
@@ -233,7 +254,7 @@ function flush_tick(rings: Span[CoreLogRing], safe_tsc: UInt64, draining: Bool):
         rings[i].cached_write_pos = atomic_load(rings[i].write_pos, Ordering.acquire)
         advance_past_skip_and_seed_heap(i, rings[i], safe_tsc, draining)
 
-    # 2. Pop globally oldest frame, format directly into out_buf, THEN advance local_peek_pos
+    # 2. Pop earliest eligible head, format directly into out_buf, THEN advance local_peek_pos
     while heap.non_empty() and out_buf.len < max_batch_bytes:
         head = heap.pop_min()                      # (tsc_raw, core_i, frame_offset, aligned_len)
         format_frame_into_out_buf(rings[head.core_i].buffer + head.frame_offset)
@@ -250,7 +271,7 @@ function flush_tick(rings: Span[CoreLogRing], safe_tsc: UInt64, draining: Bool):
 
 ---
 
-## 7. Bit-Exact `SweetBin` v2 Container Format (Hardened Binary Sink)
+## 7. Draft `SweetBin` v2 container format
 
 When operators select `format = "sweetbin"` (for `sweet analyze`, `sweet replay`, or binary log shipping), every new file segment (including post-rotation files) and every reconnected stream begins with a self-contained header + dictionary preamble, followed by mandatory-CRC32C chunks:
 
@@ -269,11 +290,25 @@ Chunk Frame (repeated):
   [0..1)      chunk_type:  0x01=CallsiteDict, 0x02=PrebakedContextDict, 0x03=RecordBatch, 0x04=DropSummary
   [1..4)      reserved:    0 (must be 0; non-zero rejected)
   [4..8)      payload_len: UInt32 LE (MUST satisfy UInt64(payload_len) <= max_chunk_bytes [1 MiB])
-  [8..8+L)    payload:     contiguous 8-B-aligned records (@secret fields contain 0 bytes)
+  [8..8+L)    payload:     records padded to 8-byte strides within each batch (@secret fields contain 0 bytes)
   [8+L..12+L) crc32c:      UInt32 LE over [0..8+L) (chunk header + payload; hardware CRC32C)
 ```
 
-**Total Deserialization Contract (`R-LOG-23`):** Readers widen `payload_len` to `UInt64` before computing `12 + L` (preventing 32-bit wraparound), reject `payload_len > max_chunk_bytes`, verify `crc32c` over `[0..8+L)` *before* parsing `payload`, require `aligned >= 40 && pos + aligned <= L` on every inner record (preventing `0`-length infinite loops), and validate `callsite_id` / `static_ctx_id` + string slice lengths against remaining frame bytes with zero panics.
+**Total Deserialization Contract (`R-LOG-23`):** Decode unaligned file bytes safely. A padded stride cannot guarantee absolute alignment after a four-byte CRC. Readers widen `payload_len` to `UInt64` before computing `12 + L` (preventing 32-bit wraparound), reject `payload_len > max_chunk_bytes`, verify `crc32c` over `[0..8+L)` *before* parsing `payload`, require `aligned >= 40 && pos + aligned <= L` on every inner record (preventing `0`-length infinite loops), and validate `callsite_id` / `static_ctx_id` + string slice lengths against remaining frame bytes with zero panics.
+
+**Offline ordering (draft).** Keep the 40-byte worker header unchanged. SweetBin v2
+preserves batch order only. Readers must report source ordering unavailable for v2,
+including ties and rotations. An exporter requesting recoverable source order requires
+v3 and must refuse v2. The v3 preamble appends a mandatory 16-byte stream incarnation
+ID after the file header, stable across rotation and unique across producer restarts.
+Each v3 RecordBatch entry prefixes its existing aligned frame with a 16-byte little-endian
+envelope (UInt32 core ID, UInt32 reserved zero, UInt64 publication sequence). Both
+prefix and frame are covered by the batch CRC and count toward its payload cap.
+The flusher assigns sequence per source ring on consumption before fan-out, preserving
+it across sink retries and rotating files. Rotate incarnation before sequence reuse.
+Bound the prefix read before parsing the frame and reject unsupported versions or
+nonzero reserved bits. Offline identity is (incarnation, core, sequence). Across cores
+the merge order is observational, never a causal claim.
 
 ---
 
@@ -285,17 +320,27 @@ Chunk Frame (repeated):
 |---|---|---|---|---|
 | `Init` | `Start(rings, sinks)` | `len(rings) > 0 && valid_cfg` | `Running` | Pin optional housekeeping CPU affinity; probe `InvariantTSC` (or select `CLOCK_MONOTONIC` fallback); calibrate slope/offset; write `SweetBin` header + dict preamble if enabled |
 | `Running` | `PollTick / Watermark` | `any_ring_nonempty` | `Running` | Streaming `N`-way merge (`tsc_raw <= safe_tsc`), format into 64 KiB buffer, release-store `read_pos` *after* format, emit synthetic `log.dropped` if `drops > last_reported`, step chunked compression (`<= 64 KiB`), `writev()` to sinks |
-| `Running` | `ShutdownSignal` | always | `Draining` | Record `drain_deadline = now + shutdown_drain_timeout_ms`; loop draining with `draining=True` (bypassing `safe_tsc` grace) until all rings empty or deadline expires |
-| `Draining` | `AllRingsEmpty` | `all(r == w)` | `Stopped` | Finish pending compression chunks, final `fsync` (if configured), close sink fds, emit final drop/flush counters |
-| `Draining` | `DrainDeadlineExpired` | `now >= drain_deadline` | `Stopped` | Write bounded truncation warning to `stderr`, close sink fds |
+| `Running` | `ShutdownSignal` | always | `Draining` | Record `drain_deadline = now + shutdown_drain_timeout_ms`; loop draining with `draining=True` (bypassing `safe_tsc` grace) until rings and pending deliveries drain or the deadline expires |
+| `Draining` | `AllRingsEmpty` | Pending batches or sink output, before deadline | `Draining` | Finish compression and advance bounded sink writes, retaining record boundaries across short writes |
+| `Draining` | `DrainComplete` | Rings empty and all sink deliveries resolved | `Stopped` | Final `fsync` if configured, close sink fds, emit final drop/flush counters |
+| `Draining` | `DrainDeadlineExpired` | `now >= drain_deadline` and unfinished work | `Stopped` | Account for ring and sink losses below, write bounded truncation warning to `stderr`, close sink fds |
 | **Any** | `FatalSignal (SIGSEGV/ABRT/BUS)` | `crash_latch.cas(0,1)` on `sigaltstack` | `EmergencySignal` | `SA_RESETHAND` active; bypass `Flusher` thread; validate `committed_seq` and `callsite_id < CALLSITE_TABLE_LEN` on faulting core's `BacktraceRing` + `FlightRecorder`, write `<= 16 KiB` via bounded `write(2)`, re-raise default signal for core dump |
+
+Track each batch in bounded flusher-owned storage before releasing its ring
+positions. Count unread ring records once as lost before dispatch. For each
+selected sink, retain a completion cursor and end offsets for pending records
+(or a complete chunk and its record count for compressed output). At expiry
+count each unfinished delivery once for that sink, including any partial record
+or incomplete chunk. Exclude completed and already failed deliveries. A completed
+write records local acceptance only. One stalled destination must never erase
+a successful delivery to another sink.
 
 ### 8.2 Hardened `RotatingFileSink` FSM (`R-LOG-22`)
 
 | Current State | Event | Guard | Next State | Normative Action |
 |---|---|---|---|---|
 | `Init` | `OpenDir(path)` | parent valid | `Open` | Open parent `dir_fd` (`O_RDONLY\|O_DIRECTORY\|O_CLOEXEC\|O_NOFOLLOW`, `0700` if created); `openat(dir_fd, name, O_WRONLY\|O_CREAT\|O_APPEND\|O_NOFOLLOW\|O_CLOEXEC, 0o600)`; verify `fstat` (`S_ISREG && st_nlink == 1`) |
-| `Open` | `WriteBatch(buf)` | `current_bytes + len <= max_file_bytes` | `Open` | Single `write(fd, buf)`; advance `current_bytes` |
+| `Open` | `WriteBatch(buf)` | `current_bytes + len <= max_file_bytes` | `Open` | Append to the persistent fd, advancing `current_bytes` only by bytes written. Resume short writes from the unsent offset |
 | `Open` | `WriteBatch(buf)` | `current_bytes + len > max_file_bytes` | `Rotating` | Finish current complete NDJSON line (or complete `SweetBin` chunk), `fsync` if configured, close fd, atomic `renameat(dir_fd, ...)` up to `max_files`, `unlinkat` oldest, `openat` fresh `0600` fd + `fstat` verify, emit `SWBN` + `CallsiteDict` preamble if `SweetBin` -> `Open` (queue rotated file for `<= 64 KiB`/tick incremental compression if configured) |
 | `Open` | `WriteError(ENOSPC/EIO)` | always | `Degraded` | Increment `sweet_log_sink_errors_total{sink=file}`, emit one rate-limited warning to `stderr`, probe recovery every `retry_interval_ms` without stalling other sinks |
 
@@ -303,13 +348,21 @@ Chunk Frame (repeated):
 
 ## 9. SIMD RFC 8259 Escaping, TTY Sanitization, UTF-8 Truncation & Zero-Byte Redaction
 
-1. **SIMD JSON Escaping & Invalid-UTF-8 Hardening (`32 B/iter`, `D1`):**
+1. **SIMD JSON Escaping & Invalid-UTF-8 Hardening (`32 B/iter`, `P1`):**
    - Load 32 bytes into `SIMD[DType.uint8, 32]`; compute fast-path mask `(v < 0x20) | (v == 0x22) | (v == 0x5C) | (v >= 0x80)`. Pure printable ASCII chunks (common case) copy directly via `unsafe_memcpy`.
    - When non-ASCII or special bytes appear, validate multi-byte UTF-8 sequences: valid codepoints pass through except `U+2028` / `U+2029` (escaped as `\u2028` / `\u2029` for JS/log-shipper line safety), control bytes `0x00..0x1F` / `"` / `\`, and any ill-formed UTF-8 byte sequence (replaced with `\ufffd` so untrusted wire bytes can never violate `INV-LOG-5`).
 2. **TTY Dev-Mode Terminal / Log-Forging Sanitizer (`R-LOG-21`):**
    - In TTY pretty mode, only static framework SGR templates emit raw `0x1B`. Every dynamic message, key, and string field escapes `0x00..0x1F` (`\x1b`, `\n`, `\r`, `\t`), `0x7F` (`DEL`), C1 controls (`U+0080..U+009F`), `U+2028`/`U+2029`, and Unicode BiDi overrides (`U+202A..U+202E`, `U+2066..U+2069`) into visible safe escapes, neutralizing OSC 52 clipboard hijacks, CSI terminal title/key rewrites, and `\r`/`\n` fake-line spoofing.
-3. **UTF-8 Boundary-Safe Truncation (`D2`):** When a dynamic string exceeds `max_field_bytes`, back up at most 3 bytes while `(buf[end] & 0xC0) == 0x80` (and verify lead-byte sequence completeness) so no multi-byte UTF-8 codepoint is ever split mid-sequence; set `TRUNCATED` flag.
-4. **Producer-Side Zero-Byte `@secret` Omission (`D11`, `R-LOG-11`):** `CallsiteDescriptor.secret_mask` (`UInt64`) marks secret field indices at compile time (derived from `CanonicalOpIR` `@secret` annotations and `SecretBytes[N]` types). The worker hot path writes **0 payload bytes** for any masked field, and the `Flusher` (and `SweetBin` decoder) emits `"[REDACTED]"` directly from `secret_mask`—zero secret bytes ever reside in `CoreLogRing`, `BacktraceRing`, `.swbn` files, or crash dumps.
+3. **UTF-8 Boundary-Safe Truncation (`P2`):** When a dynamic string exceeds `max_field_bytes`, back up at most 3 bytes while `(buf[end] & 0xC0) == 0x80` (and verify lead-byte sequence completeness) so no multi-byte UTF-8 codepoint is ever split mid-sequence; set `TRUNCATED` flag.
+4. **Producer-Side Zero-Byte `@secret` Omission (`P11`, `R-LOG-11`):** `CallsiteDescriptor.secret_mask` (`UInt64`) marks secret field indices at compile time (derived from `CanonicalOpIR` `@secret` annotations and `SecretBytes[N]` types). The worker hot path writes **0 payload bytes** for any masked field, and the `Flusher` (and `SweetBin` decoder) emits `"[REDACTED]"` directly from `secret_mask`—zero secret bytes ever reside in `CoreLogRing`, `BacktraceRing`, `.swbn` files, or crash dumps.
+5. **Field masking (`D7`):** Resolve serializer chains from the static field table. Apply omission and denylist rules first. For eligible fields write only the replacement prefix and permitted suffix into the slot, without staging an unmasked copy. When `preserve_suffix <= 0` or the suffix would expose the whole value, write the prefix alone. Preserve valid UTF-8 boundaries.
+
+**D7 suffix units (draft).** Count Unicode scalar values in eligible, bounded UTF-8
+text. A suffix of one retains `é` in `Aé`. Zero, negative configuration, oversized
+requests and invalid input must not expose the entire field. Reject negative counts
+at freeze. For zero, a count at least the field length, invalid UTF-8, binary input
+or insufficient output space, use the replacement alone. Apply omission first.
+Never copy the original into the worker ring and redact it later.
 
 ---
 
@@ -344,6 +397,10 @@ Chunk Frame (repeated):
 - `sweet_log_emitted_total{level}` (Counter — worker-local)
 - `sweet_log_dropped_total{core, level}` (Counter — alerts immediately if `> 0` for `ERROR`)
 - `sweet_log_sampled_out_total{level}` (Counter)
+- `sweet_log_sink_dropped_total{sink}` (Counter — incomplete deliveries, bounded configured sink IDs)
+- `sweet_log_dropped_oversized_total` (Counter — UDP lines exceeding the encoded datagram limit)
+- `sweet_log_queue_depth` (Gauge — pending records, Observability M9)
+- `sweet_log_flush_lag_ms` (Gauge — elapsed time since last drain)
 - `sweet_log_ring_fill_ratio{core}` (Gauge — `0.0..1.0`, alert at `> 0.80`)
 - `sweet_log_flusher_lag_us` (Histogram — `now_tsc - frame.tsc_raw` at flush time)
 - `sweet_log_clock_clamps_total` & `sweet_log_clock_reanchors_total` (Counters — monotonic floor clamps & VM migration re-anchors)
@@ -352,22 +409,45 @@ Chunk Frame (repeated):
 
 ---
 
-## 12. DR-19 & Hardening Defect Closure Matrix (`D1–D12`, `H1–H6`)
+## 12. DR-19 regression ledger
+
+This table is the live ledger: it defines each defect, and its rows give the order to execute. The IDs follow the [R5 §3.1.3](../../../docs/research/05-observability.md) defect list, which records their origin. Each row needs evidence on the actual logging path before closure. A separate Photon component test alone cannot establish that the live logger uses it.
+
+| Defect ID | Required change | Regression test |
+|---|---|---|
+| `D4` | Replace file read/rewrite with persistent append | Seed a file, append twice with rotation off, inject short writes and verify exact bytes, one open, no reread or truncation. |
+| `D5` | Reuse the UDP socket, close at teardown and cap datagrams | Count socket opens and closes across sends and failures. For encoded lengths 2047, 2048 and 2049 bytes, receive two whole datagrams and count one oversized drop. |
+| `D1` | Remove hot-path object and string allocation | Run E1 on enabled calls, including dynamic fields. Require zero worker allocations. |
+| `D2` | Publish bounded slots safely across threads | Run E3 with forced wrap and saturation. Check per-core sequence for duplicates, reordering and losses beyond counted drops. |
+| `D3` | Run the dedicated multi-core flusher | Enqueue from a worker, then idle it. Require drain on another thread without a caller-side flush. |
+| `D9` | Replace the logical clock | Freeze coarse time for multiple events, advance a tick, then step wall time backwards. Verify cached timing and FIFO across the jump. |
+| `D11` | Support TRACE alongside the existing five levels | Exercise all six levels at each filter threshold, including TRACE below DEBUG. |
+| `D12` | Resolve source locations from static callsites | Log identical templates on two lines, then check distinct and correct file/line metadata. |
+| `D10` | Remove production entry history | Verify production sinks retain no entries during E8. Allow a test-only sink to collect expected output. |
+| `D6` | Rename and reopen for rotation | Force rollover and verify the previous file survives, every line appears once and the new segment decodes independently. |
+| `D7` | Honor `preserve_suffix` under redaction policy | For eligible fields check zero, short and whole-value suffixes. Repeat with secret and denylisted fields and scan raw rings for leaked bytes. |
+| `D8` | Fix deterministic and random sampling | Replay fixed vectors from one callsite at an intermediate rate that yields both keep and skip. Compare decisions twice and test a controlled per-core random stream separately. Vary message length, verify metadata and assert ERROR/FATAL bypass even at zero rate. |
+
+At baseline `1109985`, [the UDP helper](../../../src/sweet/platform/linux.mojo) closes each socket after `sendto`. The historical leak report alone cannot establish a current leak. Count **opens** as well as outstanding fds to detect per-message churn. Likewise, [the worker-local FIFO](../../../src/sweet/logging/queue.mojo) already uses bounded indices. Its constant-time dequeue does not demonstrate safe cross-thread publication.
+
+### Photon and hardening checks
+
+For citations to the old Photon matrix at `1109985` only, translate each former `D<n>` to `P<n>` with the same number. The R5 ledger and DR-19 retain their original D IDs. For example, cite the consumer use-after-free check as `P4` and file append as `D4`. Hardening IDs are unchanged.
 
 | Defect ID | Structural Prevention in Photon v2 | Falsifying Test |
 |---|---|---|
-| `D1` (Invalid JSON / UTF-8 escaping) | SIMD RFC 8259 escaper (`0x00..0x1F`, `"`, `\`, `U+2028`/`2029`) + `\ufffd` invalid-UTF-8 replacement | Differential fuzz vs. RFC 8259 parser (100k random raw byte slices) |
-| `D2` (Split UTF-8 on truncation) | UTF-8 continuation/lead-byte backup (`(b & 0xC0) == 0x80`) | Truncate 2/3/4-byte UTF-8 codepoints at every byte boundary |
-| `D3` (Missing `\n` / line corruption) | Single-record framing before `writev`; rotation never splits a line or `SweetBin` chunk | Multi-core stress + rotation verifying every line parses as valid JSON |
-| `D4` (SPSC data race / consumer UAF) | Release/Acquire fences + `read_pos` published *strictly after* formatting into `out_buf` (§6.2) | TSAN / stress soak + TLA+ post-format release model |
-| `D5` (Wraparound sentinel collision / overrun) | 64 B `CL0`/`CL1` + 8-B cursor alignment (`tail_space >= 8`) + `flags_len` at `[0..4)` (`!= 0xFFFFFFFF`) | Property test forcing `tsc_raw[31:0] == 0xFFFFFFFF` & wrap at `cap - 8` |
-| `D6` (Non-atomic / symlink-unsafe rotation) | Pinned `dir_fd` + `openat(O_NOFOLLOW\|O_CLOEXEC, 0600)` + `fstat` regular check + `renameat` | Symlink/FIFO/hardlink attack suite + 100 rapid concurrent rotations |
-| `D7` (Unbounded disk growth / compression stall) | Hard `file_max_bytes * (max_files + 1)` cap + `<= 64 KiB`/tick incremental compression | Disk-quota test + 100 MiB Zstd rotation asserting `0` ring drops |
-| `D8` (Slow network sink stalls stdout/workers) | Isolated per-sink bounded buffer + `Degraded` FSM state | Blackholed TCP sink while asserting stdout latency `< 2 ms` |
-| `D9` (Silent drop loss) | Monotonic `drop_count_*` + synthetic `log.dropped` record | Flood ring past capacity; verify `emitted + dropped == attempted` |
-| `D10` (Shutdown log loss) | `Draining` FSM drains until `all(r == w)` or `shutdown_drain_timeout_ms` | Emit 10,000 logs then immediate `SIGTERM`; assert 10,000 persisted |
-| `D11` (Secret leakage across rings/dumps) | Producer-side 0-byte `@secret` omission + `COMPTIME_ALLOW_DIAGNOSE=False` in prod | Scan raw `CoreLogRing`, `BacktraceRing`, `.swbn`, NDJSON, & crash dump for secret bytes |
-| `D12` (Clock skew / idle-core stall / NTP jump) | `InvariantTSC` probe + `CLOCK_MONOTONIC` slope + `reorder_grace_us` + `max` monotonic floor | 7-active + 1-idle core burst + simulated NTP backward step & VM jump |
+| `P1` (Invalid JSON / UTF-8 escaping) | SIMD RFC 8259 escaper (`0x00..0x1F`, `"`, `\`, `U+2028`/`2029`) + `\ufffd` invalid-UTF-8 replacement | Differential fuzz vs. RFC 8259 parser (100k random raw byte slices) |
+| `P2` (Split UTF-8 on truncation) | UTF-8 continuation/lead-byte backup (`(b & 0xC0) == 0x80`) | Truncate 2/3/4-byte UTF-8 codepoints at every byte boundary |
+| `P3` (Missing `\n` / line corruption) | Single-record framing before `writev`; rotation never splits a line or `SweetBin` chunk | Multi-core stress + rotation verifying every line parses as valid JSON |
+| `P4` (SPSC data race / consumer UAF) | Release/Acquire fences + `read_pos` published *strictly after* formatting into `out_buf` (§6.2) | TSAN / stress soak + TLA+ post-format release model |
+| `P5` (Wraparound sentinel collision / overrun) | 64 B `CL0`/`CL1` + 8-B cursor alignment (`tail_space >= 8`) + `flags_len` at `[0..4)` (`!= 0xFFFFFFFF`) | Property test forcing `tsc_raw[31:0] == 0xFFFFFFFF` & wrap at `cap - 8` |
+| `P6` (Non-atomic / symlink-unsafe rotation) | Pinned `dir_fd` + `openat(O_NOFOLLOW\|O_CLOEXEC, 0600)` + `fstat` regular check + `renameat` | Symlink/FIFO/hardlink attack suite + 100 rapid concurrent rotations |
+| `P7` (Unbounded disk growth / compression stall) | Hard `file_max_bytes * (max_files + 1)` cap + `<= 64 KiB`/tick incremental compression | Disk-quota test + 100 MiB Zstd rotation asserting `0` ring drops |
+| `P8` (Slow network sink stalls stdout/workers) | Isolated per-sink bounded buffer + `Degraded` FSM state | Blackholed TCP sink while asserting stdout latency `< 2 ms` |
+| `P9` (Silent drop loss) | Monotonic `drop_count_*` + synthetic `log.dropped` record | Disable sampling, saturate the ring and check `published + ring_dropped == attempted`. At shutdown check `completed + sink_dropped == routed` independently for each sink |
+| `P10` (Shutdown log loss) | `Draining` FSM drains until `all(r == w)` or `shutdown_drain_timeout_ms` | Emit 10,000 logs then immediate `SIGTERM`; assert 10,000 persisted |
+| `P11` (Secret leakage across rings/dumps) | Producer-side 0-byte `@secret` omission + `COMPTIME_ALLOW_DIAGNOSE=False` in prod | Scan raw `CoreLogRing`, `BacktraceRing`, `.swbn`, NDJSON, & crash dump for secret bytes |
+| `P12` (Clock skew / idle-core stall / NTP jump) | `InvariantTSC` probe + `CLOCK_MONOTONIC` slope + `reorder_grace_us` + `max` monotonic floor | Simulate an idle core, delayed backtrace, normal forward gap, small backward step and VM jump. Check FIFO and clamp counts. A 100 ms delayed backtrace alone emits zero jumps. A simulated calibration step emits one jump |
 | `H1` (TTY ANSI / OSC 52 / BiDi injection) | Escape `0x00..0x1F`, `0x7F`, C1, `U+2028/2029`, and BiDi codepoints in TTY user strings | Inject `\x1b]52;...`, `\r`, `\n`, and `U+202E` payloads in TTY mode |
 | `H2` (`log.bind` global slab exhaustion / UAF) | Two-tier `static_ctx_id` (`UInt16`) + inline `BoundContext` (`<= 256 B`) in `LogRecordFrame` | 10M per-request `log.bind(req_id=i)` loop asserting 0 heap/slab growth & 0 ABA mixups |
 | `H3` (`BacktraceRing` worker vs. Flusher race) | Worker-private `BacktraceRing` (`!Send`) drained by owning worker into `CoreLogRing` on `ERROR` | Concurrent `DEBUG` flood + `ERROR` triggers under TSAN |

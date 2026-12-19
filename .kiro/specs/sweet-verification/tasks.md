@@ -1,5 +1,7 @@
 # Verification and release evidence acceptance
 
+[Architectural review](requirements.md#architectural-review)
+
 **[S1](../sweet-api-framework/mojo-stability.md) · implementation held.** Only design,
 external verification and observation of existing artifacts are active. All Mojo work
 below, including spikes, waits for per-API stable evidence.

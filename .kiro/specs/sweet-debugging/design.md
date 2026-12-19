@@ -1,8 +1,10 @@
 # Design: Sweet Debugging & Diagnostics Experience
 
+[Architectural review](requirements.md#architectural-review)
+
 **Status:** Normative design target; implementation held under S1/N1.
-**Toolchain vocabulary:** Mojo 1.2.0 stable. This document specifies contracts, not code.
-**Authority:** [Requirements](requirements.md), Sweet Constitution v3.2.0, [Canonical Operation IR](../sweet-api-framework/operation-ir.md), [Request Lifecycle Performance](../sweet-api-framework/request-lifecycle-perf.md), [Sweet Memory](../sweet-memory/design.md), [Deterministic Replay](../sweet-agent-experience/deterministic-replay.md), and [Sweet Observability](../sweet-observability/design.md).
+**Toolchain vocabulary:** Mojo 1.3.0 stable. This document specifies contracts, not code.
+**Authority:** [Requirements](requirements.md), Sweet Constitution, [Canonical Operation IR](../sweet-api-framework/operation-ir.md), [Request Lifecycle Performance](../sweet-api-framework/request-lifecycle-perf.md), [Sweet Memory](../sweet-memory/design.md), [Deterministic Replay](../sweet-agent-experience/deterministic-replay.md), and [Sweet Observability](../sweet-observability/design.md).
 
 ## 1. Overview
 
@@ -254,7 +256,7 @@ The report states evidence, time window, confidence limitations, counter age, an
 - **Zero Code Execution in Postmortem Tools:** `sweet dump --core` parses binary structures directly in pure Mojo and **NEVER** loads or executes embedded `.debug_gdb_scripts`, Python auto-load hooks, or DWARF expressions from an untrusted core file. A developer-invoked GDB/LLDB script is optional external tooling, never executed by `sweet`.
 - Unknown tag, layout, generation, or record kind is reported as unknown and terminates traversal at that object. The decoder never treats arbitrary bytes as a pointer or length.
 
-## 6. Backend Detector Registry (`SW401`–`SW409`)
+## 6. Backend Detector Registry (`SW401`–`SW411`)
 
 Detectors consume existing transition events, CoreMetrics, frozen IR, and bounded host probes. They do not perform per-request table scans or construct dynamic messages. The baseline path uses bounded counters or static metadata; a richer explanation is assembled only in the cold diagnostic path.
 
@@ -265,10 +267,12 @@ Detectors consume existing transition events, CoreMetrics, frozen IR, and bounde
 | `SW403` | HTTP/2 stream/connection window exhaustion, stalled stream or TCP queue evidence | Separate stream flow-control from connection/TCP stall; cap emitted stream IDs |
 | `SW404` | Transaction duration, session pin time, arena occupancy and pool wait | Thresholds are config/revision bound; never emit DB parameter values |
 | `SW405` | Declared query projection/hydration width compared to CanonicalOpIR `Exact Mirror` response projection | Prefer compile-time/static metadata; do not inspect secret output values |
-| `SW406` | Retry event and operation idempotency declaration / `Idempotency-Key` presence class | Never log raw key; prohibit automatic retry or repair |
+| `SW406` | Attempt kind, effect classification, response progress, coverage verdict and reason code under RES-05 and RES-03-G | Never log raw keys or fingerprints. Report the violation without initiating repair or replay |
 | `SW407` | Per-core accept/request/pending counts and skew window | Use bounded core dimension; a measured 27–32% reuse-port hotspot is a supported signature, not a universal baseline |
 | `SW408` | 40 ms delayed-ACK/Nagle latency signature plus socket setting evidence | Report signature, not root-cause certainty; no live setting mutation |
 | `SW409` | Per-turn elapsed time exceeds configured threshold (default 500 µs `[design]`) | Record operation/stage IDs and duration; no call-stack capture on hot path |
+| `SW410` | Align cgroup and ancestor quota settings, CPU throttling deltas, PSI, runnable count, affinity and request tails over the same interval | Report correlation until a controlled quota or concurrency change improves both without neighbor harm. Throttled periods do not measure CPU time lost. |
+| `SW411` | Compare producer p99, bytes per second, ring depth, drops and sink lag at equal offered load | Vary one logging control. If only sink lag changes, do not diagnose producer saturation. |
 
 Each finding is a stable diagnostic record with code, affected operation/transport when known, observed and threshold classes, time window, source, confidence, limitations, and bounded remediation selector. No detector emits a user-controlled string as a metric label. Rules are allowlisted and versioned; unknown detector data cannot crash the runtime.
 
@@ -279,9 +283,9 @@ To prevent diagnostic code collisions across sibling specifications (such as ear
 | Range | Canonical Owner & Domain | Assigned Codes & Disambiguation |
 |---|---|---|
 | `SW101`–`SW199` | Provider DAG, capability scope & `ParkSafe` wiring (`operation-ir.md`) | `SW101` missing port, `SW102` cycle, `SW103` duplicate provider, `SW104` scope escape, `SW105` undeclared ambient capability, `SW106` non-`ParkSafe` `PendingSlot` capture |
-| `SW201`–`SW299` | Route, wire schema, `Outcome`, `@secret` & static contract freeze (`operation-ir.md`, `sweet-validator`) | `SW201` unmapped `Fail(E)`, `SW202` undeclared failure branch, `SW203` route conflict, `SW204` unconsumed `Outcome` / `Abort`-erasing helper, `SW205` non-`ct_eq` `Secret[T]`, `SW206` stripped guard, `SW207` `read_only_projection` violation, `SW208` static `replay_safe == False` (`Retry`/`Hedge`/`allow_0rtt`), `SW209` `UInt16` head/radix cap, `SW210` unbudgeted `> 256 B` park, `SW211`–`SW214` validator regex/delimiter/field/cache gates |
+| `SW201`–`SW299` | Route, wire schema, `Outcome`, `@secret` & static contract freeze (`operation-ir.md`, `sweet-validator`) | `SW201` unmapped `Fail(E)`, `SW202` undeclared failure branch, `SW203` route conflict, `SW204` unconsumed `Outcome` / `Abort`-erasing helper, `SW205` non-`ct_eq` `Secret[T]`, `SW206` stripped guard, `SW207` `read_only_projection` violation, `SW208` policy-specific replay eligibility (RES-05), `SW209` `UInt16` head/radix cap, `SW210` unbudgeted `> 256 B` park, `SW211`–`SW214` validator regex/delimiter/field/cache gates, `SW215` published schema incompatibility |
 | `SW301`–`SW399` | `N1`/`S1` holds, module boundaries, transport framing & client egress (`sweet-http2/3`, `sweet-http-client`, `sweet-state`) | `SW301` forbidden foreign dependency, `SW302` held/unsupported capability, `SW303` module boundary violation, `SW304` unreachable export/dead state, `SW305` invalid H2 configuration, `SW306` H2 memory-ledger/stream-admission refusal, `SW310`–`SW324` client sync-on-reactor, protocol/pipeline, bomb, redirect, circuit, & `EgressPolicy` blocks |
-| `SW401`–`SW449` | Runtime & production backend root-cause detectors (`sweet-debugging` §6) | `SW401`–`SW409` Nasser production runtime detectors above (`SW406` covers runtime retry telemetry without `Idempotency-Key`, mirroring static freeze-time `SW208`) |
+| `SW401`–`SW449` | Runtime & production backend root-cause detectors (`sweet-debugging` §6) | `SW401`–`SW411` Nasser production runtime detectors above (`SW406` covers runtime retry telemetry without `Idempotency-Key`, mirroring static freeze-time `SW208`) |
 | `SW451`–`SW499` | Offline AX semantic-change, impact & codemod diagnostics (`sweet-agent-experience`) | `SW451` stale snapshot/edit, `SW452` incomplete impact graph, `SW453` ambiguous/unsupported codemod (relocated from pilot `SW401`–`SW403` to eliminate overlap with §6 runtime detectors) |
 | `SW501`–`SW599` | Generational epoch, deterministic replay, verification & auth/authz freeze gates (`sweet-state`, `sweet-debugging`, `sweet-auth`) | `SW501` stale `PendingSlot`/`scope_epoch` delivery, `SW502` corrupt/incompatible trace or `machine_digest`, `SW503` missing verification evidence, `SW504`–`SW507` auth crypto/CSRF/OIDC/`AuthPolicy.Strict` freeze gates, `SW510`–`SW512` `AuthzContract`/policy/filter freeze gates |
 | `SW600`–`SW699` | Canonical `mojo format -l 80`, vocabulary ratchet & style baselines (`sweet-style`) | `SW600`–`SW609` canonical formatting drift, whitespace/encoding, 80-col line budget, import grouping, naming, pre-1.2 vocabulary ratchet, catalog discipline, docstring/claim bounds, marker hygiene, and ratchet regressions |
@@ -347,7 +351,7 @@ The model preserves:
 - **INV-M7:** common completion cleanup runs once on success, failure, cancellation, and diagnostic abort.
 - **INV-M8:** worst-case diagnostic memory is derivable and enforced from startup capacities.
 
-All ownership-facing vocabulary is Mojo 1.2.0: `def`, `mut`, `var`, `out`, `deinit`, `^`, `Pointer`, `StringSpan`, `Span[UInt8]`, `Array`, `length`, and `alloc(Layout[...])`. This is a specification vocabulary contract, not implementation authorization.
+All ownership-facing vocabulary is Mojo 1.3.0: `def`, `mut`, `var`, `out`, `deinit`, `^`, `Pointer`, `StringSpan`, `Span[UInt8]`, `Array`, `length`, and `alloc(Layout[...])`. This is a specification vocabulary contract, not implementation authorization.
 
 ## 10. Allocation & Zero-Copy Strategy
 
@@ -417,7 +421,7 @@ For each public change, the change record names `sweet verify --plan <selector>`
 | `DBG-I05` Revision & Deployment Identity Integrity | Offline CLI / startup attestor / bundle verifier | Reject comparison, replay, decode, or release-mode boot when `(binary_sha256, config_sha256, flag_set_digest)` or schema fingerprints differ (`§35`) | Change code/config/flag digest after capture and assert fail-closed result | A stale history is labeled a valid reproduction on an incompatible revision, or a stale binary passes release boot without attestation mismatch |
 | `DBG-I06` Honest Completeness | Recorder / snapshot reader | Mark partial or inconclusive and expose gaps; live `FlightRecorder` copies MUST perform double-read post-copy sequence validation (`seq_pre == seq_post && even && slot_seq == expected_seq`), marking incomplete and recomputing per-core retention floor on mismatch (`§19 #3`, `§21 #3`) | Force ring wrap, dropped fields, torn records, mid-copy wrap race, and bounded retry exhaustion | A dropped event, mid-copy wrapped record `N+4096`, or missing stage is reported as a complete successful trace |
 | `DBG-I07` Inert Discovery | Offline CLI | Deny runtime/provider access and report required authority | Instrument all discovery adapters with traps for network, code execution, and provider construction | A help/inspect command starts a server, executes project code, or contacts a provider |
-| `DBG-I08` Auditable Detector | Detector registry | Return bounded evidence or explicit unknown | Feed positive, negative, threshold-boundary, and missing-source fixtures for `SW401`–`SW409` | A detector reports a root cause without supporting evidence or on unavailable inputs |
+| `DBG-I08` Auditable Detector | Detector registry | Return bounded evidence or explicit unknown | Feed positive, negative, threshold-boundary, and missing-source fixtures for `SW401`–`SW411` | A detector reports a root cause without supporting evidence or on unavailable inputs |
 | `DBG-I09` Admin UDS & Dump Confinement | Admin UDS / `sweet-memory` / Exporter | Reject unauthorized peers, omit payload slabs via `MADV_DONTDUMP`, project headers only, and zeroize `K_bundle` | Unprivileged UID `SO_PEERCRED` rejection test; crash-dump scan for `Authorization`/`PendingSlot` `Secret[T]` canaries; rainbow-table reversal check on `tenant_id`/IPv4 | Non-owner UID reads `sweet dump --live`, raw `PendingSlot` or `BlockPool` secret bytes appear in a core/live dump, or unkeyed hashes leak `user_id` |
 | `DBG-I10` Unified Code & Causal Clock Integrity | `.rodata` `DiagnosticCode` / Recorder / Timeline | Fail build on duplicate `SW*` code; clamp wrapped `FlightRecorder` slices and backwards TSC skew | Comptime uniqueness gate across `SW101`–`SW699`; `> 4,096`-transition slow-request wrap test + negative TSC delta injection | Two subsystems emit colliding `SW401` meanings, a wrapped `[fr_start_seq..fr_end_seq]` attaches overwritten future records as contiguous, or TSC jitter underflows `tsc_delta_ns` |
 
@@ -458,7 +462,7 @@ Missing platform features yield typed unsupported states. No feature silently fa
 
 | Repository source | Binding constraint | Design trace |
 |---|---|---|
-| `sweet/.specify/memory/constitution.md` v3.2.0, Principles I–XIV | Mojo 1.2 vocabulary; S1/N1; memory, allocation, performance, observability, evidence and AX | §§9–14 |
+| `sweet/.specify/memory/constitution.md`, Principles I–XIV | Mojo 1.3 vocabulary; S1/N1; memory, allocation, performance, observability, evidence and AX | §§9–14 |
 | `.kiro/specs/sweet-api-framework/philosophy.md` L1–L12 | Single source of truth, sans-I/O seams, bounded memory, measurement discipline | §§1–4, 12 |
 | `.kiro/specs/sweet-api-framework/operation-ir.md` | Frozen CanonicalOpIR, structural/doc digests, `@secret`, exact projections | §§2–4, 7 |
 | `.kiro/specs/sweet-api-framework/request-lifecycle-perf.md` | Ordered stages and Flight Recorder/observability interaction | §§3–6 |
@@ -479,7 +483,7 @@ Missing platform features yield typed unsupported states. No feature silently fa
 | DBG-07: doctor | §8 |
 | DBG-08: tagged dump/incident export | §§5, 7.2 |
 | DBG-09: regression pinning | §§2.2, 4.1 |
-| DBG-10: `SW401`–`SW409` | §6 |
+| DBG-10: `SW401`–`SW411` | §6 |
 | DBG-11: memory/ownership | §§9–10 |
 | DBG-12: AX | §13 |
 

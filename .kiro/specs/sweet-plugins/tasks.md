@@ -1,6 +1,8 @@
 # Implementation Plan: Sweet Plugin System (`sweet-plugins`)
 
-**[S1](../sweet-api-framework/mojo-stability.md) & [N1](../sweet-api-framework/native-migration.md) · implementation held.** Only specification, formal/replay model checks, and offline graph projection contracts are active until per-API Mojo `>=1.2.0,<1.3.0` `@stable` marker evidence clears.
+[Architectural review](requirements.md#architectural-review)
+
+**[S1](../sweet-api-framework/mojo-stability.md) & [N1](../sweet-api-framework/native-migration.md) · implementation held.** Only specification, formal/replay model checks, and offline graph projection contracts are active until per-API Mojo `>=1.3.0,<1.4.0` `@stable` marker evidence clears.
 
 ---
 
@@ -11,7 +13,7 @@
 
 ### Phase 1 — `sweet-lifecycle` Per-Core `!Send` Materialization, Two-Level Unwind & 256-Slot Readiness
 - [ ] **1.1 Implement deterministic `(wave_index, plugin_id)` `Service` wave runner:** Topological `init` -> post-`sched_setaffinity` per-core `start_worker` (`MAX_BOOTSTRAP_ATTEMPTS = 5`) -> reverse `(wave_index DESC, plugin_id DESC)` `stop_worker` (executed strictly on owning `core_id` per `INV-M3`) / `stop_process` under `GracefulShutdownBudgets.services_ms`, plus two-level atomic LIFO partial-start unwind (unwinding cores `c-1..0` on owning cores -> `stop_process` -> same-wave `S_{j-1}..S_1` -> waves `k-1..0` when core `c` fails boot, `INV-PLG-6`).
-- [ ] **1.2 Wire 256-slot `sweet-health` `/readyz`:** Assign dense `service_ord` (`0..S-1`, `S <= 256`) exclusively to `has_service = True` plugins, update core-local `InlineArray[Atomic[UInt64], 4]` readiness words on each owning core's `TimerWheel` tick (`grace_period_ms` + hysteresis, `0` cross-core `!Send` reads), and serve `< 50 ns` `Acquire`-load `/readyz` (`INV-PLG-7`, `INV-GRD-9`).
+- [ ] **1.2 Wire 256-slot `sweet-health` `/readyz`:** Assign dense `service_ord` (`0..S-1`, `S <= 256`) exclusively to `has_service = True` plugins, update core-local `Array[Atomic[UInt64], 4]` readiness words on each owning core's `TimerWheel` tick (`grace_period_ms` + hysteresis, `0` cross-core `!Send` reads), and serve `< 50 ns` `Acquire`-load `/readyz` (`INV-PLG-7`, `INV-GRD-9`).
 
 ### Phase 2 — First-Party Battery Plugins & Falsifier Suite
 - [ ] **2.1 Package core batteries as canonical plugins:** `PgPlugin`, `AuthPlugin` (exporting `sealed` `AUTH_PORT`/`AUTHORIZER_PORT`), `ApiPerimeterPlugin` (`exports_perimeter = True`), `HttpClientPlugin`, `SchedulerPlugin`, `AuditPlugin` (`exports_defer_hooks = True`, `OUT-6` non-parking), `OpenApiPlugin` (`INV-GRD-9` prod exposure guard), plus root-swappable `InMemory*` test doubles (`allow_override`).

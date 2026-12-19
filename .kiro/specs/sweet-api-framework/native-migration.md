@@ -1,5 +1,13 @@
 # Mojo runtime migration
 
+> **Finalized · 2026-12-19 (Asia/Kolkata) · N1 dependency boundary**
+> Shipped features, tools and fallbacks use Mojo. Only enumerated OS operations
+> may cross private platform bindings. Independent oracles stay outside the shipped
+> build and runtime. An OS-installed codec still fails [Req 26](requirements.md#requirement-26-runtime-dependencies).
+> [Admission of each binding](mojo-stability.md), migration tasks and release evidence remain open.
+
+[Architectural review](requirements.md#architectural-review)
+
 [S1](mojo-stability.md) applies to every migration step. Keep the existing Linux adapter
 for study. Its unmarked Mojo OS bindings block implementation and release.
 
@@ -96,7 +104,7 @@ one deadline. Match the endpoint tuple, transaction ID and question before accep
 a response ([RFC 5452 §9.1](https://www.rfc-editor.org/rfc/rfc5452.html#section-9.1)).
 Limit outstanding queries, bytes, labels, compression hops and retries. Reject pointer
 cycles and out-of-range offsets. Use monotonic expiry and distinguish negative answers
-from transport failures per [client Req 6](../http-client-and-logger-enhancement/requirements.md).
+from transport failures per [CLI-06](../sweet-http-client/requirements.md) item 9.
 Test a scripted nameserver, wrong IDs, late packets after cancellation, TTL zero,
 family races and split TCP frames. No implicit NSS plug-ins or blocking resolver fallback.
 

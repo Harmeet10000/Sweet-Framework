@@ -1,8 +1,10 @@
 # Design: Sweet Server Runtime Shell
 
+[Architectural review](requirements.md#architectural-review)
+
 **Status:** Normative architecture design; implementation held by S1.
-**Toolchain target:** Mojo `>=1.2.0,<1.3.0`.
-**Authority:** Sweet Constitution v3.2.0; [Requirements](requirements.md); [Research](research.md); [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md); [Execution Model](../sweet-api-framework/execution-model.md); [Canonical Operation IR](../sweet-api-framework/operation-ir.md); [Sweet Lifecycle](../sweet-lifecycle/requirements.md); [Sweet Memory](../sweet-memory/design.md).
+**Toolchain target:** Mojo `>=1.3.0,<1.4.0`.
+**Authority:** Sweet Constitution; [Requirements](requirements.md); [Research](research.md); [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md); [Execution Model](../sweet-api-framework/execution-model.md); [Canonical Operation IR](../sweet-api-framework/operation-ir.md); [Sweet Lifecycle](../sweet-lifecycle/requirements.md); [Sweet Memory](../sweet-memory/design.md).
 **Runtime scope:** Listener, transport, connection slot, deadline, connection feature pipeline, protocol dispatch, drain, worker supervision, server diagnostics.
 
 ## 1. Overview
@@ -160,11 +162,35 @@ Listener (trait)
 
 ### 4.2 Accept strategies
 
-1. **`ReusePort` (default where supported):** each worker binds its own socket to the same address with `SO_REUSEPORT`; kernel distributes incoming connections. No cross-worker handoff on the accept path.
+1. **`ReusePort` (initial choice where supported):** each worker binds its own socket to the same address with `SO_REUSEPORT`; kernel distributes incoming connections. No cross-worker handoff on the accept path.
 2. **`SharedFd`:** supervisor binds one listener before workers start; workers inherit the descriptor and accept concurrently (or a designated acceptor distributes over SPSC queues). Used where reuseport is unavailable or undesirable (e.g. `SO_REUSEPORT` scheduling skew).
 3. **`InheritedFd`:** a pre-opened descriptor (systemd socket activation, container orchestrator, Uvicorn-style `--fd`) is adopted and validated against the endpoint.
 
 Tier-0 uses nonblocking `accept`/`accept4`; Tier-1 uses `io_uring` multishot accept with fixed-file indices and file-index allocation when probed and enabled. The accept strategy and tier are reported in admin status.
+
+**Draft selection rules for DR-29.** Compare `ReusePort` with a shared
+`EPOLLEXCLUSIVE` listener at Sweet V1.3. Use the same worker placement, arrival
+pattern and connection budget. Record per-worker distribution and tail latency.
+Keep optional `SO_INCOMING_CPU` steering off for the baseline and vary it
+independently. The final default remains open.
+
+The following are [R4 F8](../../../docs/research/04-http-transport.md) planning
+references. They do not impose a kernel floor on epoll. Probe the actual feature
+combination at startup, including permissions and buffer registration. A kernel
+version string cannot establish availability.
+
+| Optional feature | Kernel version recorded by R4 | Decision before serving |
+|---|---|---|
+| Unprivileged SQPOLL | 5.13 | Off by default. Require explicit CPU budget and a wakeup path. |
+| `SUBMIT_ALL` | 5.18 | Handle partial submission independently of this flag. |
+| Multishot accept, provided buffer rings, `COOP_TASKRUN` | 5.19 | Probe each independently. A successful accept probe says nothing about receive. |
+| Multishot receive | 6.0 | Require receive support and usable buffer rings together for this path. |
+| `DEFER_TASKRUN` | 6.1 | Check the actual single-issuer setup and progress strategy. |
+
+Use the [N1](../sweet-api-framework/native-migration.md) platform boundary for
+all probes. In automatic mode fall back to epoll if the required combination
+fails. A required explicit mode fails startup instead. Never change backends
+under an outstanding buffer lease.
 
 ### 4.3 Accept failure state machine
 
@@ -445,3 +471,125 @@ Low-cardinality per-core cells (merged at scrape) and bounded transition records
 | 14 Non-goals | §15 | Spec ownership map |
 
 **Current evidence.** The Linux bootstrap has a minimal `TcpServer`, `HttpServer`, epoll loop with 128 fixed slots, 8 KiB receive window, 10 s deadlines, and a 2 MiB output check. This is observation-level evidence only; it lacks connection admission typing, feature pipeline, drain state machine, supervisor, and the bounded ownership above. See [research.md](research.md) and [requirements.md](requirements.md) for the full contract.
+
+### Driver contract
+
+`DriverPort` describes the worker boundary for both backends. Probe and
+freeze capabilities, register a generation-tagged slot, arm interest or submit
+owned buffers, poll within the turn budget, cancel and retire. Return progress,
+would-block, EOF, terminal error and buffer release distinctly. Require the
+same stale-event, partial-write, budget requeue and exactly-once retirement
+traces across backends. Keep feature introduction dates in §4.2 distinct
+from the Linux 6.1 project floor.
+
+Before enabling io_uring record the effective `io_uring_disabled` setting,
+Seccomp and NoNewPrivs state, actual setup and operation probes, deployment
+mediation requirement and enforcement evidence. Mark unreadable facts
+unknown. Seccomp checks on enter cannot inspect individual SQEs. Ring
+restrictions on a disabled ring cover that ring only. Where operation-level
+controls are required, prove coverage for every allowed operation under the
+deployed host policy or disable the backend. Prefer the simplest sufficient
+filter and assume no inherited filtering capability at the baseline.
+Fail closed on unknown required evidence. Log each probe outcome and reason
+once, fall back to epoll in automatic mode and refuse a required failed mode
+before bind. Expose the same redacted facts, requested and selected backend,
+feature flags, fallback causes and steering observations in admin status
+and the planned `sweet doctor` driver report.
+
+`SteeringProbe` reads queue counts, RSS table and hash fields (ethtool
+-l/-x/-n), interrupt deltas, effective IRQ affinity, version-decoded softnet
+deltas, NUMA local CPUs, irqbalance policy and boot affinity. Trace RX queue
+through IRQ and softirq CPU to actual worker. Reuseport and QUIC connection
+routing alone cannot establish locality or distribute one ordered flow.
+Compare many flows against one hot flow before changing queue capacity.
+Operators own persistent steering changes and post-reboot checks.
+
+Report TLS mode separately for TX and RX per connection where observable,
+including unknown, userspace, kernel software and device record processing.
+Count setup failures and device downgrades by direction, with aggregate
+kernel counters as corroboration only. Userspace retains certificate and
+handshake policy. Include kernel and device keys in exposure review. Require
+sequence, nonce, control record and rekey pause/resume correctness through
+segmentation, retransmission, reordering, resync and resource exhaustion
+before promotion. No kTLS claim for QUIC or full TCP offload.
+
+### Static assets
+
+> **Finalized · 2026-12-19 · Decision 4.** The server owns authorized file leases, `sendfile` and bounded fallback.
+> Routing selects the resource. Auth and Guard decide access. Applications
+> or external tools own asset builds, transformations and CDN delivery.
+
+Accept only authorized regular-file leases rooted beneath a configured asset
+directory. Reject traversal, symlink escapes and mutable sources. Publish
+immutable versions by writing and syncing a sibling then atomically renaming.
+Keep the old inode immutable even after the last application send. Validate
+size and ranges on the opened descriptor. Offload blocking file work including
+potentially faulting sendfile calls away from reactor turns with exclusive
+ordered writer ownership and bounded cancellation.
+
+Where framing permits, advance sendfile by actual progress up to the smaller
+of remaining bytes, turn allowance and 0x7ffff000 per call. Resume short
+writes, park on EAGAIN, fail premature EOF and count EINVAL/ENOSYS fallbacks
+to bounded buffered transfer from the current offset. Corking changes packet
+timing only. Compression and userspace TLS require transformed output.
+Claim TLS file copy avoidance only with proven TX device processing,
+`TLS_TX_ZEROCOPY_RO` and immutable pages throughout retransmission.
+
+### Loaded latency
+
+For each server and client transport profile declare an added-p95 limit,
+queue sojourn target and observation interval before running. Use matched
+protocol, priority, packet size and offered rate. Report p50/p95/p99 idle,
+upload saturation, download saturation, simultaneous saturation and recovery
+to baseline. Compare each loaded p95 minus idle p95 with its limit and report
+recovery time. ICMP alone is insufficient. Without a declared budget or
+attribution evidence report observations only.
+
+Identify where delay accrues before recommending changes. Record queue age
+and bytes divided by observed drain bytes/s as estimated seconds of delay.
+Report stalled queues separately. Bound unsent bytes by write progress.
+Operators own qdisc and shaping changes.
+
+| Queue | Evidence to collect |
+|---|---|
+| Application output | Oldest enqueue, retained bytes and socket notsent |
+| TCP small queues | Socket memory, pacing and TSQ throttle traces |
+| qdisc | tc backlog, drops and marks |
+| Driver ring and BQL | Descriptor occupancy, byte limit and driver drops |
+| NIC and PHY | Hardware pause and error counters |
+| Upstream | Paired path probes and access-link telemetry |
+| Receiver socket | Receive queue, advertised window and receive drops |
+
+Separate softnet, driver, qdisc and protocol drops. Mark inaccessible stages
+unknown. Calculate burst BDP in bytes as measured bits/s × loaded RTT in
+seconds / 8. Never target that as standing backlog. Compare configured TCP
+settings with negotiated window scaling, live receive window and limiting
+time. Preserve autotuning by leaving SO_RCVBUF and SO_SNDBUF unset unless a
+specific flow has a measured override. Budget actual socket memory across
+concurrent flows plus overhead against tcp_mem in pages. Protocol credit is
+charged on admission. Record congestion controller, loss, verified path MTU
+and offloads before attributing changes to window sizing.
+
+For a tail regression examine ancestor cgroup cpu.stat interval deltas
+(periods, throttles and throttled time), steal and frequency, producer logging
+cost and collector pressure including overflow counters, then allocations and
+faults. Throttled periods are not CPU lost. Audit synchronous DNS, file I/O
+and fsync on workers and require zero steady-state major faults on the
+reference run. Separate CPU and blocked time. For SPSC or bridge stalls
+correlate process lifetime, object, address and call site with owner wall and
+CPU time, waiter scheduling delay and quota of both parties. Decide spin
+versus park by hold tails and CPU per completion.
+
+Test cache hypotheses with LLC MPKI, IPC and backend stalls at matched load.
+For packing, outlining or monomorphization require deployed hot addresses,
+correlated host-supported fetch/front-end/iTLB events and a single-change
+variant improving throughput or tails at equivalent correctness. Flat
+counters or section size alone cannot establish causality.
+
+For each profile register a numeric syscall ceiling per completed request
+from a reproducible baseline before comparing variants. Include poll,
+submission, wakeups, failed calls and batch sizes. An unset ceiling blocks
+a pass. XDP early drop remains research only. Exclude AF_XDP and device
+memory receive from the driver set. Reconsider only after repeatable evidence
+of a receive bottleneck after steering and batching, equivalent safety and
+an independently measured benefit.

@@ -160,6 +160,9 @@ The spec supersedes master-spec Component 10 (which becomes a pointer at the ame
 1. THE scheduler SHALL expose `fires_total`, `misfires_total{policy}`, `overrun_total`, `wheel_depth` per core, and catch-up count as metrics per the observability spec (per-core cells)
 2. THE stall-detection metric (Requirement 1.6) SHALL be published on the same cells
 
+3. Publish `*_oldest_age_ms` and depth for each bounded command or dispatch queue per M12. Measure ready dwell separately from intentional time until due. During drain, release or transfer queued work within the shutdown budget and return head age to zero.
+4. Bind each firing to a stable schedule and occurrence identity. Catch-up and leader handoff must not invent a new effect for the same occurrence. Preserve its tenant-scoped [ExecutionIdentity](../sweet-auth/design.md) and evidence through enqueue. Before each protected fire or retry check AUTH-21 with current revocation progress and a fresh authorized resource binding. An enqueue-time lower bound alone cannot authorize a firing. Refuse revoked grants. Count denied, stale and missed occurrences separately.
+
 ### Requirement 11: V1 Cron Leadership (PostgreSQL Advisory Lock)
 
 **User Story:** As an operator running multiple scheduler-capable sweet instances against the same PostgreSQL, I want cron leadership claimed via a single PostgreSQL advisory lock riding the durable task queue's existing connection pool, so that exactly one instance fires cron jobs and standbys take over on leader loss — without any lease infrastructure to operate.
@@ -212,7 +215,7 @@ The spec supersedes master-spec Component 10 (which becomes a pointer at the ame
 
 ### Compatibility
 
-1. THE implementation SHALL compile with Mojo 1.2.0 stable under the ratified pin (constitution Principle I; DR-01): `def`, `(imm)/mut/var/out/deinit/ref`, `Pointer`, `StringSpan`, `alloc(Layout)`, `Array`, `length`
+1. THE implementation SHALL compile with Mojo 1.3.0 stable under the current pin (Principle I, stable channel per DR-01): `def`, `(imm)/mut/var/out/deinit/ref`, `Pointer`, `StringSpan`, `alloc(Layout)`, `Array`, `length`
 2. Cron syntax SHALL follow `crontab(5)` field semantics (minute hour dom month dow) with Vixie weekday numbering
 
 ### Maintainability
@@ -227,3 +230,21 @@ The spec supersedes master-spec Component 10 (which becomes a pointer at the ame
 - **Synthesis decisions:** DR-11 (new spec; shared substrate), DR-20 (SP-2 freeze gate), DR-28 (DB JobStore/multi-node V2 deferral), R10 §3.0 N4, R10 §6 Steps 2 and 9 (timer wheel first — tasks/retry/transport consume it), R10 §7 risk 13 (shared single point — this spec carries the mitigation set).
 - **Cross-references:** sweet-tasks (retry parking; `enqueue` mode default for risky handlers), sweet-lifecycle (scheduler stops dispatching early in shutdown order; jobs in flight left to lease semantics), sweet-observability (per-core metric cells), http/reactor specs (connection timeouts and SSE keep-alives consume the wheel — S1/S5 amendments are MERGE-B).
 - **Amended:** stress-test D5 / owner-ratified 2026-11-28 — added Requirement 11 (V1 cron leadership via a single PostgreSQL advisory lock riding the durable task queue's connection pool; N instances + 1 PG → exactly 1 firing; non-leaders stand by and re-assert on leader loss) and amended Requirement 8.1 + the V2 deferral list accordingly (full lease infrastructure stays V2 with trigger).
+
+## Architectural review
+
+### Cron leadership (Requirement 11.1–11.3 and 12.3)
+
+- **Identity** — Namespace, job ID and scheduled UTC milliseconds identify one occurrence across takeover.
+- **Authority** — At dispatch check freeze, verified session identity and monotonic expiry. Suppress standby launches.
+- **Ownership** — The coordinator pins the lock session. The commit batcher takes queued intents.
+- **Lifetime** — Unlock and close on freeze, hard-close on uncertain unlock. Flush accepted intents before executor drain completes. Already launched effects still need duplicate protection.
+- **Evidence (hypothetical counterexample)** — After the backend PID changes, the old leader enqueues a delayed occurrence alongside the standby.
+
+### Timer handles (Requirement 12.1 and 12.3)
+
+- **Identity** — A slot and generation identify one arm.
+- **Authority** — Check both on stop or rearm. Advance generation before invoking the callback.
+- **Ownership** — The wheel owns intrusive nodes. Callers hold revocable handles.
+- **Lifetime** — Pop invalidates the handle. Keep callback inputs alive through use and advance the wheel through step 7 before teardown at step 8.
+- **Evidence (hypothetical counterexample)** — A callback stops a replacement timer using its popped handle.

@@ -1,7 +1,7 @@
 # Requirements Document: Sweet Server-Sent Events (`sweet-sse`)
 
-**Status:** Normative specification (Draft pending owner review) · **Toolchain:** Mojo `>=1.2.0,<1.3.0` ([S1](../sweet-api-framework/mojo-stability.md) holds Mojo implementation; [N1](../sweet-api-framework/native-migration.md) requires pure-Mojo runtime and libraries).
-**Authority:** Conforms to [Sweet Constitution v3.2.0](../../../sweet/.specify/memory/constitution.md), [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md), [Canonical Operation IR](../sweet-api-framework/operation-ir.md), [Execution Model](../sweet-api-framework/execution-model.md), and [Sweet Memory](../sweet-memory/design.md).
+**Status:** Normative specification (Draft pending owner review) · **Toolchain:** Mojo `>=1.3.0,<1.4.0` ([S1](../sweet-api-framework/mojo-stability.md) holds Mojo implementation; [N1](../sweet-api-framework/native-migration.md) requires pure-Mojo runtime and libraries).
+**Authority:** Conforms to [Sweet Constitution](../../../sweet/.specify/memory/constitution.md), [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md), [Canonical Operation IR](../sweet-api-framework/operation-ir.md), [Execution Model](../sweet-api-framework/execution-model.md), and [Sweet Memory](../sweet-memory/design.md).
 **Supersession:** Supersedes Component 14 ("Server-Sent Events (SSE) Manager") in [history/design.md](../sweet-api-framework/history/design.md) (§Component 14, lines 1010–1200) and retires all 0.26-era spellings (`@value`, `fn`, `inout`, `DTypePointer`, unbounded `Dict`/`List` state, `raises` hot paths, and naive `\n`-only splitting).
 
 ---
@@ -25,7 +25,7 @@ Under [S1](../sweet-api-framework/mojo-stability.md):
 
 - **Designable and modelable now:** All EARS requirements, WHATWG §9.2 wire framing rules, injection-hardening grammar, sans-I/O server and client state machines, 256-byte `SseSlot` layout contracts, `OperationSpec` lowering, memory-budget arithmetic, observability schemas, and AX metadata projections.
 - **Held until S1 admission:** All Mojo runtime implementation code, Mojo unit/property tests, SIMD intrinsics, `epoll`/`io_uring` OS bindings, and benchmark harnesses remain held until every required Modular stdlib and language API carries verified upstream `@stable` evidence on a reviewed toolchain pin (`python3 verification/tooling/stability.py`).
-- **Vocabulary law:** Every type, signature, and contract in this specification uses Mojo 1.2.0 vocabulary (`def`, `mut`, `var`, `out`, `deinit`, `^`, `Pointer`, `StringSpan`, `Span[UInt8]`, `Array`, `length`, `alloc(Layout[...])`). No deprecated 0.26 syntax is permitted.
+- **Vocabulary law:** Every type, signature, and contract in this specification uses Mojo 1.3.0 vocabulary (`def`, `mut`, `var`, `out`, `deinit`, `^`, `Pointer`, `StringSpan`, `Span[UInt8]`, `Array`, `length`, `alloc(Layout[...])`). No deprecated 0.26 syntax is permitted.
 
 ---
 
@@ -210,7 +210,7 @@ Under [S1](../sweet-api-framework/mojo-stability.md):
 
 **User Story:** As an SRE, I want every SSE connection, drop, keep-alive, replay miss, and zero-spin wake visible through `CoreMetrics` and correlated logs with zero hot-path allocation, so that slow consumers or broker saturation are diagnosable immediately.
 
-**Source:** [Constitution v3.2.0](../../../sweet/.specify/memory/constitution.md) Principle V & VI; [sweet-observability/design.md](../sweet-observability/design.md) (`CoreMetrics`, `CardinalityGuard`, `INV-LOG-1..10`, `T1..T9`).
+**Source:** [Constitution](../../../sweet/.specify/memory/constitution.md) Principle V & VI; [sweet-observability/design.md](../sweet-observability/design.md) (`CoreMetrics`, `CardinalityGuard`, `INV-LOG-1..10`, `T1..T9`).
 
 #### Acceptance Criteria
 
@@ -227,7 +227,7 @@ Under [S1](../sweet-api-framework/mojo-stability.md):
 
 **User Story:** As a coding agent or developer inspecting a Sweet service offline, I want `TransportKind::ServerStream[EventSchema]` endpoints, their event schemas, limits, and invariants to be discoverable from `semantic-graph.v1.json` without booting the server.
 
-**Source:** [Constitution v3.2.0](../../../sweet/.specify/memory/constitution.md) Principle XIV; [operation-ir.md](../sweet-api-framework/operation-ir.md) §4 & §8.
+**Source:** [Constitution](../../../sweet/.specify/memory/constitution.md) Principle XIV; [operation-ir.md](../sweet-api-framework/operation-ir.md) §4 & §8.
 
 #### Acceptance Criteria
 
@@ -325,6 +325,24 @@ All targets follow **Constitution Principle IV** (open-loop load generation, ≥
 
 ## Evidence & Traceability
 
-- **Governing contracts:** [Constitution v3.2.0](../../../sweet/.specify/memory/constitution.md) (Principles I–XIV), [philosophy.md](../sweet-api-framework/philosophy.md) (Laws L1–L12), [operation-ir.md](../sweet-api-framework/operation-ir.md) (§3–§8), [execution-model.md](../sweet-api-framework/execution-model.md) (level-triggered epoll disarm & sans-I/O parser contract), [sweet-memory/design.md](../sweet-memory/design.md) (`INV-M1..M8`), [sweet-scheduler/design.md](../sweet-scheduler/design.md) (`TimerWheel`), [sweet-lifecycle/design.md](../sweet-lifecycle/design.md) (3-budget shutdown), [sweet-observability/design.md](../sweet-observability/design.md) (`CoreMetrics`, `CardinalityGuard`, `INV-LOG-1..10`, `T1..T9`), [mojo-stability.md](../sweet-api-framework/mojo-stability.md) (S1), [native-migration.md](../sweet-api-framework/native-migration.md) (N1).
+- **Governing contracts:** [Constitution](../../../sweet/.specify/memory/constitution.md) (Principles I–XIV), [philosophy.md](../sweet-api-framework/philosophy.md) (Laws L1–L12), [operation-ir.md](../sweet-api-framework/operation-ir.md) (§3–§8), [execution-model.md](../sweet-api-framework/execution-model.md) (level-triggered epoll disarm & sans-I/O parser contract), [sweet-memory/design.md](../sweet-memory/design.md) (`INV-M1..M8`), [sweet-scheduler/design.md](../sweet-scheduler/design.md) (`TimerWheel`), [sweet-lifecycle/design.md](../sweet-lifecycle/design.md) (3-budget shutdown), [sweet-observability/design.md](../sweet-observability/design.md) (`CoreMetrics`, `CardinalityGuard`, `INV-LOG-1..10`, `T1..T9`), [mojo-stability.md](../sweet-api-framework/mojo-stability.md) (S1), [native-migration.md](../sweet-api-framework/native-migration.md) (N1).
 - **Standards & external references:** WHATWG HTML Living Standard §9.2 (Server-Sent Events); RFC 9112 (HTTP/1.1); RFC 9113 (HTTP/2 §8.2.2); RFC 9114 (HTTP/3 §4.2); RFC 9457 (Problem Details); Flare design-study reference (DR-02, `flare/http/sse.mojo` cross-wire streaming, lone-CR hardening, and documented `EPOLLOUT` idle-spin ceiling); Elysia 1.4.28/2.0 pull-based streaming backpressure.
 - **Historical continuity:** Supersedes [history/design.md](../sweet-api-framework/history/design.md) Component 14 (lines 1010–1200).
+
+## Architectural review
+
+### Replay and broadcast (Requirement 3, Requirement 7, Requirement 8)
+
+- **Identity** — A topic and event cursor identify a replay position across reconnects. Each subscription has its own delivery progress.
+- **Authority** — Check cursor availability at reconnect and subscription state and ring capacity before enqueueing each replayed or live event.
+- **Ownership** — Topic history holds a bounded reference to formatted bytes. Each subscriber ring retains its own reference for delivery.
+- **Lifetime** — Eviction ends replay eligibility. Reclaim bytes only after history, queued subscribers and outstanding writes release their references.
+- **Evidence (hypothetical)** — History wraps during a slow write and the subscriber receives newer bytes under the earlier event ID.
+
+### Parking and shutdown (Requirement 5, Requirement 6, Requirement 9)
+
+- **Identity** — A wake addresses the owning core's slot and generation across idle periods.
+- **Authority** — Recheck generation, live subscription and last emission on heartbeat wake. Reset ends producer polling immediately.
+- **Ownership** — The detached SseSlot retains copied cursor state and the ring after the request arena resets.
+- **Lifetime** — Unsubscribe and fence lazy wakes on close. Return the slot and ring after transport teardown and all in-flight write completions.
+- **Evidence (hypothetical)** — Reconnect into a recycled slot and the previous subscription's heartbeat wakes the new producer early.

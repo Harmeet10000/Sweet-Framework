@@ -1,6 +1,8 @@
 # Request Lifecycle Performance Architecture & Flare Adoption Blueprint
 
-**Status:** Normative performance specification · **Toolchain:** Mojo `>=1.2.0,<1.3.0` ([S1](mojo-stability.md) holds Mojo implementation; [N1](native-migration.md) requires pure-Mojo runtime and libraries).
+[Architectural review](requirements.md#architectural-review)
+
+**Status:** Normative performance specification · **Toolchain:** Mojo `>=1.3.0,<1.4.0` ([S1](mojo-stability.md) holds Mojo implementation; [N1](native-migration.md) requires pure-Mojo runtime and libraries).
 **Authority:** Operationalizes **Laws L5–L9, L11** of [philosophy.md](philosophy.md), [operation-ir.md](operation-ir.md), [execution-model.md](execution-model.md), and [Sweet Memory](../sweet-memory/design.md) across every nanosecond of a request's 10 µs CPU budget (100,000 req/s/core stretch target in [implementation-roadmap.md](implementation-roadmap.md)).
 
 ---
@@ -146,7 +148,7 @@ Every item below was verified directly against Flare's Mojo 1.2 source code (des
 
 ## 4. Mojo 1.2 Compiler & Standard-Library Performance Landmines (Normative Rules)
 
-Discovered directly from auditing production Mojo 1.2 networking code; every future S1-cleared Sweet module MUST enforce these rules:
+These rules come from a review of networking code on Mojo 1.2. Recheck the compiler behavior and costs on the current lock. The original observations do not establish performance on 1.3.0. Every future S1-cleared Sweet module MUST enforce these rules:
 
 1. **Never use `String(unsafe_from_utf8=span)` on validated hot paths:** Mojo 1.2 still invokes `_is_valid_utf8_runtime` (~5% CPU) and aborts under `-D ASSERT=all`. Keep views as `StringSpan`; when an owned `String` is genuinely required at a tier escape after upstream validation, use `String(unsafe_uninit_length=n)` + `unsafe_memcpy`.
 2. **Never use `List.resize(n, 0)` before overwriting a buffer:** It triggers `__memset_avx2` zero-fill right before `memcpy` overwrites the exact same L1d lines. Write directly into pre-allocated `HeadroomSlab` / `Arena` pointers or use `resize(unsafe_uninit_length=...)`.

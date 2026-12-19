@@ -1,6 +1,8 @@
 # Canonical Operation IR · Single Source of Truth
 
-**Status:** Normative architecture specification · **Toolchain:** Mojo `>=1.2.0,<1.3.0` ([S1](mojo-stability.md) holds Mojo implementation; [N1](native-migration.md) requires pure-Mojo runtime and tooling).
+[Architectural review](requirements.md#architectural-review)
+
+**Status:** Normative architecture specification · **Toolchain:** Mojo `>=1.3.0,<1.4.0` ([S1](mojo-stability.md) holds Mojo implementation; [N1](native-migration.md) requires pure-Mojo runtime and tooling).
 **Authority:** Resolves the multi-source-of-truth fracture documented in [session-audit.md](../session-audit.md) (§2) and implements **Law 1, Law 2, Law 4, Law 6, and Law 7** of [philosophy.md](philosophy.md).
 
 ---
@@ -57,7 +59,7 @@ Each could drift independently (for example, tightening `users.get`'s `id` bound
 │ HOT EXECUTION IMAGE │      │  COLD WIRE TABLES   │      │ OFFLINE AX & DOCS   │
 │ (.text.sweet.hot +  │      │ (.rodata, shared    │      │ (semantic-graph.v1  │
 │  .rodata, 2 MiB     │      │  process-static)    │      │  + OpenAPI 3.1)     │
-│  HugePage packed)   │      │                     │      │                     │
+│  optional packing)  │      │                     │      │                     │
 │ • Static MPH + flat │      │ • ErrorTag -> RFC   │      │ • Stable IDs + byte │
 │   16B DFS radix     │      │   9457 / H2 / H3 /  │      │   source spans      │
 │ • L1i-resident      │      │   WS close mapping  │      │ • code_digest vs    │
@@ -92,7 +94,7 @@ Inspired by EffectTS's `Exit<A, E>` and *Real World OCaml*'s "make illegal state
 - **OUT-2 (Move-Only Consumption):** Extracting `A` or `E` consumes `Outcome` by move (`deinit` / `^`), making post-consumption tag inspection or double-unwrap impossible.
 - **OUT-3 (Total Error Coverage):** `AppPlan.freeze()` SHALL reject any `OperationSpec` whose closed `E` union contains a tag with no route-local, plugin-subtree, or global mapper (`SW201`). Catch-all wildcard branches do not satisfy static coverage for declared tags.
 - **OUT-4 (Non-Swallowable Interruption):** Domain `.map_err()` / `.recover()` combinators operate exclusively on `Fail(E)`. An `Abort` exit always unwinds the scope stack unconditionally.
-- **OUT-5 (No Silent `Outcome` Loss):** `Outcome[A, E]` SHALL NOT implement implicit copy; helpers that erase `Abort` into `Bool` or `Optional[A]` are forbidden (`SW204`). Because Mojo 1.2 lacks linear types and uses ASAP destruction, enforcement is provided by the framework-owned `consume_or_report()` carrier seam (recording `sweet_outcome_unhandled_drop_total` + `Abort(Defect)` if an unconsumed handle exits scope) plus the decidable freeze-time `SW201` wire-mapper coverage check.
+- **OUT-5 (No Silent `Outcome` Loss):** `Outcome[A, E]` SHALL NOT implement implicit copy; helpers that erase `Abort` into `Bool` or `Optional[A]` are forbidden (`SW204`). To enforce consumption independently of compiler lifetime checks, use the framework-owned `consume_or_report()` carrier seam (recording `sweet_outcome_unhandled_drop_total` + `Abort(Defect)` if an unconsumed handle exits scope) plus the decidable freeze-time `SW201` wire-mapper coverage check.
 - **OUT-6 (Infallible, Non-Parking, Cause-Preserving Finalizers):** `defer_hooks`, `Arena.on_reset` callbacks, and `Pull[O, R].release(reason)` finalizers MUST be infallible (never `raises`), **non-parking** (synchronous state transition + nonblocking `Close+Sync` or bounded fire-and-forget SQE return only; if a PG `PortalClose` socket write returns `EAGAIN`, `release()` returns a bounded retire action that poisons and closes the socket rather than parking or returning an unsynced connection to the pool), and **abort-preserving**: if an active exit is `Abort(primary)` and a finalizer records `Defect(secondary)`, `Abort(primary)` remains the controlling lifecycle exit while `secondary` attaches to the `WideEvent` suppression list. A finalizer can **never** overwrite `Abort` with `Ok` or `Fail`.
 
 ### 3.2 `SchemaNode` & `Ref:Rain` Structural Deduplication
@@ -119,7 +121,7 @@ One declaration specifies every operation in the application:
 | **Phase-1 Parts (`FromRequestParts`)** | `path_schema_id`, `query_schema_id`, `header_schema_id`, `cookie_schema_id`, `usage_mask: UInt32` (Sucrose mask of actually-accessed parts) | Parts extractors, lazy decoders, lazy HMAC cookie verifier |
 | **Phase-2 Body (`FromRequest`, ≤ 1)** | `body_mode: None \| Buffered(schema_id, max_bytes) \| Streamed(chunk_budget)` | Single-consumer body admission, fused SIMD validate-while-parse, streaming proxy |
 | **Outputs & Errors** | `success_schema_id`, `success_status`, `error_union_id` (closed set of `ErrorTag` + status + RFC 9457 type URI), `exact_mirror: Bool`, `read_only_projection: Optional[QueryId]` | Headroom serializer, RFC 9457 error emitter, Direct-to-Wire DB→JSON fast path, OpenAPI |
-| **Effects & Composition** | `middleware_ids` (ordered inner app-middleware list), `authz_scope: AuthzScope` (`Public \| SelfPrincipal \| Protected(AuthzContract)`), `required_ports` (narrow `FromRef`-style traits), `provided_ports` (from auth/derive stages), `guard_mode: Override \| Standalone`, `public_unauthenticated: Bool`, `replay_safe: Bool`, `allow_0rtt: Bool`, `defer_hooks` | `AppPlan.freeze()` DAG, auth/authz (`SW504–SW507`, `SW510–SW512`) & guard checker, per-worker `RuntimeContext` capability projection, AX `inspect` |
+| **Effects & Composition** | `middleware_ids` (ordered inner app-middleware list), `authz_scope: AuthzScope` (`Public \| SelfPrincipal \| Protected(AuthzContract)`), `required_ports` (narrow `FromRef`-style traits), `provided_ports` (from auth/derive stages), `guard_mode: Override \| Standalone`, `public_unauthenticated: Bool`, `replay_safe: Bool`, `idempotency_contract: Optional[IdempotencyContract]`, `allow_0rtt: Bool`, `defer_hooks` | `AppPlan.freeze()` DAG, auth/authz (`SW504–SW507`, `SW510–SW512`) & guard checker, per-worker `RuntimeContext` capability projection, AX `inspect` |
 | **Budgets & Execution** | `scratch_cap_bytes`, `reply_cap_bytes`, `deadline_ms`, `park_mode: SyncFast \| PendingSlot(size_bytes <= 256) \| BudgetedPark(blocks: UInt8)`, `stream_limits` (for SSE/WS) | `sweet-memory` block reservation (`INV-M8`), `PendingSlot` pool (`ParkSafe`), `TimerWheel` |
 | **Derived Obligations** | `capabilities: BitSet` (derived exclusively from total stage port closure + `TransportKind`; manual declaration acts only as a freeze equality assertion), `derived_obligations` | Offline AX `impact`, `verify --plan`, future formal-verification selectors |
 
@@ -163,14 +165,14 @@ Combining **Axum's ownership-enforced extraction split** with **Elysia v2's Sucr
 5. **Opt-In Rejection Handling (Axum Pattern):**
    - By default, extractor failures transition immediately to `Fail(ValidationError | ParseError)` and render RFC 9457 Problem Details.
    - A handler may opt in to receive `Outcome[T, ExtractorError]` directly to customize recovery while still keeping the failure tag visible in `OperationSpec.error_union_id`.
-6. **Mojo 1.2 ASAP-Destruction & `ParkSafe` Boundary Discipline (`INV-M2`, `INV-M5`):**
-   - Because Mojo 1.2 ASAP destruction drops local `var` bindings after their last lexical mention rather than at C++/Rust block exit, generated glue MUST NOT rely on lexical RAII guards for `RequestArena` or `ReceiveSlab` liveness; `RequestRunner` pins both across extraction, handler execution, and serialization before invoking `reset()` / `release()` explicitly.
+6. **Mojo ASAP-Destruction & `ParkSafe` Boundary Discipline (`INV-M2`, `INV-M5`):**
+   - Because [Mojo lifetimes](https://mojolang.org/docs/manual/values/) extend through the last use, including uses through live references, but can end before scope exit, generated glue MUST NOT rely on lexical RAII guards for `RequestArena` or `ReceiveSlab` liveness; `RequestRunner` pins both across extraction, handler execution, and serialization before invoking `reset()` / `release()` explicitly.
    - Every continuation schema stored in a `PendingSlot` MUST satisfy `ParkSafe` (`SW106`): flat value scalars, generational handles, or detached inline byte arrays only — **zero `Span`, `Pointer`, or `RequestView` fields** may cross an I/O suspension point.
 
 ### 3.4.1 Effect Resilience Superpowers & Resource-Safe Pull Streams
 Grounded in Frasure (*Effect-Oriented Programming* Ch. 3, 9) and Pilquist (*FP in Scala 2e* Ch. 13, 15):
 - **Declared Resilience Combinators (on Outbound/Port Ops):** `Timeout(ms)` (monotonic `TimerWheel`), `Retry(full_jitter, 20% budget, idempotency-gated)`, `Bulkhead(max_concurrent)` (per-core counter), `SingleFlight(key)` (coalesces thundering-herd cache misses onto one leader + generational `Waker` followers), `CircuitBreaker` (per-core trip + SPSC broadcast), and opt-in **`Hedge(delay_ms)`** (issues a secondary request on a different healthy backend ONLY for operations whose `CanonicalOpIR` declares `replay_safe = True`, cancelling the loser on first winner response).
-- **Static Replay-Safety Gate (`SW208`):** `replay_safe` defaults to `False` whenever transitive capabilities include `DbTx` or `DurableEnqueue` unless an explicit `IdempotencyKey` extractor + deduplication ledger is attached. Attaching `Retry`, `Hedge`, or `allow_0rtt = True` (TLS 1.3 / QUIC early data) to an operation with `replay_safe == False` fails `AppPlan.freeze()` (`SW208`).
+- **Static Replay-Safety Gate (`SW208`):** Operations reaching `DbTx` or `DurableEnqueue` default to `replay_safe = False`. Keep the deduplication contract separate from that flag. Apply [RES-05](../sweet-resilience/requirements.md) at freeze. Sequential retry needs replay safety or an explicit deduplication contract covering the effect, all eligible destinations and the retry window. Bind the original scoped key and request fingerprint to the same enforcing ledger across attempts. Stop if that binding is lost. Concurrent hedging and [0-RTT](../sweet-http3/requirements.md#requirement-7-0-rtt-replay-safety) require replay safety even with a contract. Reject a non-replayable body for any replay path. Transport policy can further restrict admission.
 - **Resource-Safe `Pull[O, R]` Streams:** `ServerStream` (SSE/HTTP chunked/H2/H3) and ORM streaming cursors execute as pull-based state machines whose infallible, non-parking `release(reason)` finalizer (`OUT-6`) is guaranteed to run on normal EOF, consumer drop, peer reset, timeout, or drain — preventing leaked DB portals or socket buffers.
 - **SLO & Wide-Event Metadata:** Each `OperationSpec` may declare `sli_latency_ms` and `sli_error_classes` so `sweet-observability` evaluates `sli_eligible`/`sli_good` and local tail-biased wide-event promotion directly from the frozen `AppPlan` with zero duplicate config.
 
@@ -189,12 +191,14 @@ Adopted from Elysia v2 and Constitution Principle XII:
 `AppPlan.freeze()` runs **once** at build/boot time (and in inert dry-run mode for offline CLI/LSP tools without binding sockets or acquiring live DB/network providers):
 
 1. **Schema Interning (`Ref:Rain`):** Canonicalize every `SchemaNode`, compute `(structural_digest, doc_digest)`, deduplicate identical structures, generate `Exact Mirror` projection masks and `@secret` redaction bitmaps, and verify constant-time equality rules on `Secret[T]` (`SW205`).
+   - For each `borrowed_span` carry source owner, input epoch, bounds, representation alignment and last permitted use in the structural contract. Require alignment proof or a checked copy before typed access. Reject escape beyond release or park (`SW106`), even for equal-sized representations.
+   - Run the published compatibility check (`SW215`) before materialization. Failure leaves no partially usable plan.
 2. **Route Normalization, Width Bounds & Guard Inheritance Check:** Partition routes into:
    - **Static Exact Table** (compiled into a `.rodata` Minimal Perfect Hash + exact length/SIMD `memcmp` guard, or length-bucketed SWAR switch).
    - **Dynamic Flat Radix Table** (pointer-free, DFS-ordered, 16-byte `CompactNode` array = 4 nodes/cache line, `UInt16` child offsets, strict literal > nonempty-param > terminal-wildcard precedence).
    - Reject duplicate normalized shapes, duplicate capture names, non-terminal wildcards, and ambiguous overlapping methods (`SW203`), radix node counts `> 65,535` or `max_head_bytes > 65,535` (`SW209`), and any `guard_mode = Standalone` subtree that strips an inherited security guard (`Auth`, `TenantScope`, `Csrf`) without explicit `public_unauthenticated = True` (`SW206`).
 3. **Provider DAG, Capability Projection & Scope Escape Validation:** Compute comptime topological startup waves (`sweet-lifecycle`). Reject missing ports (`SW101` with full dependency path), cycles (`SW102`), duplicate providers without explicit override (`SW103`), longer-lived worker providers capturing shorter-lived request/session borrows (`SW104`), and undeclared ambient OS/network/DB authority bypassing `RuntimeContext`'s capability-masked `FromRef` projection (`SW105`).
-4. **Exhaustive Failure, Auth/Authorization, Direct-to-Wire & Replay-Safety Check:** Verify every tag in every `OperationSpec.error_union_id` (including middleware and extractor failures) resolves to an explicit wire status and serializer (`SW201`); verify auth key/cookie/OIDC/`AuthPolicy.Strict` invariants (`SW504`–`SW507`); verify every operation touching a protected resource type declares `AuthzScope.Protected(AuthzContract)` (`ObjectCheck`, `CreateCheck`, or `ListFilter`) with canonical resource binding (`SW510`, while pure self-session routes declare `AuthzScope.SelfPrincipal`), valid stratified policy references (`SW511`), and sound filter plan (`SW512`); verify `read_only_projection` queries bind 1:1 to `success_schema_id`'s non-`@secret` `Exact Mirror` columns under `READ ONLY` execution with `AlwaysAllow` or `Exact` SQL-pushed filter plans only (`SW207`); reject `Retry`/`Hedge`/`allow_0rtt` when `replay_safe == False` (`SW208`).
+4. **Exhaustive Failure, Auth/Authorization, Direct-to-Wire & Replay-Safety Check:** Verify every tag in every `OperationSpec.error_union_id` (including middleware and extractor failures) resolves to an explicit wire status and serializer (`SW201`); verify auth key/cookie/OIDC/`AuthPolicy.Strict` invariants (`SW504`–`SW507`); verify every operation touching a protected resource type declares `AuthzScope.Protected(AuthzContract)` (`ObjectCheck`, `CreateCheck`, or `ListFilter`) with canonical resource binding (`SW510`, while pure self-session routes declare `AuthzScope.SelfPrincipal`), valid stratified policy references (`SW511`), and sound filter plan (`SW512`); verify `read_only_projection` queries bind 1:1 to `success_schema_id`'s non-`@secret` `Exact Mirror` columns under `READ ONLY` execution with `AlwaysAllow` or `Exact` SQL-pushed filter plans only (`SW207`); apply the static replay-safety gate above to each enabled policy independently (`SW208`).
 5. **Memory Budget & `ParkSafe` Verification (`INV-M8`):** Verify every parked continuation satisfies `ParkSafe` (`SW106`) and fits within fixed 256-byte `PendingSlot` storage unless explicitly declared as `BudgetedPark(blocks)` (`SW210` — silent runtime overflow into 64 KiB `BlockPool` blocks is forbidden). Sum per-worker fixed pools, `PendingSlot` tables, `BudgetedPark` blocks, connection slots, emergency refusal slabs, and worst-case route reply budgets against worker capacity; fail boot before binding any socket if overcommitted.
 6. **Total Capability-to-Obligation Auto-Derivation:** Walk the **total stage closure** (`OperationSpec.required_ports ∪ middleware_ids[*].required_ports ∪ extractors[*].required_ports ∪ defer_hooks[*].required_ports`) + `TransportKind` so extractors and `defer_hooks` can never smuggle untracked side effects:
 
@@ -212,6 +216,34 @@ Adopted from Elysia v2 and Constitution Principle XII:
 
 ---
 
+### 4.1 Published wire compatibility · SW215
+
+> **Finalized · 2026-12-19 · Decision 9.** Gate publication on an offline comparison against immutable schema
+> exports from every supported release.
+
+Freeze compares every exported event, webhook, error, admin, HTTP and codec schema
+against the immutable, digest-pinned schema exports of supported releases. Key the
+history by (producer namespace, stable type, major). Derive candidates from the same
+frozen descriptors used for emission. A missing baseline is allowed only for a declared
+first publication confirmed absent from the release inventory. Missing history,
+ambiguous lineage, incompatible removal or an unknown comparison blocks publication.
+No mutable second manifest or network lookup is required at runtime.
+
+Apply [validator Req 50](../sweet-validator/requirements.md) to **each** retained
+version. Require both directions wherever mixed deployments can read and write.
+Treat renamed fields, newly mandatory values, narrowed ranges, changed nullability,
+unknown enum variants and changed defaults as breaking unless the declared direction
+can still read every permitted message with the same semantics. Adding an optional
+field also breaks a strict old reader. Check the actual wire layout before defaults.
+Compare deletions using the previous export as well as additions using the new one.
+
+For example, making `currency` required in `invoice.paid.v1` fails with the field
+path, producer, reader version, direction and repair. Publish `v2` alongside `v1`
+and keep both routes and readers until [lifecycle Req 11](../sweet-lifecycle/requirements.md)
+allows retirement. A major bump alone cannot retire the old route. Changes to error
+retryability, conflict meaning, authorization or event timing also require behavioral
+review under AX-04, even with an identical byte layout.
+
 ## 5. Profile-Stratified Hybrid Lowering & CPU Frontend Packing (The Chosen Ones Architecture)
 
 Naive AOT frameworks hit a severe hardware cliff at 300–1,000 endpoints: monomorphizing every route's middleware, validator, JSON parser, and serializer inflates hot `.text` to 4–12 MiB, thrashing the **32 KiB L1i cache**, **Decoded Stream Buffer (µop cache)**, **Branch Target Buffer (BTB)**, and **iTLB (64–128 4 KiB entries)**.
@@ -227,9 +259,13 @@ Sweet eliminates this cliff structurally via **three coupled lowering rules**:
 - Operations explicitly annotated `@hot` or identified by LLVM PGO / BOLT profiles as carrying the top traffic share (e.g., top 16–32 endpoints covering 80–95% of RPS) lower into **fully specialized, zero-table direct machine code** with pre-baked `.rodata` HTTP status+header prefixes and inline JSON fragment writers.
 - **Hard Code-Size Guard:** Total specialized + framework hot code placed in `.text.sweet.hot` is capped by a configurable build budget (default **≤ 1.5 MiB**, target active hot core **≤ 24 KiB**). Exceeding the cap emits a build diagnostic and demotes lower-weight routes back to Tier-A table execution.
 
-### 5.3 Single-iTLB-Entry 2 MiB HugePage `.text.sweet.hot` Packing
-- Linker section ordering groups Sweet's hot loop (`reactor -> framing -> router -> dispatcher -> L1i-resident codec -> headroom serializer -> CoreMetrics`) into a contiguous `.text.sweet.hot` section aligned to 2 MiB.
-- Because Linux `madvise(MADV_HUGEPAGE)` does not promote standard file-backed executable mappings on most kernels, 2 MiB iTLB backing is achieved either via explicit `hugetlbfs` opt-in or startup copy of `.text.sweet.hot` into a 2 MiB-aligned anonymous mapping remapped `mprotect(PROT_READ | PROT_EXEC)` (with best-effort probe + fallback metric `sweet_itlb_hugepage_active`).
+### 5.3 Hot text placement and mapping evidence
+Group hot code as an optional linker optimization. Alignment and section size alone
+prove neither huge-page backing nor the number of TLB entries used. Budget for base
+pages. Record the final link map, live executable mapping and page sizes during load
+before claiming huge-page coverage. Missing or mixed evidence leaves the optimization
+unconfirmed. Keep ordinary executable mappings as the fallback. Do not relocate live
+code by copying arbitrary instructions or weakening write/execute protections.
 
 ---
 
@@ -278,7 +314,7 @@ All benchmarks obey **Constitution Principle IV** (open-loop `wrk2`, ≥ 100k sa
 
 - **One Edit, Global Coherence:** Tightening a field bound (e.g., `users.get` `id <= 7`) in the single `OperationSpec` atomically updates dispatch, validation, OpenAPI 3.1, `sweet inspect users.get --json`, `sweet diff`, and `sweet impact`.
 - **Zero-Drift Build Fingerprint:** Both the compiled binary (`/status` admin endpoint) and `semantic-graph.v1.json` embed `(code_digest, doc_digest, toolchain_pin, target_triple)`. Any mismatch fails `sweet check` and `sweet replay` closed.
-- **Deterministic Offline Diagnostics:** `SW101` (missing port + full edge path), `SW102` (cycle path), `SW103` (duplicate provider), `SW104` (scope escape), `SW105` (undeclared capability / ambient authority bypass), `SW106` (non-`ParkSafe` view/pointer crossing into `PendingSlot`), `SW201` (unmapped `Fail(E)` tag), `SW202` (duplicate body consumer), `SW203` (route shape conflict), `SW204` (discarded linear `Outcome[A, E]`), `SW205` (non-constant-time `Secret[T]` comparison), `SW206` (security guard stripped by `Standalone` without `public_unauthenticated = True`), `SW207` (`read_only_projection` Direct-to-Wire schema/mutation/`Superset`-authz violation), `SW208` (`Retry`/`Hedge`/`allow_0rtt` on `replay_safe == False`), `SW209` (`UInt16` radix-node or `max_head_bytes` overflow), `SW210` (unbudgeted `> 256 B` `PendingSlot`), `SW301` (N1 forbidden dependency), `SW302` (unsupported capability), `SW504`–`SW507` (`sweet-auth` crypto/CSRF/OIDC/`AuthPolicy.Strict` freeze checks), `SW510`–`SW512` (`sweet-auth` `AuthzContract`/policy/filter freeze checks).
+- **Deterministic Offline Diagnostics:** `SW101` (missing port + full edge path), `SW102` (cycle path), `SW103` (duplicate provider), `SW104` (scope escape), `SW105` (undeclared capability / ambient authority bypass), `SW106` (non-`ParkSafe` view/pointer crossing into `PendingSlot`), `SW201` (unmapped `Fail(E)` tag), `SW202` (duplicate body consumer), `SW203` (route shape conflict), `SW204` (discarded linear `Outcome[A, E]`), `SW205` (non-constant-time `Secret[T]` comparison), `SW206` (security guard stripped by `Standalone` without `public_unauthenticated = True`), `SW207` (`read_only_projection` Direct-to-Wire schema/mutation/`Superset`-authz violation), `SW208` (failed replay-safety gate for retry, hedge or early data), `SW209` (`UInt16` radix-node or `max_head_bytes` overflow), `SW210` (unbudgeted `> 256 B` `PendingSlot`), `SW215` (incompatible or missing published schema history), `SW301` (N1 forbidden dependency), `SW302` (unsupported capability), `SW504`–`SW507` (`sweet-auth` crypto/CSRF/OIDC/`AuthPolicy.Strict` freeze checks), `SW510`–`SW512` (`sweet-auth` `AuthzContract`/policy/filter freeze checks).
 
 ---
 

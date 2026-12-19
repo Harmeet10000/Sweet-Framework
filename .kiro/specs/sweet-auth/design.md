@@ -1,8 +1,10 @@
 # Design: Sweet Auth (Pure-Mojo Security & Authentication)
 
+[Architectural review](requirements.md#architectural-review)
+
 **Status:** Normative architecture target; implementation is held by S1 and N1.
-**Toolchain target:** Mojo `>=1.2.0,<1.3.0`.
-**Authority:** Sweet Constitution v3.2.0, [Canonical Operation IR](../sweet-api-framework/operation-ir.md), [Sweet Memory](../sweet-memory/design.md), [Sweet HTTP Client](../sweet-http-client/design.md), [Sweet State](../sweet-state/design.md), [Sweet Guard](../sweet-guard/design.md), [Authorization Research](authorization-research.md), and [requirements](requirements.md).
+**Toolchain target:** Mojo `>=1.3.0,<1.4.0`.
+**Authority:** Sweet Constitution, [Canonical Operation IR](../sweet-api-framework/operation-ir.md), [Sweet Memory](../sweet-memory/design.md), [Sweet HTTP Client](../sweet-http-client/design.md), [Sweet State](../sweet-state/design.md), [Sweet Guard](../sweet-guard/design.md), [Authorization Research](authorization-research.md), and [requirements](requirements.md).
 
 ---
 
@@ -28,8 +30,8 @@ Most historical auth CVEs stem from **reusing one runtime key bag or secret acro
 
 ## 2. Core Data Structures, Compiler Barriers & Zero-Copy Verification
 
-### 2.1 `SecretBytes`, `MADV_DONTDUMP` Slabs & Mojo 1.2 / LLVM Constant-Time Barriers
-Because Mojo 1.2 moves value structs across stack frames/registers with ASAP destruction, storing raw secret bytes inline inside a `Movable` value struct leaves **un-zeroized stack-spill copies**, while LLVM `-O3` (`InstCombine` / `SimplifyCFG` / dead-store elimination) routinely optimizes naive `ct_eq` XOR loops into short-circuit branches and strips dead `memset(0)` calls:
+### 2.1 `SecretBytes`, `MADV_DONTDUMP` Slabs & Mojo / LLVM Constant-Time Barriers
+Moving a `Movable` value struct with inline secret bytes across stack frames or registers can leave **un-zeroized stack-spill copies**, while LLVM `-O3` (`InstCombine` / `SimplifyCFG` / dead-store elimination) routinely optimizes naive `ct_eq` XOR loops into short-circuit branches and strips dead `memset(0)` calls:
 
 - **Non-`Copyable` Handle-Backed Secrets:** Long-lived keys reside in pinned `MADV_DONTDUMP` `KeySlab` pages (`SWKY` forensic tag, redacted by `sweet dump`); request-scoped secret scratch (`v4.local` plaintext, decoded secrets) allocates via `Arena.alloc(..., is_secret=True)` so `Arena.reset()` wipes `[0 .. secret_dirty_end)` automatically (`P-M12`). Moving a `SecretBytes` handle copies an 8/16-byte descriptor—**never** raw key bytes across stack frames.
 - **Opaque LLVM Optimization Barriers:**
@@ -50,8 +52,8 @@ To prevent `>= 64` role/scope bit-shift UB and multi-tenant issuer spoofing whil
 | `issued_at_s: Int64` | `48` | `8 B` | Signed 64-bit UTC epoch seconds (checked vs `min_issued_at_s`) |
 | `expires_at_s: Int64` | `56` | `8 B` | Signed 64-bit UTC epoch seconds (`exp`) |
 | **Cache Line 1 — Capabilities & Provenance (`64 B` exact)** | | | |
-| `roles_mask: InlineArray[UInt64, 2]` | `64` | `16 B` | Up to `128` frozen roles (0 heap alloc; unknown wire roles -> `None`) |
-| `scopes_mask: InlineArray[UInt64, 4]` | `80` | `32 B` | Up to `256` frozen scopes (1 AVX2 `vpand` check in `require_scopes`) |
+| `roles_mask: Array[UInt64, 2]` | `64` | `16 B` | Up to `128` frozen roles (0 heap alloc; unknown wire roles -> `None`) |
+| `scopes_mask: Array[UInt64, 4]` | `80` | `32 B` | Up to `256` frozen scopes (1 AVX2 `vpand` check in `require_scopes`) |
 | `claims_res: UInt64` | `112` | `8 B` | Packed `(start: UInt32, end: UInt32)` `RequestArena` custom `Claims` slice |
 | `auth_ver: UInt32` | `120` | `4 B` | Subject `auth_version` watermark for instant password-reset revocation |
 | `issuer_id: UInt16` | `124` | `2 B` | Frozen `IssuerId` (`0` = first-party; binds external IdPs to pinned tenant) |
@@ -94,7 +96,7 @@ To prevent `>= 64` role/scope bit-shift UB and multi-tenant issuer spoofing whil
 - **Constant-Work Enumeration Defense & Load Shedding:** Missing-username logins substitute a process-boot-generated dummy PHC hash with identical `(m, t, p)` parameters so queue wait + Argon2id runtime match valid accounts. Dequeued jobs past `deadline_ns` or with cancelled waiters abort immediately without hashing; full queues shed via `Outcome.Abort(CapacityShed)` (`503` + `Retry-After`) behind `sweet-guard` per-IP/account GCRA limits.
 
 ### 3.2 Lock-Free Epoch-Published `JwksSnapshot` (SWR + `stale-if-error`)
-- **Zero-Lock Cross-Core Reads & Pre-Filtered `32`-Key Cap:** Each configured OIDC `IssuerId` filters upstream JWKS entries to signing keys matching configured algorithms (`use == "sig"` or omitted, matching `alg`/`kty`, discarding encryption/unrelated keys before admission) and publishes an immutable `JwksSnapshot` (`InlineArray[JwkEntry, 32]` = up to `16` active + `16` retiring grace keys, plus `snapshot_gen: UInt64`). Reactor cores observe `snapshot_gen` with an acquire load and copy updated key entries into core-local storage only when it advances; publication uses a release store. Retired snapshots remain leased until quiescent readers drain.
+- **Zero-Lock Cross-Core Reads & Pre-Filtered `32`-Key Cap:** Each configured OIDC `IssuerId` filters upstream JWKS entries to signing keys matching configured algorithms (`use == "sig"` or omitted, matching `alg`/`kty`, discarding encryption/unrelated keys before admission) and publishes an immutable `JwksSnapshot` (`Array[JwkEntry, 32]` = up to `16` active + `16` retiring grace keys, plus `snapshot_gen: UInt64`). Reactor cores observe `snapshot_gen` with an acquire load and copy updated key entries into core-local storage only when it advances; publication uses a release store. Retired snapshots remain leased until quiescent readers drain.
 - **Outage Resilience & Rotation Overlap:** Background `SingleFlight` refresh triggers asynchronously at `soft_ttl` (e.g., `80%` of `Cache-Control: max-age`) while serving warm keys (`stale-while-revalidate`). If the upstream IdP returns `5xx` or times out, un-revoked keys continue serving up to `hard_stale_ttl` (`stale-if-error`). Replaced keys remain valid for `retired_key_grace_s` (default `300 s`, bypassed on emergency flush). Unknown `kid` misses obey a per-issuer `min_refresh_interval_s` (`10 s`) plus a 64-slot negative-`kid` ring (`60 s`) so random-`kid` floods trigger at most `0.1` req/s outbound over `sweet-http-client` (`HTTPS`, `EgressPolicy.PublicOnly` or explicit `EgressPolicy.AllowInternal(cidr_allowlist)` for private-VPC enterprise IdPs).
 
 ### 3.3 OAuth2 / OIDC Transaction Binding & Refresh-Token Family Reuse Detection
@@ -294,7 +296,7 @@ An errored deny guard is treated exactly like an `Indeterminate` deny guard. Thi
 
 `Authenticator` proves identity. `Authorizer` decides access. Keeping them separate prevents a verified token from being mistaken for an authorization decision and lets authentication be swapped independently from the authorization engine.
 
-The Mojo below is an illustrative authoring surface, not a claim that Mojo 1.2 admits every construct literally. The implementation uses one concrete/generic engine selected at freeze, not a runtime trait object. `authenticate` returns one `Outcome[AuthResult, AuthError]` (principal + context), not an `out` channel plus a second return. Compiled rewrite/filter tables are flat tagged arrays (`kind: UInt8`, `UInt32` child indices), not recursive payload enums. No `Span` or borrowed arena data crosses a `PendingSlot` park.
+The Mojo below is an illustrative authoring surface, not a claim that the locked compiler admits every construct literally. The implementation uses one concrete/generic engine selected at freeze, not a runtime trait object. `authenticate` returns one `Outcome[AuthResult, AuthError]` (principal + context), not an `out` channel plus a second return. Compiled rewrite/filter tables are flat tagged arrays (`kind: UInt8`, `UInt32` child indices), not recursive payload enums. No `Span` or borrowed arena data crosses a `PendingSlot` park.
 
 ```mojo
 struct AuthResult[Principal: Movable]:
@@ -473,6 +475,55 @@ Decision caching is optional and disabled by default for the safest configuratio
 ### 8.7 Separate-Store & Legacy Grant Backfill
 
 When migrating legacy grant tables into `authz_tuple` or enabling separate-store single-row `authz_token` checks, rows lacking a required `authz_token` fail closed until backfilled; `null` is not version `0` (shared-DB `REPEATABLE READ` tables that authorize purely via MVCC do not require an `authz_token` column). The backfill writes legacy grants into tuples and assigns `token = backfill_version` in the same transaction while writes are fenced. A dual-read window uses tuple-wins plus a reconciliation report. Rollback freezes/exports tuples and never silently drops authorization state. A store-birth epoch prevents tokens from a previous deployment from being compared with a new store.
+
+---
+
+### 8.8 Protected artifact release (AUTH-19)
+
+[Sweet Cache](../sweet-cache/requirements.md) owns general cache metadata and invalidation. Auth owns the release decision. Bind each artifact to canonical
+TEN-02 bytes for schema epoch, store epoch, authz_version, tenant, issuer, scheme,
+subject type and identity, action, resource or normalized filter, policy context,
+projection, corpus/retrieval revision and generation settings where applicable.
+Index by digest and compare canonical scope before release. A missing dimension
+that could affect disclosure disables reuse. Apply this to bodies, query rows,
+aggregates, counts, exports, summaries, graph edges, embeddings, citations and answers.
+
+Revalidate credentials and run current check/filter against the pinned snapshot
+even on hits. Require matching revisions and scope. Semantic similarity is an
+additional selection criterion only. Never populate from unchecked Superset rows
+or counts. Preserve secret and purity restrictions. Invalidate on version advance
+and reject stale entries even if physical eviction lags.
+
+### 8.9 ExecutionIdentity and independent freshness proofs (AUTH-20/21)
+
+Auth owns the descriptor shared by tasks, scheduler, events and webhooks
+`(tenant_id, issuer_id, principal_or_service_id, auth_scheme, enqueue_auth_ver, enqueue_authz_token, correlation_id)`.
+Bind it to operation, resource, arguments and credential evidence (issuance time,
+expiry, token and session identifiers where applicable) by authenticated envelope
+or trusted transactional storage. Never persist bearer secrets. Only static service
+definitions may be interned at freeze. Carry dynamic values as bounded owned bytes
+or core-local generational handles per TEN-02. A service must still be enabled
+with an explicit grant in this tenant. User delegation cannot outlive its evidence.
+
+Commit the entitlement change, version bump and durable revocation publication
+intent together. Track contiguous applied positions against authoritative progress.
+Missing events, clock uncertainty beyond policy or expired freshness proof disable
+allow until repaired. A recent local poll of a lagging replica proves nothing.
+At execution require both checks independently.
+
+- Validate AUTH-09 credential floors, expiry, key and session state within
+  `max_revocation_stale_ms`. Compare enqueue version against current subject version.
+  For high risk require shared authoritative revocation state.
+- Acquire a fresh AuthzSnapshot satisfying AtLeast(enqueue_authz_token) **and**
+  authoritative execution-time revision for the relevant scope. Require replica
+  lag within `max_authz_stale_ms` and catch up to that revision before checking.
+  Mutations and high-risk work use primary REPEATABLE READ with authorization
+  and writes in the same transaction where supported. Unsupported consistency
+  or either unproven bound yields Indeterminate without effects.
+
+Both limits are deployment-declared `max_stale` policies. Absent limits require
+authoritative reads or denial. Only bounded infrastructure recovery can retry
+an indeterminate check, always with fresh evidence and the original effect key.
 
 ---
 
@@ -700,7 +751,7 @@ The authorization core, local engine, SQL compiler, and tuple validation are pur
 
 ---
 
-## 12. Authorization Security Invariants (`INV-AUTH-11`..`INV-AUTH-18`)
+## 12. Authorization Security Invariants (`INV-AUTH-11`..`INV-AUTH-21`)
 
 - **`INV-AUTH-11` (One Compiled Model):** RBAC, ReBAC, and ABAC lower to one typed frozen schema; relations, permissions, deny guards, and predicates are compiled before serving, and no request parses or interprets policy text.
 - **`INV-AUTH-12` (Deny-Overrides & Fail-Closed):** No satisfied grant means deny; any satisfied deny guard denies; `Indeterminate` never allows; an errored/indeterminate deny guard blocks; backend unavailability never returns resource data.
@@ -710,3 +761,14 @@ The authorization core, local engine, SQL compiler, and tuple validation are pur
 - **`INV-AUTH-16` (Bounded Evaluation, Runtime SCC Convergence & Termination):** Positive cycles resolve by full runtime SCC least-fixed-point convergence prior to memo publication or negative-polarity inversion (`Difference.subtract`, `Not`, `DenyRule`); negative static cycles are rejected at freeze (`SW511`); depth, fanout, tuple, predicate, and memo budgets bound every decision and fail closed on exhaustion.
 - **`INV-AUTH-17` (Parameterized Pushdown & Virtual Relations):** SQL filters use `FieldCatalog`-whitelisted identifiers (including virtual schema-backed relations), bound values, and interpreter-identical NULL/3VL semantics; raw SQL, policy strings, and side-effecting predicates are absent; authorization filters are conjoined with tenant/domain predicates.
 - **`INV-AUTH-18` (Adapter Isolation & Fail-Closed Remote):** External PDPs are optional Phase-2 (`SW302`-gated) HTTP adapters with bounded I/O, capability declarations, `FieldCatalog`-validated canonical `FilterExpr` inputs, and non-allow failure semantics; no foreign runtime is linked into the Sweet process under N1.
+
+- **INV-AUTH-19** — No cache-only authorization path. All protected disclosures pass §8.8.
+- **INV-AUTH-20** — Gate Phase-1 bitsets on §8.9 revocation progress. Preserve timestamp-only eviction floors in §3.4. A subject counter cannot order different users.
+- **INV-AUTH-21** — Bind `Authorized[T]`, leases and immutable protected views to opener principal, tenant, action, resource and snapshot version. Reject rebinding. Version advance requires recheck and a new handle. Re-derive capabilities from RuntimeContext after a park or worker hop.
+
+### Draft acceptance obligations
+
+- Race a weak PHC upgrade with a reset. Preserve the reset and reject compromised logins until replacement. Compare unknown-user and wrong-password bytes and timing distributions.
+- Rotate two tokens in one session. Revoke one jti, then sid. Check sibling survival only in the first case and isolation of other sessions. Use a domain-separated AUTH-09 session deny entry through the latest possible token expiry, blocking further issuance on that sid. On saturation escalate to subject revocation.
+- Add an action under enumerated and wildcard grants. Only the wildcard expands with a visible diff. Exercise both admin coverage modes and inspect redacted audit records for success and denial.
+- Substitute a principal after park and advance a tuple revision under an open lease. Neither original view may release protected bytes. Apply the [tenant matrix](../sweet-tenancy/tasks.md) to caches and jobs.

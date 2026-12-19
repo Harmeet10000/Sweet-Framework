@@ -1,5 +1,7 @@
 # Deterministic simulation design
 
+[Architectural review](requirements.md#architectural-review)
+
 The [pilot](../../../verification/simulation/scenario.py) uses slot 7 and generations 41 and 42. One worker loses the caller while another confirms owned work. Separate write completion from memory retirement. Trigger stale delivery, premature retirement and wrong-lease controls independently. Keep [the minimized regression](../../../verification/regressions/stale-confirmation.json) as data. A reduced prefix can establish a safety violation only.
 
 Adopt the [AX event format](../sweet-agent-experience/deterministic-replay.md) before incident import. The synthetic format is narrower. A replay must never invoke arbitrary callbacks, real payments, network operations or commands from an input file.

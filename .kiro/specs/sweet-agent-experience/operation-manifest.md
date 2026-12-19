@@ -1,5 +1,7 @@
 # Operation manifest and command protocol
 
+[Architectural review](requirements.md#architectural-review)
+
 `AppPlan.freeze()` over [Canonical Operation IR](../sweet-api-framework/operation-ir.md) owns normalization — **there is no second hand-written manifest or manual effect registry** (superseding `src/sweet/ax/manifest.mojo` and hand-maintained rows in `verification/registry/targets.json`). The planned CLI, editor, docs, OpenAPI 3.1 generator, and offline verifier read the same immutable snapshot. Every consumer checks schema major and build identity. The [pilot reader](experiments/ax.py) implements a literal subset for one fixed fixture.
 
 ## Snapshot v1

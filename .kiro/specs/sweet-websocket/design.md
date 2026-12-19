@@ -1,7 +1,9 @@
 # Design Document: Sweet WebSocket (`sweet-websocket`)
 
-**Status:** Normative architecture specification (Draft pending owner review) · **Toolchain:** Mojo `>=1.2.0,<1.3.0` ([S1](../sweet-api-framework/mojo-stability.md) holds Mojo implementation; [N1](../sweet-api-framework/native-migration.md) requires pure-Mojo runtime and libraries).
-**Authority:** Realizes [sweet-websocket/requirements.md](requirements.md) under [Sweet Constitution v3.2.0](../../../sweet/.specify/memory/constitution.md), [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md), [Canonical Operation IR](../sweet-api-framework/operation-ir.md), [Execution Model](../sweet-api-framework/execution-model.md), and [Sweet Memory](../sweet-memory/design.md).
+[Architectural review](requirements.md#architectural-review)
+
+**Status:** Normative architecture specification (Draft pending owner review) · **Toolchain:** Mojo `>=1.3.0,<1.4.0` ([S1](../sweet-api-framework/mojo-stability.md) holds Mojo implementation; [N1](../sweet-api-framework/native-migration.md) requires pure-Mojo runtime and libraries).
+**Authority:** Realizes [sweet-websocket/requirements.md](requirements.md) under [Sweet Constitution](../../../sweet/.specify/memory/constitution.md), [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md), [Canonical Operation IR](../sweet-api-framework/operation-ir.md), [Execution Model](../sweet-api-framework/execution-model.md), and [Sweet Memory](../sweet-memory/design.md).
 **Supersession:** Replaces Component 13 in [history/design.md](../sweet-api-framework/history/design.md) (lines 809–1009).
 
 ---
@@ -46,7 +48,7 @@ The architecture is engineered explicitly to eliminate structural bottlenecks pr
 
 ## 2. S1 Stability Hold & N1 Pure-Mojo Compliance
 
-- **S1 Hold ([mojo-stability.md](../sweet-api-framework/mojo-stability.md)):** Every Mojo 1.2.0 interface in §5 is a syntax-normative design contract. Implementation, SIMD intrinsics, pure-Mojo SHA-1/Base64/DEFLATE code, `getrandom`/`epoll`/`io_uring` platform wrappers, tests, and benchmarks remain **held** until Modular `@stable` markers cover every required API and transitive dependency on a reviewed pin.
+- **S1 Hold ([mojo-stability.md](../sweet-api-framework/mojo-stability.md)):** Every Mojo 1.3.0 interface in §5 is a syntax-normative design contract. Implementation, SIMD intrinsics, pure-Mojo SHA-1/Base64/DEFLATE code, `getrandom`/`epoll`/`io_uring` platform wrappers, tests, and benchmarks remain **held** until Modular `@stable` markers cover every required API and transitive dependency on a reviewed pin.
 - **N1 Pure-Mojo Boundary ([native-migration.md](../sweet-api-framework/native-migration.md)):** Zero foreign runtime libraries (`uWebSockets`, `zlib`, `libdeflate`, OpenSSL, `rustls`). Only reviewed Linux OS syscalls (`epoll`, `io_uring`, `eventfd`, `getrandom`, `send`, `writev`) behind private `sweet.platform` modules are permitted.
 - **Explicit `SW302` Capability Gates:**
   - **`ws.permessage_deflate`:** Returns `SW302 unsupported_capability` whenever required before pure-Mojo RFC 1951 DEFLATE/INFLATE passes S1 and N1 gates.
@@ -206,9 +208,9 @@ All transitions execute exclusively on the owning worker core (`INV-M1`).
 
 ---
 
-## 5. Components and Interfaces (Mojo 1.2.0 Vocabulary)
+## 5. Components and Interfaces (Mojo 1.3.0 Vocabulary)
 
-All interfaces obey Constitution Principle I (Mojo 1.2.0: `def`, `mut`, `var`, `out`, `deinit`, `^`, `Pointer`, `StringSpan`, `Span[UInt8]`, `Array`, `length`, `alloc(Layout[...])`, `comptime`) and remain held from implementation under S1.
+All interfaces obey Constitution Principle I (Mojo 1.3.0: `def`, `mut`, `var`, `out`, `deinit`, `^`, `Pointer`, `StringSpan`, `Span[UInt8]`, `Array`, `length`, `alloc(Layout[...])`, `comptime`) and remain held from implementation under S1.
 
 ### 5.1 Opcodes, Close Codes, Policies & Configuration
 
@@ -696,7 +698,7 @@ Under Constitution Principle I and [S1](../sweet-api-framework/mojo-stability.md
 
 ## 15. Evidence & Traceability
 
-- **Internal specifications:** [sweet-websocket/requirements.md](requirements.md); [Constitution v3.2.0](../../../sweet/.specify/memory/constitution.md); [philosophy.md](../sweet-api-framework/philosophy.md) (Laws L1–L12); [operation-ir.md](../sweet-api-framework/operation-ir.md) (§3–§8); [execution-model.md](../sweet-api-framework/execution-model.md); [sweet-memory/design.md](../sweet-memory/design.md) (`INV-M1..M8`); [sweet-sse/design.md](../sweet-sse/design.md) (shared `TopicRegistry`, `HeadroomSlab`, `sleeping`-flag-gated `eventfd`); [sweet-http2/design.md](../sweet-http2/design.md) (RFC 8441 & immutable 2-entry `iovec`); [sweet-http3/design.md](../sweet-http3/design.md) (RFC 9220 & `SW302` crypto gate); [sweet-scheduler/design.md](../sweet-scheduler/design.md) (`TimerWheel`); [sweet-lifecycle/design.md](../sweet-lifecycle/design.md) (3-budget shutdown); [sweet-observability/design.md](../sweet-observability/design.md) (`CoreMetrics`, `CardinalityGuard`, `INV-LOG-1..10`, `T1..T9`); [mojo-stability.md](../sweet-api-framework/mojo-stability.md) (S1); [native-migration.md](../sweet-api-framework/native-migration.md) (N1).
+- **Internal specifications:** [sweet-websocket/requirements.md](requirements.md); [Constitution](../../../sweet/.specify/memory/constitution.md); [philosophy.md](../sweet-api-framework/philosophy.md) (Laws L1–L12); [operation-ir.md](../sweet-api-framework/operation-ir.md) (§3–§8); [execution-model.md](../sweet-api-framework/execution-model.md); [sweet-memory/design.md](../sweet-memory/design.md) (`INV-M1..M8`); [sweet-sse/design.md](../sweet-sse/design.md) (shared `TopicRegistry`, `HeadroomSlab`, `sleeping`-flag-gated `eventfd`); [sweet-http2/design.md](../sweet-http2/design.md) (RFC 8441 & immutable 2-entry `iovec`); [sweet-http3/design.md](../sweet-http3/design.md) (RFC 9220 & `SW302` crypto gate); [sweet-scheduler/design.md](../sweet-scheduler/design.md) (`TimerWheel`); [sweet-lifecycle/design.md](../sweet-lifecycle/design.md) (3-budget shutdown); [sweet-observability/design.md](../sweet-observability/design.md) (`CoreMetrics`, `CardinalityGuard`, `INV-LOG-1..10`, `T1..T9`); [mojo-stability.md](../sweet-api-framework/mojo-stability.md) (S1); [native-migration.md](../sweet-api-framework/native-migration.md) (N1).
 - **Research corpus:** `docs/research/01-mojo-toolchain-verification.md`; `docs/research/02-memory-architecture.md`; `docs/research/04-http-transport.md` (Amendment S5 Phase 3 WS/SSE shutdown & uWS CVE-2021-45945); `docs/research/05-observability.md`; `docs/research/06-runtime-services.md`; `docs/research/07-flare-foundation-evaluation.md` (DR-02 Flare study, `flare/ws/` 6,253-line audit, APP-48 TLS cleartext defect); `docs/research/08b-platformatic-perf-engineering.md` (3% stdev & two-point memory growth gates).
 - **Superseded historical artifact:** [history/design.md](../sweet-api-framework/history/design.md) Component 13 (lines 809–1009).
 - **External primary sources:** RFC 6455; RFC 8441; RFC 9220; RFC 7692; RFC 1951; RFC 3629; FIPS 180-4 (SHA-1); RFC 9110 / RFC 9112 / RFC 9113 / RFC 9114 / RFC 9457; Keiser & Lemire ("Validating UTF-8 in Less Than One Instruction Per Byte", *SPE* 2021); Linux `io_uring_prep_send_zc(3)` / `IORING_CQE_F_NOTIF` & `getrandom(2)`; Elysia v2 (`2.0.0-rc.4`) `.ws()` ergonomics & Elysia 1.4.31 hardening.

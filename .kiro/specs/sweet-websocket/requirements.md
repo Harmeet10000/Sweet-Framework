@@ -1,7 +1,7 @@
 # Requirements Document: Sweet WebSocket (`sweet-websocket`)
 
-**Status:** Normative specification (Draft pending owner review) · **Toolchain:** Mojo `>=1.2.0,<1.3.0` ([S1](../sweet-api-framework/mojo-stability.md) holds Mojo implementation; [N1](../sweet-api-framework/native-migration.md) requires pure-Mojo runtime and libraries).
-**Authority:** Conforms to [Sweet Constitution v3.2.0](../../../sweet/.specify/memory/constitution.md), [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md), [Canonical Operation IR](../sweet-api-framework/operation-ir.md), [Execution Model](../sweet-api-framework/execution-model.md), and [Sweet Memory](../sweet-memory/design.md).
+**Status:** Normative specification (Draft pending owner review) · **Toolchain:** Mojo `>=1.3.0,<1.4.0` ([S1](../sweet-api-framework/mojo-stability.md) holds Mojo implementation; [N1](../sweet-api-framework/native-migration.md) requires pure-Mojo runtime and libraries).
+**Authority:** Conforms to [Sweet Constitution](../../../sweet/.specify/memory/constitution.md), [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md), [Canonical Operation IR](../sweet-api-framework/operation-ir.md), [Execution Model](../sweet-api-framework/execution-model.md), and [Sweet Memory](../sweet-memory/design.md).
 **Supersession:** Supersedes Component 13 ("WebSocket Manager") in [history/design.md](../sweet-api-framework/history/design.md) (§Component 13, lines 809–1009) and retires all 0.26-era spellings (`@value`, `fn`, `inout`, `alias`, `DTypePointer`, unbounded `Dict[String, List[Int]]` topic registries, connection-lifespan heap arenas, `raises` hot paths, and unvalidated separate-pass unmasking).
 
 ---
@@ -26,7 +26,7 @@ Under [S1](../sweet-api-framework/mojo-stability.md):
 
 - **Designable and modelable now:** All EARS requirements, RFC 6455/8441/9220/7692 framing and handshake rules, sans-I/O `step(state, bytes, eof)` state machines, fused SIMD unmask + UTF-8 algorithm contracts, 256-byte `WsSlot` layout, `Http3Tunnel` serial guard and QUIC credit discipline, shared `TopicRegistry` layout, `OperationSpec` lowering, memory-budget formulas, observability schemas, and AX metadata projections.
 - **Held until S1 admission:** All Mojo runtime implementation code, Mojo unit/property tests, SIMD kernels, pure-Mojo SHA-1/Base64/DEFLATE implementations, `getrandom`/`epoll`/`io_uring` OS bindings, and benchmark harnesses remain held until every required Modular stdlib and language API carries verified upstream `@stable` evidence on a reviewed toolchain pin (`python3 verification/tooling/stability.py`).
-- **Vocabulary law:** Every type, signature, and contract in this specification uses Mojo 1.2.0 vocabulary (`def`, `mut`, `var`, `out`, `deinit`, `^`, `Pointer`, `StringSpan`, `Span[UInt8]`, `Array`, `length`, `alloc(Layout[...])`). No deprecated 0.26 syntax (`fn`, `borrowed`, `inout`, `StringRef`, `UnsafePointer`, `DTypePointer`, `@value`, `alias`) is permitted.
+- **Vocabulary law:** Every type, signature, and contract in this specification uses Mojo 1.3.0 vocabulary (`def`, `mut`, `var`, `out`, `deinit`, `^`, `Pointer`, `StringSpan`, `Span[UInt8]`, `Array`, `length`, `alloc(Layout[...])`). No deprecated 0.26 syntax (`fn`, `borrowed`, `inout`, `StringRef`, `UnsafePointer`, `DTypePointer`, `@value`, `alias`) is permitted.
 
 ---
 
@@ -96,7 +96,7 @@ Under [S1](../sweet-api-framework/mojo-stability.md):
 
 **User Story:** As a low-latency systems engineer, I want masked client frames to be unmasked in place and UTF-8 validated in a single SIMD pass over the receive buffer without heap allocation or a second memory traversal, while maintaining an exact scalar reference fallback.
 
-**Source:** [Constitution v3.2.0](../../../sweet/.specify/memory/constitution.md) Principle III, VIII; [philosophy.md](../sweet-api-framework/philosophy.md) Law L5, Law L7; RFC 6455 §5.3; RFC 3629; Flare `flare/ws/frame.mojo` architectural comparison (DR-02).
+**Source:** [Constitution](../../../sweet/.specify/memory/constitution.md) Principle III, VIII; [philosophy.md](../sweet-api-framework/philosophy.md) Law L5, Law L7; RFC 6455 §5.3; RFC 3629; Flare `flare/ws/frame.mojo` architectural comparison (DR-02).
 
 #### Acceptance Criteria
 
@@ -131,7 +131,7 @@ Under [S1](../sweet-api-framework/mojo-stability.md):
 
 **User Story:** As a security-conscious operator, I want `permessage-deflate` compression to remain strictly pure-Mojo under N1, cap decompressed message size incrementally to defeat zip bombs, and fail loudly with `SW302` while the pure-Mojo DEFLATE codec is unavailable.
 
-**Source:** RFC 7692; [Constitution v3.2.0](../../../sweet/.specify/memory/constitution.md) Principle VII (N1); [operation-ir.md](../sweet-api-framework/operation-ir.md) §8 (`SW302`).
+**Source:** RFC 7692; [Constitution](../../../sweet/.specify/memory/constitution.md) Principle VII (N1); [operation-ir.md](../sweet-api-framework/operation-ir.md) §8 (`SW302`).
 
 #### Acceptance Criteria
 
@@ -225,7 +225,7 @@ Under [S1](../sweet-api-framework/mojo-stability.md):
 
 **User Story:** As a backend developer connecting outbound from Sweet to external WebSocket services (exchanges, realtime APIs, AI voice/streaming gateways), I want an ALPN-aware pure-Mojo WebSocket client that auto-selects H3/H2/H1, enforces RFC 6455 OS CSPRNG masking, and rejects masked or malformed server frames.
 
-**Source:** RFC 6455 §4.1, §5.1, §5.3, §10.3; RFC 8441; RFC 9220; [Constitution v3.2.0](../../../sweet/.specify/memory/constitution.md) Principle VII, XII.
+**Source:** RFC 6455 §4.1, §5.1, §5.3, §10.3; RFC 8441; RFC 9220; [Constitution](../../../sweet/.specify/memory/constitution.md) Principle VII, XII.
 
 #### Acceptance Criteria
 
@@ -257,7 +257,7 @@ Under [S1](../sweet-api-framework/mojo-stability.md):
 
 **User Story:** As an SRE operating real-time WebSocket services, I want every automatic knob, frame count, drop policy, rate limit, UTF-8/protocol error, and broadcast fan-out metric exposed with zero hot-path allocation and correlated with W3C `trace_id`/`span_id`.
 
-**Source:** [Constitution v3.2.0](../../../sweet/.specify/memory/constitution.md) Principle V & VI; [sweet-observability/design.md](../sweet-observability/design.md).
+**Source:** [Constitution](../../../sweet/.specify/memory/constitution.md) Principle V & VI; [sweet-observability/design.md](../sweet-observability/design.md).
 
 #### Acceptance Criteria
 
@@ -274,7 +274,7 @@ Under [S1](../sweet-api-framework/mojo-stability.md):
 
 **User Story:** As a coding agent or developer inspecting a Sweet application offline, I want `TransportKind::Duplex[InSchema, OutSchema]` endpoints, their schemas, origin policy, subprotocols, limits, capability gates, and invariant checks discoverable from `semantic-graph.v1.json` without booting the server.
 
-**Source:** [Constitution v3.2.0](../../../sweet/.specify/memory/constitution.md) Principle XIV; [operation-ir.md](../sweet-api-framework/operation-ir.md) §4, §8.
+**Source:** [Constitution](../../../sweet/.specify/memory/constitution.md) Principle XIV; [operation-ir.md](../sweet-api-framework/operation-ir.md) §4, §8.
 
 #### Acceptance Criteria
 
@@ -385,7 +385,25 @@ All measurements obey **Constitution Principle IV**: open-loop load generation (
 
 ## Evidence & Traceability
 
-- **Governing repository contracts:** [Constitution v3.2.0](../../../sweet/.specify/memory/constitution.md) (Principles I–XIV); [philosophy.md](../sweet-api-framework/philosophy.md) (Laws L1–L12); [operation-ir.md](../sweet-api-framework/operation-ir.md) (§3–§8); [execution-model.md](../sweet-api-framework/execution-model.md); [sweet-memory/design.md](../sweet-memory/design.md) (`INV-M1..M8`); [sweet-sse/design.md](../sweet-sse/design.md) (shared `TopicRegistry`, `HeadroomSlab`, `sleeping`-flag-gated `eventfd`); [sweet-http2/design.md](../sweet-http2/design.md) (RFC 8441 & immutable broadcast 2-entry `iovec`); [sweet-http3/design.md](../sweet-http3/design.md) (RFC 9220 Extended CONNECT & crypto/`SW302` gate); [sweet-scheduler/design.md](../sweet-scheduler/design.md) (`TimerWheel`); [sweet-lifecycle/design.md](../sweet-lifecycle/design.md) (3-budget shutdown); [sweet-observability/design.md](../sweet-observability/design.md) (`CoreMetrics`, `CardinalityGuard`, `INV-L1..L6`, `T1..T9`); [mojo-stability.md](../sweet-api-framework/mojo-stability.md) (S1); [native-migration.md](../sweet-api-framework/native-migration.md) (N1).
-- **Research corpus:** `docs/research/01-mojo-toolchain-verification.md` (Mojo 1.2.0 pin & vocabulary); `docs/research/02-memory-architecture.md` (`INV-M1..M8`, budget formula); `docs/research/04-http-transport.md` (Amendment S5 3-phase shutdown & uWS CVE-2021-45945 custom-parser risk); `docs/research/05-observability.md`; `docs/research/06-runtime-services.md`; `docs/research/07-flare-foundation-evaluation.md` (DR-02 Flare study, `flare/ws/` heap-per-frame analysis, APP-48 TLS cleartext audit finding); `docs/research/08b-platformatic-perf-engineering.md` (3% stdev & two-point memory growth gates).
+- **Governing repository contracts:** [Constitution](../../../sweet/.specify/memory/constitution.md) (Principles I–XIV); [philosophy.md](../sweet-api-framework/philosophy.md) (Laws L1–L12); [operation-ir.md](../sweet-api-framework/operation-ir.md) (§3–§8); [execution-model.md](../sweet-api-framework/execution-model.md); [sweet-memory/design.md](../sweet-memory/design.md) (`INV-M1..M8`); [sweet-sse/design.md](../sweet-sse/design.md) (shared `TopicRegistry`, `HeadroomSlab`, `sleeping`-flag-gated `eventfd`); [sweet-http2/design.md](../sweet-http2/design.md) (RFC 8441 & immutable broadcast 2-entry `iovec`); [sweet-http3/design.md](../sweet-http3/design.md) (RFC 9220 Extended CONNECT & crypto/`SW302` gate); [sweet-scheduler/design.md](../sweet-scheduler/design.md) (`TimerWheel`); [sweet-lifecycle/design.md](../sweet-lifecycle/design.md) (3-budget shutdown); [sweet-observability/design.md](../sweet-observability/design.md) (`CoreMetrics`, `CardinalityGuard`, `INV-L1..L6`, `T1..T9`); [mojo-stability.md](../sweet-api-framework/mojo-stability.md) (S1); [native-migration.md](../sweet-api-framework/native-migration.md) (N1).
+- **Research corpus:** `docs/research/01-mojo-toolchain-verification.md` (original 1.2.0 pin and vocabulary); `docs/research/02-memory-architecture.md` (`INV-M1..M8`, budget formula); `docs/research/04-http-transport.md` (Amendment S5 3-phase shutdown & uWS CVE-2021-45945 custom-parser risk); `docs/research/05-observability.md`; `docs/research/06-runtime-services.md`; `docs/research/07-flare-foundation-evaluation.md` (DR-02 Flare study, `flare/ws/` heap-per-frame analysis, APP-48 TLS cleartext audit finding); `docs/research/08b-platformatic-perf-engineering.md` (3% stdev & two-point memory growth gates).
 - **Superseded historical artifact:** [history/design.md](../sweet-api-framework/history/design.md) Component 13 (lines 809–1009).
 - **External standards & primary references:** RFC 6455 (The WebSocket Protocol); RFC 8441 (Bootstrapping WebSockets with HTTP/2); RFC 9220 (Bootstrapping WebSockets with HTTP/3); RFC 7692 (Compression Extensions for WebSocket); RFC 1951 (DEFLATE); RFC 3629 (UTF-8); FIPS 180-4 (SHA-1, handshake framing only); RFC 9110 / RFC 9112 / RFC 9113 / RFC 9114 / RFC 9457; Keiser & Lemire ("Validating UTF-8 in Less Than One Instruction Per Byte", *Software: Practice and Experience*, 2021); Elysia v2 (`2.0.0-rc.4`) `.ws()` ergonomics & Elysia 1.4.31 hardening.
+
+## Architectural review
+
+### Handshake and message assembly (Requirement 1, Requirement 2, Requirement 3, Requirement 4, Requirement 6)
+
+- **Identity** — One negotiated duplex session spans the handshake and trailing bytes. A fragmented message keeps its opcode and UTF-8 state across interleaved control frames.
+- **Authority** — Check origin and subprotocol before commit. Validate frame bounds before buffering and completed message validity before typed delivery.
+- **Ownership** — On H1 commit the adapter passes unread bytes to the codec once. The detached WsSlot owns incremental state and on-demand reassembly.
+- **Lifetime** — A protocol error ends message delivery. Release partial assembly after codec views expire, retaining only independently owned bytes for any pending close write.
+- **Evidence (hypothetical)** — An Upgrade and first frame arrive together and the application receives the first message twice.
+
+### Fan-out and close (Requirement 7, Requirement 8, Requirement 9, Requirement 11)
+
+- **Identity** — A subscriber's connection serial and slot generation distinguish its queue from a later occupant.
+- **Authority** — The receiving core checks target identity, close state and queue limits on delayed fan-out. Recheck activity before acting on lazy keepalive timers.
+- **Ownership** — Each accepted queue entry retains a shared slab reference. The sending core accounts for its transport's outstanding references.
+- **Lifetime** — Closing stops new application sends. Drop queued references on teardown and retire submitted references after writes and required zero-copy notifications. Only the final release frees the slab.
+- **Evidence (hypothetical)** — One subscriber disconnects during broadcast and another's pending send exposes overwritten payload bytes.

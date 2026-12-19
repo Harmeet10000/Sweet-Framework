@@ -90,7 +90,7 @@ The spec fills the gap left by master-spec Req 14 hooks + Req 23.6 drain (R8a §
 
 #### Acceptance Criteria
 
-1. THE framework SHALL define one `graceful_shutdown` config struct with separate budgets: `drain` (requests), `services` (one shared absolute deadline across all stop waves), `flush` (observability)
+1. THE framework SHALL define one `graceful_shutdown` config struct with separate budgets for `drain` (requests), `services` and `flush` (observability). At the start of step 3, compute one absolute monotonic deadline for `services`. Scheduler drain, task drain and acknowledgement, all service stop waves and ORM pool closure (steps 3–6) SHALL share its remaining time. No phase, service or retry may restart the timer.
 2. The defaults SHALL be 30 s / 10 s / 5 s [est. defaults; ops-tunable]
 3. WHEN a budget expires, THE framework SHALL execute the force-abort path for that phase and record the event as a metric
 4. Shutdown SHALL signal only after the server has stopped accepting connections and closed/aborted active connections per the drain phases (ASGI shutdown semantics)
@@ -148,6 +148,11 @@ The spec fills the gap left by master-spec Req 14 hooks + Req 23.6 drain (R8a §
 8. The admin listener SHALL be a UDS in V1; a TCP admin listener is V2 (with the TCP move, token auth moves from V2-parked to required per X7)
 9. `/readyz` with 20 services + custom checks SHALL target < 1 ms [design; R6 §7 E7]
 
+10. Read bounded, asynchronously published dependency snapshots. Mark each dependency required or optional at freeze. Missing, stale or failed required state closes ordinary admission and clears readiness in one transition. Optional failures disable only the affected capability. Never perform a remote probe on a probe request.
+11. Guard admission uses the same generation as readiness. Publish not-ready before drain refusals, including on existing multiplexed connections. Keep probes available. Each accepted request gets one response or recorded abort. No writes after terminal abort. Repeated shutdown signals cannot extend deadlines, release twice or restart admission.
+12. Label `/status` samples by owner, epoch, age and missing cores. They are a bounded collection of local snapshots without a global point-in-time guarantee. Never infer a single consistent state from mixed epochs.
+13. A promoted writer stays unready until its term is fenced, role and writable path confirmed, critical state warm and bounded canary work successful. Then open admission at the initial RES-13 limit. Revoke on lost authority or stale evidence. Pressure changes the local admission cap independently of readiness. A probe success alone cannot raise the cap.
+
 ### Requirement 9: Reload
 
 **User Story:** As an operator, I want validate-then-apply reload semantics, so that a bad config never takes a serving process down.
@@ -174,6 +179,14 @@ The spec fills the gap left by master-spec Req 14 hooks + Req 23.6 drain (R8a §
 2. WHEN `SIGHUP` arrives, THE framework SHALL run the reload path (Requirement 9)
 3. WHEN `SIGQUIT` arrives, THE framework SHALL fast-abort with documented data-loss semantics: in-flight task leases lapse → redelivered by the durable tier
 
+### Requirement 11: Deployment skew and compatibility
+
+1. Declare `supported_skew` for each public or persisted format. Cover HTTP and errors, managed assets, probes, queued jobs, events, webhooks, cached representations and rows. Support N and N−1 in both directions for at least a complete rollout and rollback window. Extend for outstanding replay and retention obligations. Breaking cutovers need explicit isolation, migration and a recovery plan before admission.
+2. Stamp acceptance and completion with build fingerprint, schema version and cache namespace. For a pinned class keep one compatible generation through completion, including at intermediary caches. Unpinned requests negotiate afresh. On an unsupported version reject before effects with a stable typed refresh/resume reason (RFC 9457 for HTTP) or quarantine durable input. Never reinterpret unknown bytes as the newest layout.
+3. Expand readers and storage first. Migrate under [ORM Req 67](../mojo-orm/requirements.md), observe parity, then contract only after the entire window and observed absence of old readers, writers and retained messages. Missing telemetry cannot prove zero. Require a data restoration or forward-repair path if the old binary cannot read migrated data.
+4. Exercise both peer directions under delayed response, old job replay, asset eviction, drain and rollback. Preserve machine error tags, retryability, conflict semantics, authority and emission order. [SW215](../sweet-api-framework/operation-ir.md) owns layout checks. AX-04 owns behavioral impact.
+5. On drain set the acceptance cutoff once per connection, stop new H1 work and use each multiplexed protocol's native GOAWAY boundary. Respect the earlier stream or global deadline for upgraded connections. A reconnect goes through fresh admission with jitter and its original budget. Late completions may retire resources only.
+
 ## Non-Functional Requirements
 
 ### Reliability
@@ -189,7 +202,7 @@ The spec fills the gap left by master-spec Req 14 hooks + Req 23.6 drain (R8a §
 
 ### Compatibility
 
-1. THE implementation SHALL compile with Mojo 1.2.0 stable under the ratified pin (constitution Principle I; DR-01): `def`, `(imm)/mut/var/out/deinit/ref`, `Pointer`, `StringSpan`, `alloc(Layout)`, `Array`, `length`
+1. THE implementation SHALL compile with Mojo 1.3.0 stable under the current pin (Principle I, stable channel per DR-01): `def`, `(imm)/mut/var/out/deinit/ref`, `Pointer`, `StringSpan`, `alloc(Layout)`, `Array`, `length`
 2. THE lifecycle SHALL integrate with the framework's signal model and the k8s probe contract (Requirement 8.5)
 
 ### Maintainability
@@ -204,3 +217,21 @@ The spec fills the gap left by master-spec Req 14 hooks + Req 23.6 drain (R8a §
 - **Synthesis decisions:** DR-12 (5th new package — the structural choice ratified by owner approval of the synthesis package; Req 23 pointer edit is MERGE-B), DR-13 (middleware/plugins split referenced by Requirement 7.6 — the Req 5/14 restructure itself is MERGE-B), DR-14 (DI rework referenced by boot step 3 — Req 15/Component 8 edits are MERGE-B), DR-03/DR-28 (gateway meta + reverse-proxy non-goals/V2), DR-29 (not lifecycle; noted to avoid scope pull), R10 §7 risk 13 cross-reference, R10 §6 Step 9 (lifecycle waves implemented post-broker).
 - **Cross-references:** sweet-tasks (shutdown step 4 executor drain; lease semantics for SIGQUIT), sweet-scheduler (shutdown step 3), sweet-observability (`/metrics`; logger flush budget step 7), sweet-memory (per-core rings at boot step 2), config amendments C-A3/C-A4 (boot step 1 freeze — MERGE-B), transport S5 (drain phases referenced, not restated — MERGE-B).
 - **Amended:** stress-test E7b / owner-ratified 2026-11-28 — added Requirement 5.5 (operator rule: `drain + services + flush` budget sum below the orchestrator's `terminationGracePeriodSeconds`) and Requirement 5.6 (`/readyz` flips to not-ready at shutdown Phase 1, before draining, so load balancers stop routing first). Signal delivery mechanism (signalfd via the reactor loop) is specified in design.md (stress-test E7a).
+
+## Architectural review
+
+### Admission and drain (Requirements 4, 5, 8, 11)
+
+- **Identity** — Accepted work keeps its connection cutoff and pinned build, schema and cache namespace through completion.
+- **Authority** — Publish not-ready before refusal. Check the current admission generation even for a new stream on an existing connection.
+- **Ownership** — The listener stops intake. Protocol owners retain accepted streams and apply their GOAWAY boundary.
+- **Lifetime** — Drain until the earlier stream or global deadline, then abort remaining work. Release stream state only after outstanding users finish or detach safely.
+- **Evidence (hypothetical counterexample)** — A client opens a stream above the cutoff after readiness drops and receives an application response.
+
+### Service dependencies (Requirements 2, 4–7)
+
+- **Identity** — The dependency graph identifies the service role across restarts. Each start creates a distinct live instance.
+- **Authority** — Lifecycle checks dependency readiness before start and restart eligibility after failure.
+- **Ownership** — Lifecycle owns start and stop order. Each service owns its resources and borrows its dependencies.
+- **Lifetime** — Stop dependents first. Finish or abort their outstanding calls before releasing the provider they use, including calls delayed during shutdown.
+- **Evidence (hypothetical counterexample)** — During shutdown a queued dependent callback reaches an already closed provider.

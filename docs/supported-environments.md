@@ -13,11 +13,11 @@ The [N1 decision](../.kiro/specs/sweet-api-framework/native-migration.md) govern
 
 sweet is tightly coupled to the Mojo compiler: memory-lifetime APIs (`Layout`-based `alloc`/`dealloc`, unified `Pointer`), typed `raises`, closure/thin-function semantics, and `std.*` module layout all change across compiler releases (docs/research/10). The matrix below is the authoritative coupling table for the current release.
 
-| sweet version | Mojo requirement | Channel | Verified toolchain |
+| sweet version | Mojo requirement | Channel | Locked toolchain |
 |---|---|---|---|
-| **0.1.x** | **`>=1.2.0,<1.3.0`** | stable (`conda.modular.com/max`) | `mojo 1.2.0 (2016d0cd)`, MAX 26.7, released 2026-10-22 (`mojo-1.2.0-release.conda`) |
+| **0.1.x** | **`>=1.3.0,<1.4.0`** | stable (`conda.modular.com/max`) | `mojo 1.3.0 (421b1046)` |
 
-- **Single source of truth for the pin:** `pixi.toml` (the conda environment source); `pyproject.toml` mirrors it; the README states it. Drift among the three is a defect (docs/research/01 R1.1; sweet Constitution, Technology & Dependency Standards). The stable-channel pin `>=1.2.0,<1.3.0` was ratified by the owner on 2026-11-28 (DR-01) and applied on disk [verified].
+- **Single source of truth for the current requirement:** [`pixi.toml`](../pixi.toml) sets the range. [`pyproject.toml`](../pyproject.toml) and the [README](../README.md) must match it. The lock selects Mojo 1.3.0 (421b1046). DR-01 records the owner's historical decision on 2026-11-28 to use the stable channel for the then-current `>=1.2.0,<1.3.0` pin. It does not ratify the current range. The S1 implementation and release hold remains in force.
 - **The Mojo compiler is a compatibility-breaking surface.** A Mojo upgrade inside the pin range is treated as a toolchain migration and validated by `mojo precompile src/sweet` plus the test suite before release (method and watch items: docs/research/10 §2, §8).
 - **This matrix updates per release.** Every sweet release MUST publish the refreshed coupling row as part of its release notes and migration notes (see the Release & Compatibility principle in `sweet/.specify/memory/constitution.md`). Do not treat the row above as permanent; check it against the release you are installing.
 

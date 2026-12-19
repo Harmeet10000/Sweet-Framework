@@ -326,3 +326,35 @@ Use the following order even where older task numbers differ. The [index](../for
 | 10 | Startup and shutdown | Provider order, partial acquisition, drain and process simulation |
 | 11 | Optional io_uring | Operation retirement model and kernel tests |
 | 12 | WebSocket, SSE and optional distributed adapters | Protocol-specific models and differential fixtures |
+
+## Release enforcement and provenance (draft)
+
+- **EV-ASSERT-1.** Gates on access, integrity and untrusted lengths must survive release
+  optimization. A removable assertion may duplicate a check, never replace it.
+- **EV-ASSERT-2.** Reject invalid input with an explicit typed failure. An impossible
+  internal state follows the defect path, preserving any outstanding Abort and cleanup.
+- **EV-ASSERT-3.** Record the surviving enforcement point and release profile per rule.
+  A release build without debug checks must still reject an unauthorized request.
+- **EV-IND-1…5.** Count independent observations by original experiment lineage.
+  Three citations of one run count once. Digests establish byte identity only. Record the
+  observed binary, backend, kernel, limits and workload. Name a counterexample or
+  controlled intervention for each critical claim. Attribute reviews to actual people
+  or tools with time and scope, leaving missing reviews explicitly absent.
+
+## Architectural review
+
+### Model, refinement and evidence class (requirements 1–6, 10, 12, 14–16)
+
+- **Identity** — A claim binds a property to a model, assumptions, bounds and refinement target. A proof of a model and a check of one implementation carry distinct scopes.
+- **Authority** — A checker supports only the stated property within the explored domain. Extending it to concrete behavior requires an explicit mapping and corresponding evidence.
+- **Ownership** — The component owner identifies production transitions and failure semantics. The model author maintains abstractions, witnesses and refinement obligations.
+- **Lifetime** — Revisit the mapping when a concrete transition changes. Retain the previous result for its original model and scope.
+- **Evidence (hypothetical)** — A model retires storage at write completion while the concrete backend still owes a release. A model pass reported as proof of safe reuse would expose a missing refinement step.
+
+### Release enforcement and provenance (requirements 7–9, 11, 13, EV-ASSERT-1–3, EV-IND-1–5)
+
+- **Identity** — Track the original run, binary, profile, checker, inputs and workload. Multiple citations can share a single observation.
+- **Authority** — Only surviving release checks can support a release enforcement claim. Missing or failed tooling leaves an explicit gap.
+- **Ownership** — The runner records artifacts and errors. The reviewer attributes sources and bounds conclusions to the observed configuration.
+- **Lifetime** — Preserve the trace and assumptions with the original report. Reassess applicability on a profile, binary or enforcement change.
+- **Evidence (hypothetical)** — Remove debug assertions and submit an unauthorized request. Acceptance would refute the release claim even if three reports cite the same passing debug run.

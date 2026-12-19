@@ -1,6 +1,8 @@
 # Design Document: Sweet Observability
 
-**Status:** Normative design specification · **Toolchain:** Mojo `>=1.2.0,<1.3.0` ([S1](../sweet-api-framework/mojo-stability.md) holds Mojo implementation; [N1](../sweet-api-framework/native-migration.md) requires pure-Mojo runtime and tooling).
+[Architectural review](requirements.md#architectural-review)
+
+**Status:** Normative design specification · **Toolchain:** Mojo `>=1.3.0,<1.4.0` ([S1](../sweet-api-framework/mojo-stability.md) holds Mojo implementation; [N1](../sweet-api-framework/native-migration.md) requires pure-Mojo runtime and tooling).
 
 ## Overview
 
@@ -102,7 +104,7 @@ accept → parse headers → trust-gate inbound `traceparent` / `tracestate` / `
 ### Component M: Metrics
 
 ```mojo
-# Mojo 1.2.0 normative sketch (implementation held under S1)
+# Mojo 1.3.0 normative sketch (implementation held under S1)
 @fieldwise_init
 struct MetricDesc(Copyable, Movable):
     # name/help/type/agg/labels — comptime table row
@@ -134,7 +136,7 @@ struct MetricRegistry:
 ### Component T: Tracing
 
 ```mojo
-# Mojo 1.2.0 normative sketch (implementation held under S1)
+# Mojo 1.3.0 normative sketch (implementation held under S1)
 @fieldwise_init
 struct TraceContext(Copyable, Movable):
     var trace_id: Array[UInt8, 16]      # W3C trace-id
@@ -175,7 +177,7 @@ Source: Charity Majors, Liz Fong-Jones & George Miranda (*Observability Engineer
 Instead of emitting 10 scattered log lines per request, each worker core owns a pre-warmed `SlotPool[WideEventSlot]` (default slot payload cap `wide_event_max_bytes = 2048` or `4096` bytes `[design]`, counted in `INV-M8`'s RSS budget formula).
 
 ```mojo
-# Mojo 1.2.0 normative sketch (implementation held under S1)
+# Mojo 1.3.0 normative sketch (implementation held under S1)
 @fieldwise_init
 struct WideEventHandle(Copyable, Movable):
     var slot_idx: UInt32                # U32_MAX = null/dropped sentinel
@@ -245,7 +247,7 @@ struct WideEventSlot[MAX_KV_BYTES: Int = 2048]:
 Component W composes **deterministic head sampling (T6)** with **local single-hop tail-biased target-rate sampling** at `WideEvent` exit, using zero extra RAM and zero cross-request buffering (preserving Non-Goal #2: cross-service distributed tail sampling remains out-of-process forever):
 
 ```mojo
-# Mojo 1.2.0 normative sketch (implementation held under S1)
+# Mojo 1.3.0 normative sketch (implementation held under S1)
 struct SamplingWindowCell:
     var window_start_sec: UInt64
     var prev_count: UInt32
@@ -407,7 +409,7 @@ Every `wide_events` knob is paired with a standing self-metric (`sweet_wide_even
 
 ### Cross-Core Ordering and Unified Clock Calibration
 
-Each core refreshes `cached_timestamp_ms` once per event-loop tick using `CLOCK_REALTIME_COARSE` (vDSO userspace memory read; Red Hat recommends coarse clocks for logging). Log, span, and wide-event records never invoke per-record clock syscalls. Cross-core ordering is defined by `(core_id, seq)`, not timestamps; sub-millisecond cross-core ordering is explicitly not guaranteed.
+Each core refreshes `cached_timestamp_ms` once per event-loop tick using `CLOCK_REALTIME_COARSE` (vDSO userspace memory read; Red Hat recommends coarse clocks for logging). Log, span, and wide-event records never invoke per-record clock syscalls. Within one core, `seq` defines emission order. Across cores, `(core_id, seq)` identifies records and provides a deterministic tie-break for display. A calibrated timestamp can estimate proximity but cannot prove which core acted first. Preserve causal links separately.
 
 To eliminate TSC drift, wrap, and calibration skew across `sweet-observability` (`SpanRecord`, `WideEvent`), `sweet-logger` (`LogRecordFrame.tsc_raw`), and `sweet-debugging` (`FlightRecorder`, `CoreTimeline`), all three subsystems read **one shared lock-free seqlock `ClockCalibration` table** maintained off-core every 100 ms by the `Flusher` (`sweet-logger` §4.2):
 - At boot, Sweet probes `InvariantTSC` (`x86_64`) / `cntvct_el0` (`aarch64`) and cross-core sync, falling back transparently to vDSO `CLOCK_MONOTONIC` if absent or skewed.
@@ -437,25 +439,29 @@ To eliminate TSC drift, wrap, and calibration skew across `sweet-observability` 
 
 *A property is a characteristic or behavior that should hold true across all valid executions of a system — a formal statement bridging human-readable specifications and machine-verifiable correctness guarantees.* (House preamble.)
 
-### Property 1: Counter Merge Completeness (P-M1)
+For historical R5 citations, metric properties P-M1 through P-M4 map by
+ordinal to P-OBS-M1 through P-OBS-M4 here. Use the qualified IDs for new
+references. The memory package retains its own P-M series.
+
+### Property 1: Counter Merge Completeness (P-OBS-M1)
 
 *For any* window between two scrapes, the sum over cores of a counter's delta equals the number of recorded events in that window (property test with injected event counts).
 
 **Validates:** M2.3
 
-### Property 2: Histogram Bucket Conservation (P-M2)
+### Property 2: Histogram Bucket Conservation (P-OBS-M2)
 
 *For any* exposed histogram, Σ bucket counts == `_count` at every scrape.
 
 **Validates:** M3.2, M10.2
 
-### Property 3: Zero-Allocation Record Paths (P-M3)
+### Property 3: Zero-Allocation Record Paths (P-OBS-M3)
 
 *For any* metric or span record path, the allocation-tracked harness measures 0 heap allocations.
 
 **Validates:** M1.3, M3.3, T5.2, M10.2–M10.3 (`INV-OBS-M1`, `INV-T5`)
 
-### Property 4: Bounded Scrape Interference (P-M4)
+### Property 4: Bounded Scrape Interference (P-OBS-M4)
 
 *For any* scrape overlapping hot-path writes, snapshot retries never block the hot path longer than the bounded retry budget, and skipped cores are counted.
 
@@ -545,7 +551,7 @@ To eliminate TSC drift, wrap, and calibration skew across `sweet-observability` 
 
 ## S1 Stability & Implementation Hold
 
-Under [Constitution v3.2.0 Principle I (S1)](../../../sweet/.specify/memory/constitution.md) and [mojo-stability.md](../sweet-api-framework/mojo-stability.md), **all Mojo implementation of Components M, T, P, and W (including `sweet analyze`) is held** pending Modular `@stable` API marker inventory on the ratified `mojo >=1.2.0,<1.3.0` pin. All struct sketches above use Mojo 1.2.0 vocabulary (`def`, `mut`, `var`, `out`, `deinit`, `^`, `Pointer`, `StringSpan`, `Span[UInt8]`, `Array`, `length`) as syntax-independent semantic contracts; wire schemas, invariants (`INV-OBS-M1..M5`, `INV-T1..T6`, `INV-W1..W6`), sampling math, and offline CLI contracts are normative now.
+Under [Constitution Principle I (S1)](../../../sweet/.specify/memory/constitution.md) and [mojo-stability.md](../sweet-api-framework/mojo-stability.md), **all Mojo implementation of Components M, T, P, and W (including `sweet analyze`) is held** pending Modular `@stable` API marker inventory on the current `mojo >=1.3.0,<1.4.0` pin. All struct sketches above use Mojo 1.3.0 vocabulary (`def`, `mut`, `var`, `out`, `deinit`, `^`, `Pointer`, `StringSpan`, `Span[UInt8]`, `Array`, `length`) as syntax-independent semantic contracts; wire schemas, invariants (`INV-OBS-M1..M5`, `INV-T1..T6`, `INV-W1..W6`), sampling math, and offline CLI contracts are normative now.
 
 ## Evidence & Traceability
 
@@ -553,7 +559,7 @@ Under [Constitution v3.2.0 Principle I (S1)](../../../sweet/.specify/memory/cons
 - **Observability Engineering integration (2026-12-13):** Charity Majors, Liz Fong-Jones & George Miranda (*Observability Engineering* — Ch. 2, 5–8, 12–14, 17) → Component W (`WideEventSlot`, `W1–W6`, `INV-W1..W5`, `P-W1..P-W5`, high-cardinality division vs `CardinalityGuard`, local single-hop tail-biased target-rate sampling, event-driven SLO burn-rate support, offline pure-Mojo `sweet analyze` BubbleUp dimension-diffing, ODD workflow, and Cockburn use cases `UC-OBS-1`/`UC-OBS-2`).
 - **Refinements merged per R10 §3.0 N2 (mandatory):** R8a §3.6.1–.5 → M4.3, M8.4, M11, T10.3; R8b F-L6 / §4 principle 6 → T10; R8b A8b-9 → Component P, M10.3.
 - **Synthesis decisions:** DR-09 (spec merge; Req 24 pointer edit deferred to MERGE-B), DR-22 (profiling surface + allocation-counter CI gate), DR-23 (variance-first methodology referenced by M10 benchmarks), DR-28 (OTLP V2 trigger; cross-service tail sampling boundary), R10 §7 risks 11 (cardinality), 12 (measurement methodology), 14 (profile surface overhead).
-- **Implementation ordering:** R10 §6 Step 10 — per-core cells (M1–M7), CardinalityGuard, traceparent parse (T1–T4), span rings + NDJSON export (T5–T8), Component W wide-event slot pool + dynamic exit sampler + offline `sweet analyze` (W1–W6); CI gates live here: allocation counting (P-M3/P-W1/P-M5 cross-ref sweet-memory), variance gate (DR-23), registry series-count test (M10.4).
-- **Related specs:** `sweet-memory` (`INV-M1..M8` budget discipline, `P-M8` ring-scan harness), `sweet-api-framework/operation-ir.md` (`CanonicalOpIR` `op_id`, `@secret` bitmaps, SLO budgets), `sweet-api-framework/request-lifecycle-perf.md` (Stage 7 `PendingSlot` park survival, Stage 10 wide events), `sweet-tasks` (queue-depth gauge M5), `sweet-lifecycle` (admin UDS hosting `/metrics`; `flush` budget drains rings at shutdown), `http-client-and-logger-enhancement` (sink/self-metric amendments L-5/L-6 in MERGE-B).
+- **Implementation ordering:** R10 §6 Step 10 — per-core cells (M1–M7), CardinalityGuard, traceparent parse (T1–T4), span rings + NDJSON export (T5–T8), Component W wide-event slot pool + dynamic exit sampler + offline `sweet analyze` (W1–W6); CI gates live here: allocation counting (P-OBS-M3/P-W1/P-M5 cross-ref sweet-memory), variance gate (DR-23), registry series-count test (M10.4).
+- **Related specs:** `sweet-memory` (`INV-M1..M8` budget discipline, `P-M8` ring-scan harness), `sweet-api-framework/operation-ir.md` (`CanonicalOpIR` `op_id`, `@secret` bitmaps, SLO budgets), `sweet-api-framework/request-lifecycle-perf.md` (Stage 7 `PendingSlot` park survival, Stage 10 wide events), `sweet-tasks` (queue-depth gauge M5), `sweet-lifecycle` (admin UDS hosting `/metrics`; `flush` budget drains rings at shutdown), `sweet-logger` (sink backpressure and logger self-metrics; the L-5/L-6 amendments merged in MERGE-B, whose source text is the historical `http-client-and-logger-enhancement`).
 - **Amended (2026-12-15):** Phase 0 Wisdom Engineer security & production-hardening review — added Admin UDS `0600` + `SO_PEERCRED` + singleflight scrape guard and OpenMetrics startup escaping (`INV-OBS-M5`); ingress `trusted_trace_peers` trust-boundary gate against `traceparent` `sampled=01` telemetry-flood and `Upstream-Sample-Rate` SLO/BubbleUp weight-poisoning attacks (`INV-T6`, `P-T6`); synchronized `WideEventHeader` (`fr_start_seq`, `fr_end_seq`), linear `PendingSlot` odd/even generational handle handoff, compile-time `Secret[T]` / reserved-key / UTF-8-safe custom-field caps, SIMD RFC 8259 NDJSON escaping, variable-length 8B-aligned ring frames with `80%` baseline shedding (`20%` anomaly headroom), division-by-zero-free interpolated `4 * (op_count + 1)` + global-ceiling `WideEventSampler` (`SplitMix64` decorrelation), bounded Space-Saving (`K = 1,024`) + unique-ID-suppressed `sweet analyze` (`INV-W6`, `P-W6`), `signalfd`-confined `0600` value-blind Component P profiling, and unified lock-free `ClockCalibration` across `sweet-observability`, `sweet-logger`, and `sweet-debugging`.
 - **Amended (2026-12-15, Swarm §19 Reconciliation):** (1) **Effective Sample Rate (`§19 #4`):** `sample_rate` stamped on `WideEvent` is strictly `effective_sample_rate = head_factor * exit_rate` (when trusted `flags.sampled=01` arrives without `Upstream-Sample-Rate`, default `head_factor = 1` and apply local exit roll explicitly rather than silently dropping head probability). (2) **Seqlock Writer Discipline (`§19 #5`, `§21 #3`):** Every mutating `CoreMetrics` histogram/counter checkpoint bumps `seq` (`odd` before -> `even` after) so scrapes validate `seq_pre == seq_post && (seq_pre & 1) == 0` with zero torn `Σ buckets != _count`. (3) **Shadow-Cursor 80% Shedding (`§19 #6`):** `WideEvent_Ring` 80% baseline shedding checks producer-local `cached_read_pos` (refreshed only on threshold hit), eliminating cross-core MESI ping-pong on every request. (4) **Wired Config Knobs (`§19 #9`):** `is_anomaly` threads `promote_on_5xx`, `promote_on_abort`, and `Outcome::Fail(Defect)` explicitly; `sli_good`/`sli_eligible` derive directly from configured `slo_eligible_statuses`/`slo_good_statuses`. (5) **Disjoint Invariant Namespace (`§19 #8`):** Observability metric invariants are canonically namespaced **`INV-OBS-M1..M5`** (eliminating collision with `sweet-memory`'s `INV-M1..M8`), and legacy `INV-L1..L6` citations map to `sweet-logger`'s `INV-LOG-1..10`. (6) **Deployment Identity Attestation (`§35`):** Process startup computes and stamps immutable `(binary_sha256, config_sha256, flag_set_digest)` onto `WideEventHeader`, `/metrics` build info, and admin status; release-mode boot fails closed if expected attested identity disagrees with the running binary/config tuple.

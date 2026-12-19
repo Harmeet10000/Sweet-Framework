@@ -1,6 +1,8 @@
 # Implementation Plan: Sweet HTTP Client
 
-**[S1](../sweet-api-framework/mojo-stability.md) & [N1](../sweet-api-framework/native-migration.md) · implementation held.** Only specification, external verification design, and observation of existing artifacts are active until per-API Mojo `>=1.2.0,<1.3.0` stable-marker evidence clears.
+[Architectural review](requirements.md#architectural-review)
+
+**[S1](../sweet-api-framework/mojo-stability.md) & [N1](../sweet-api-framework/native-migration.md) · implementation held.** Only specification, external verification design, and observation of existing artifacts are active until per-API Mojo `>=1.3.0,<1.4.0` stable-marker evidence clears.
 
 ---
 
@@ -9,7 +11,7 @@
 Every task below is ordered by dependency and gated by falsifying verification evidence before promotion to the next phase.
 
 ### Phase 0 — S1 Stable-API Audit & `CanonicalOpIR` Lowering
-- [ ] **0.1 Enumerate & audit Mojo 1.2.0 APIs:** Record stable-marker evidence for pointers, `UnsafePointer`, fixed arrays, SIMD, atomics, nonblocking Linux sockets, `epoll`, `clock_gettime`, `getrandom`, and `futex`.
+- [ ] **0.1 Enumerate & audit Mojo 1.3.0 APIs:** Record stable-marker evidence for `Pointer` and its operations, fixed arrays, SIMD, atomics, nonblocking Linux sockets, `epoll`, `clock_gettime`, `getrandom`, and `futex`.
 - [ ] **0.2 Implement `ClientEndpointSpec` & `OriginId` registry:** Lower outbound `CanonicalOpIR` declarations in `AppPlan.freeze()` into `.rodata` wire templates, `PatchTable`, and `UInt16` `OriginId`s; reject unbounded configs or held capabilities (`SW302`).
 - [ ] **0.3 Offline AX projection:** Emit deterministic JSON for `sweet inspect` covering effects, replay safety, timeout ladder, budgets, and verification selectors.
 
@@ -39,3 +41,10 @@ Every task below is ordered by dependency and gated by falsifying verification e
 - [ ] **5.1 Metrics, `WideEvent` & `SW401–SW406` detectors:** Export §17.1 counters/histograms and attach `[fr_start_seq..fr_end_seq]` Flight-Recorder slices on slow/failed outbound calls.
 - [ ] **5.2 Graceful shutdown & chaos suite:** Verify §17.2 drain sequence under `SIGTERM`, partial writes, peer resets, and brownouts.
 - [ ] **5.3 Matched comparative benchmark gate (§8.2):** `>= 10^5` completions or calibrated-peak open-loop against `httpx`, Go `net/http`, `fasthttp`, `Undici`, and `reqwest` (`<= 3%` stdev, full p50..p99.999 + allocations/op + peak RSS).
+
+## Pending integration and measurement under existing gates
+
+- [ ] Exercise live requests across same-host scheme, proxy and TLS-profile changes, missing pipeline trust, pool/TLS/header expiry and full-jitter budget exhaustion. Require distinct pools, refusal without trust, one deadline and actual retry admission through the budget.
+- [ ] Exercise both sides and equality of H2/H3 GOAWAY boundaries, missing final boundary, uncertain mutation, consumed body and exhausted deadline. Check attempt counts and destination.
+- [ ] Compare at least two concurrent synchronous callers per worker against async submission. Inject cancellation and deadline races, require worker progress and refusal of in-worker blocking. Measure wake delay, owner and waiter time and CPU per completion.
+- [ ] Compare family racing with sequential dial under broken IPv4, broken IPv6 and delayed answers. Report connect tails, extra attempts and loser retirement. Use the [server loaded latency protocol](../sweet-server/design.md#loaded-latency) for window and transport claims.

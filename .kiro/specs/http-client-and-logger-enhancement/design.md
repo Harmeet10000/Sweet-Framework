@@ -1,11 +1,13 @@
 # Design Document: HTTP Client and Logger Enhancement
 
 > **Superseded by dedicated package designs (2026-12-13).**
-> The pre-1.2 (`fn`/`inout`/`HostPort`/`LogEntry`/`handle_server_push`) sketches in this legacy combined document are retired. Use the authoritative Mojo 1.2.0, Constitution-v3.2.0-compliant designs instead:
+> The pre-1.2 (`fn`/`inout`/`HostPort`/`LogEntry`/`handle_server_push`) sketches in this legacy combined document are retired. Use the authoritative Mojo 1.3.0, Constitution-compliant designs instead:
 > - **HTTP Client:** [sweet-http-client/design.md](../sweet-http-client/design.md)
 > - **Structured Logger ("Photon v2"):** [sweet-logger/design.md](../sweet-logger/design.md)
 >
 > This file is retained strictly for historical traceability of R4/R5/R8b amendment records.
+> The criterion numbers in Properties 4 and 14 are obsolete. For idle expiry
+> and timeouts use [CLI-02.10 and CLI-06](../sweet-http-client/requirements.md).
 
 ## Overview
 

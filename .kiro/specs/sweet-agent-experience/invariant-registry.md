@@ -1,5 +1,7 @@
 # Invariants and verification evidence
 
+[Architectural review](requirements.md#architectural-review)
+
 [The machine-readable seed registry](invariants.json) binds four pilot properties to
 their owners and reproducing commands. The [external verification index](../../../verification/registry/invariants.json) joins these IDs to check targets and assumptions. The product shall derive a bidirectional index
 from package-owned definitions. Preserve existing identifiers such as INV-M5 and INV-L2.

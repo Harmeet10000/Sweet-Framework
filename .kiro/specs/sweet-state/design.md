@@ -1,8 +1,10 @@
 # Design: Sweet State (XState v5 + EffectTS Statechart & Workflow Engine)
 
+[Architectural review](requirements.md#architectural-review)
+
 **Status:** Normative architecture target; implementation is held by S1 and N1.
-**Toolchain target:** Mojo `>=1.2.0,<1.3.0`.
-**Authority:** [Sweet Constitution v3.2.0](../../../sweet/.specify/memory/constitution.md), [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md), [Canonical Operation IR](../sweet-api-framework/operation-ir.md), [Sweet Memory](../sweet-memory/design.md), [Sweet Debugging](../sweet-debugging/design.md), and [requirements](requirements.md).
+**Toolchain target:** Mojo `>=1.3.0,<1.4.0`.
+**Authority:** [Sweet Constitution](../../../sweet/.specify/memory/constitution.md), [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md), [Canonical Operation IR](../sweet-api-framework/operation-ir.md), [Sweet Memory](../sweet-memory/design.md), [Sweet Debugging](../sweet-debugging/design.md), and [requirements](requirements.md).
 
 ---
 
@@ -145,4 +147,12 @@ Persisting raw struct bytes or unpinned enum ordinals corrupts live workflows on
 - **Defaults:** `max_states_per_machine = 64` (compose larger workflows via `invoke`d child machines), `max_hierarchy_depth = 8`, `max_active_scopes = 4` (configurable `<= 8`), `max_orthogonal_regions = 8`, `max_microsteps = 32`, `max_queued_events = 16`.
 - **Metrics (`sweet_state_*`):** `transitions_total{machine_id, from, to, event}`, `rejected_events_total{machine_id, event}`, `stale_events_total{machine_id}`, `mailbox_overflow_total{machine_id}`, `microstep_overflow_total{machine_id}`, `schema_mismatch_total{machine_id}`, `active_actors{machine_id}`.
 - **Chosen-Ones — Bitmasks *Are* the Effect Batch (`UInt64` Active + Exited + Entered Masks):** Traditional XState runtimes walk JS object trees and allocate temporary arrays of state-node strings and action closures on every transition (`~2–10 µs`), while naive fixed effect arrays overflow on deep parallel exits. By compiling state hierarchies into `UInt64` bitmasks in `.rodata` and returning `(exited_mask, entered_mask)` directly from `step()`, Sweet State encodes up to **64 cancellations, 64 exits, and 64 entries in 16 bytes with zero overflow and ~10–15 ns latency**—powering HTTP/2 stream FSMs and durable checkout workflows with one engine.
-- **Chosen-Ones — Static Interference-Graph Coloring for `ScopeSlot`s:** Instead of dynamic hash maps of active timers/invokes or a single handle that breaks on parent+child timeouts, `AppPlan.freeze()` graph-colors co-active states into `K = 4` inline `ScopeSlot`s with 64-bit `scope_epoch`s and dedicated non-rejectable internal completion slots—giving O(1) nested/parallel cancellation with zero false sibling invalidations, zero mailbox-full deadlocks, and zero heap allocations. (S1-held intrinsics such as bit-scan trailing-zero helpers map to admitted Mojo 1.2 primitives once S1 clears.)
+- **Chosen-Ones — Static Interference-Graph Coloring for `ScopeSlot`s:** Instead of dynamic hash maps of active timers/invokes or a single handle that breaks on parent+child timeouts, `AppPlan.freeze()` graph-colors co-active states into `K = 4` inline `ScopeSlot`s with 64-bit `scope_epoch`s and dedicated non-rejectable internal completion slots—giving O(1) nested/parallel cancellation with zero false sibling invalidations, zero mailbox-full deadlocks, and zero heap allocations. (S1-held intrinsics such as bit-scan trailing-zero helpers map to admitted Mojo 1.3 primitives once S1 clears.)
+
+## Protected cached projections
+
+A statechart may coordinate a refresh or cancellation. [Sweet Cache](../sweet-cache/requirements.md)
+owns storage policy, coalescing, expiration and eviction. [AUTH-19](../sweet-auth/design.md#88-protected-artifact-release-auth-19)
+decides whether each caller may see the result. Eviction cannot remove a durable
+workflow checkpoint or an effect claim. A late refresh after a state exit must
+pass the cache generation check before publication.

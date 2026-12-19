@@ -2,7 +2,7 @@
 
 **Status:** Normative design target; implementation is held by [S1](../sweet-api-framework/mojo-stability.md) and [N1](../sweet-api-framework/native-migration.md).
 **Scope:** Freeze-time, capability-isolated plugin composition combining Fastify's scoped encapsulation & `avvio` boot DAG with VS Code's declarative contribution manifest & narrow API facade, lowered into `CanonicalOpIR` and erased into zero-overhead `.rodata` tables at `AppPlan.freeze()`.
-**Authority:** [Sweet Constitution v3.2.0](../../../sweet/.specify/memory/constitution.md); [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md); [Canonical Operation IR](../sweet-api-framework/operation-ir.md); [Master Requirements Req 14 / DR-13](../sweet-api-framework/requirements.md); [Sweet Lifecycle](../sweet-lifecycle/requirements.md); [Sweet Guard](../sweet-guard/design.md); [Sweet Auth](../sweet-auth/design.md); [Diagnostic Catalog](../sweet-agent-experience/diagnostic-catalog.md).
+**Authority:** [Sweet Constitution](../../../sweet/.specify/memory/constitution.md); [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md); [Canonical Operation IR](../sweet-api-framework/operation-ir.md); [Master Requirements Req 14 / DR-13](../sweet-api-framework/requirements.md); [Sweet Lifecycle](../sweet-lifecycle/requirements.md); [Sweet Guard](../sweet-guard/design.md); [Sweet Auth](../sweet-auth/design.md); [Diagnostic Catalog](../sweet-agent-experience/diagnostic-catalog.md).
 **Design-study anchors:** Fastify (`avvio` DAG, `override` encapsulation, `fastify-plugin` `skip-override`, scoped error handlers) and VS Code (`package.json` `contributes` declarative manifest, narrow capability facade, `Disposable` structured teardown).
 
 ---
@@ -74,6 +74,34 @@ Sweet's plugin system turns every reusable framework battery, infrastructure cli
 5. **PLG-05 (Scoped Error-Mapper Inheritance & `OUT-6` `defer_hooks` Closure):** Error-mapper resolution for any declared `Fail(E)` tag (including plugin middleware and extractor failures) SHALL walk strictly innermost-to-outermost (`route-local -> enclosing plugin ScopeNode(s) -> root global mapper`). Unmapped tags SHALL fail `AppPlan.freeze()` with `SW201`, and `Outcome::Abort` SHALL never be intercepted by plugin error mappers. Plugin-contributed `defer_hooks` SHALL obey `OUT-6` (infallible, non-parking `SyncFast`, abort-preserving), and both plugin middleware and `defer_hooks` SHALL contribute their `required_ports` to the operation's total capability and `replay_safe` (`SW208`) freeze closure.
 6. **PLG-06 (Deterministic Port DAG, Diamond Deduplication & Lifetime Isolation):** Within any `ScopeNode`, exported sibling ports SHALL be visible declaratively regardless of lexical `app.use` order. `AppPlan.freeze()` SHALL validate all `requires_ports` / `provides_ports` / `depends_on_plugins` edges and emit `SW101` (missing or encapsulated out-of-scope port), `SW102` (cycle), `SW103` (duplicate port without root call-site `allow_override`, or diamond registration of an `idempotent` plugin with differing `(major_version, config_digest)`), `SW104` (worker `Service` capturing request/session borrow), `SW105` (undeclared port or ambient authority), `SW106`/`SW210` (non-`ParkSafe` or unbudgeted `> 256 B` parked plugin middleware state), and `SW303` (unauthorized cross-plugin internal import).
 7. **PLG-07 (Canonical 8-Phase Pipeline & Root-Only Pre-Router Perimeter):** Plugins registering perimeter policies (`sweet-guard`) or Phase-7 `inner_middleware_ids` SHALL compose strictly into the canonical **8-phase** request pipeline defined in [operation-ir.md](../sweet-api-framework/operation-ir.md) (§3.3.1) and [sweet-guard](../sweet-guard/design.md) (§1). Pre-router listener concerns (Stage 1 `TrustedProxy` / `PROXY v2` and Stage 2 IP CIDR/volumetric shields) SHALL be configurable **only** on the root `AppPlan` (rejecting child `ScopeNode` overrides at freeze); route-bound perimeter policies (CORS, SecurityHeaders, CSRF, Principal/Route GCRA, Idempotency) SHALL allow at most one policy per concern per `ScopeNode`, and Phase-7 `inner_middleware_ids` duplicating perimeter stages SHALL fail `AppPlan.freeze()`.
-8. **PLG-08 (Per-Core `!Send` Materialization, `INV-M8` Accounting & Bounded Readiness Bitset):** Every stateful `Service` plugin SHALL declare its `PluginMemoryBudget` (`process_static_bytes`, `per_core_bytes`, `shared_bytes`, `off_reactor_bytes`) so `AppPlan.freeze()` enforces `INV-M8` before binding any socket, assigns dense `service_ord` indices (`<= 256` stateful services per `AppPlan`, backed by a 4-word `InlineArray[Atomic[UInt64], 4]` readiness bitset updated core-locally without cross-core `!Send` reads), and materializes core-private `!Send` worker instances post-`sched_setaffinity`.
+8. **PLG-08 (Per-Core `!Send` Materialization, `INV-M8` Accounting & Bounded Readiness Bitset):** Every stateful `Service` plugin SHALL declare its `PluginMemoryBudget` (`process_static_bytes`, `per_core_bytes`, `shared_bytes`, `off_reactor_bytes`) so `AppPlan.freeze()` enforces `INV-M8` before binding any socket, assigns dense `service_ord` indices (`<= 256` stateful services per `AppPlan`, backed by a 4-word `Array[Atomic[UInt64], 4]` readiness bitset updated core-locally without cross-core `!Send` reads), and materializes core-private `!Send` worker instances post-`sched_setaffinity`.
 9. **PLG-09 (Deterministic Reverse-Wave Lifecycle & Per-Core Partial-Start Unwind):** `Service` plugins SHALL start in deterministic `(wave_index ASC, plugin_id ASC)` order (capped by `MAX_BOOTSTRAP_ATTEMPTS = 5`) and stop in strict reverse `(wave_index DESC, plugin_id DESC)` order within `GracefulShutdownBudgets.services_ms` (infallible force-abort + metric on budget expiry; never `raises`). If `Service` `S_j` in wave `k` fails `start_worker` on core `c`, lifecycle SHALL unwind `S_j.stop_worker` on already-started cores `c-1..0` **on their owning worker cores** (`INV-M3`), then `S_j.stop_process()`, then earlier started services `S_{j-1}..S_1` in wave `k`, and finally waves `k-1..0` before exiting non-zero pre-socket.
 10. **PLG-10 (Offline `CanonicalOpIR` Introspection, `@secret` Redaction & Pure-Mojo S1/N1):** Every plugin SHALL expose an inert `PluginManifest` and optional `config_schema_id` whose `@secret` fields obey `Secret[T]` / `MADV_DONTDUMP` constant-time and redaction rules (`SW205`, unconditionally emitting `"[REDACTED]"` in `sweet plugins graph --json`, `/status`, logs, errors, and crash dumps), and SHALL obey `SW301`/`SW302` (pure-Mojo runtime under N1 and S1 feature-admission hold).
+
+## PLG-11 · Substitutes used for release claims
+
+At composition, name the port, promised semantics and deviations of each substitute.
+Exercise the same observable cases on the substitute and production adapter in isolation.
+Cover cancellation, partial iteration cleanup, rollback, duplicate delivery and version
+conflicts where the port exposes them. A sealed platform boundary needs recorded fault
+inputs or an isolated real integration, never a production override. A queue that cannot
+redeliver cannot establish consumer deduplication. A substitute that commits immediately
+cannot establish rollback. Scope every claim to the semantics actually shared.
+
+## Architectural review
+
+### Frozen scope (PLG-01–PLG-07, PLG-10)
+
+- **Identity** — The scope path and declared exports determine route and port resolution across inspection and execution.
+- **Authority** — Registration ends at freeze. Check inherited guards, sealed ports and export visibility when resolving each child.
+- **Ownership** — The builder owns mutable declarations. The frozen plan retains resolved bindings and redacted inspection metadata.
+- **Lifetime** — Discard builder scratch after the plan owns its data. Keep plan bindings through the last dependent request and deferred hook.
+- **Evidence (hypothetical counterexample)** — After a sibling registers a mapper, a deferred error hook resolves that sibling's private mapper.
+
+### Service instances (PLG-08, PLG-09)
+
+- **Identity** — Plugin ID and wave fix service order. Each successful worker start belongs to a particular core.
+- **Authority** — Lifecycle records successful starts and checks that set before unwinding a partial boot.
+- **Ownership** — Each worker owns its local instance. Process state supports all started workers.
+- **Lifetime** — On failure at core c stop cores c−1 through 0 on their owners before process stop. Finish or force-abort outstanding work before releasing dependencies in reverse order.
+- **Evidence (hypothetical counterexample)** — A failure on core 2 closes process state while core 1 still uses it in stop_worker.

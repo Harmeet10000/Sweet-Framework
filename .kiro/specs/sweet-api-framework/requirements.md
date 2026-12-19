@@ -150,7 +150,7 @@ Sweet is a batteries-included Mojo framework built around typed operations gover
 5. On close, detach request waiters and retire outstanding resources per the original operation's terminal completion.
 6. Bound batches and work per turn so a busy socket cannot starve deadlines.
 7. Expose TCP_NODELAY as a configuration option.
-8. Feature-probe optional transport hints and keep defaults measurable.
+8. Probe optional transport features independently under the [server selection rules](../sweet-server/design.md#42-accept-strategies). Keep SQPOLL off unless explicitly requested. Gate `SO_INCOMING_CPU` separately from listener selection. Preserve the V1.3 measurement decision in DR-29.
 9. Compare SO_REUSEPORT and shared-listener EPOLLEXCLUSIVE at V1.3 on compatible backends. Start with SO_REUSEPORT. Record fairness and tails before freezing the default (DR-29).
 
 ### Requirement 9: Thread-Per-Core Architecture
@@ -195,7 +195,7 @@ Sweet is a batteries-included Mojo framework built around typed operations gover
 
 #### Acceptance Criteria
 
-1. Follow [client requirements](../http-client-and-logger-enhancement/requirements.md) for origin isolation, asynchronous DNS, connection limits, backpressure and streaming.
+1. Follow [the HTTP client requirements](../sweet-http-client/requirements.md) for origin isolation, asynchronous DNS, connection limits, backpressure and streaming.
 2. The typed client port SHALL expose expected failures, replay policy and absolute deadline to callers. Blocking calls on the reactor are prohibited.
 
 ### Requirement 13: Structured Logging
@@ -204,7 +204,7 @@ Sweet is a batteries-included Mojo framework built around typed operations gover
 
 #### Acceptance Criteria
 
-1. Follow the [logger contract](../http-client-and-logger-enhancement/requirements.md) for levels, source, timestamps, redaction, sinks and overload behavior.
+1. Follow [the logger contract](../sweet-logger/requirements.md) for levels, source, timestamps, redaction, sinks and overload behavior.
 2. The producer SHALL copy dynamic fields to owned slots before request reset. Include trace and operation identity in request logs.
 
 ### Requirement 14: Plugin System
@@ -241,6 +241,7 @@ Sweet is a batteries-included Mojo framework built around typed operations gover
 6. Freeze bindings before serving. No runtime string resolution or ambient current request is permitted.
 7. Request-local values SHALL remain scoped. Reject a longer-lived provider retaining a shorter-lived value. Finalize external resources before arena reset.
 8. Tests SHALL substitute adapters at composition without editing the handler or acquiring production resources.
+   Claims based on a substitute require the shared semantic cases in [PLG-11](../sweet-plugins/requirements.md).
 9. Inspect and admin status SHALL expose the same resolved port graph. Only live status adds runtime state.
 10. Constructor changes for SP-1 SHALL preserve the public operation and provider interface (DR-14 and the owner-approved constructor-swap invariant).
 
@@ -258,6 +259,9 @@ Sweet is a batteries-included Mojo framework built around typed operations gover
 6. THE Sweet SHALL serve the OpenAPI specification at /openapi.json
 7. THE OpenAPI_Generator SHALL produce valid **OpenAPI 3.1** JSON (an explicit lossy OpenAPI 3.0 projection may be requested via CLI flag only)
 8. THE OpenAPI generator, JSON-Schema generator, and validator SHALL derive from **ONE frozen `AppPlan`** (`OperationSpec` + `SchemaNode` in `CanonicalOpIR`); a gateway/composition feature is a no-go for V1 (an optional V2 reverse-proxy capability must fail fast on path collisions, naming both owners) — **Amended:** 08a §3.4 / DR-03 (owner-ratified gateway verdict)
+
+9. Preserve security grouping. Require all schemes in one security requirement object and accept any one complete alternative in the array. An anonymous alternative must be deliberate. Preserve operation overrides separately from inherited policy.
+10. Validate the emitted document as OpenAPI 3.1 data offline and compare authorization outcomes to the frozen policy. A document that splits two mandatory credentials into alternatives must fail even when schema-valid. Keep the checker outside the application build.
 
 ### Requirement 17: Configuration Management
 
@@ -279,6 +283,7 @@ Sweet is a batteries-included Mojo framework built around typed operations gover
 12. THE engine SHALL NOT mutate the frozen configuration after boot; reload (`SIGHUP`/admin `reload`) SHALL run the drain-and-restart path (validate → rollback-or-drain → rebuild) — hot reload by in-place mutation SHALL NOT exist; the no-hot-reload list SHALL be normative documentation (`num_workers`/core count, arena/block-pool sizes, `io_uring_entries`, connection-pool sizes, TLS cert/key paths, scheduler job table, metric label schemas) — **Amended:** 06-runtime-services C-A5 / DR-08
 13. Fields marked `@secret` SHALL be redacted in: `/config` admin output, validation diagnostics (name only), logger slot-writes (logger sensitive-field serializer), and OpenAPI/debug dumps; `.env` permission guidance (0600) SHALL be documented — **Amended:** 06-runtime-services C-A6 / DR-08
 14. Validation knobs SHALL extend criteria 1-7 with: `io_uring_entries` power-of-two check, arena budgets within sweet-memory limits, task/scheduler table consistency — **Amended:** 06-runtime-services C-A7 / DR-08
+15. For layered options with three meanings use explicit `Inherit | Disabled | Value(T)`. Inherit continues lookup, Disabled stops it and Value retains valid zero/false. Reject ambiguous null or disabling a required protection before bind. Inspect reports the resolved tag and winning source with secrets redacted.
 
 **Amended:** 06-runtime-services §C.3 C-A1..A6 / DR-08 — configuration contract in Req 17; config cross-links to sweet-validator Req 33 (V-4).
 
@@ -295,6 +300,8 @@ Sweet is a batteries-included Mojo framework built around typed operations gover
 5. Measure parser CPU cost inside the total core budget. Use G-PARSE before selecting an optimized path over the scalar Mojo parser.
 6. Measure route hit/miss cost, compiler time and binary size together before specializing.
 7. Measure serialization and instrumentation in the same end-to-end workload. Apply the 3% variance gate before accepting performance comparisons.
+8. Declare the unit, population and strata, allowed tools and inputs, scoring rule, acceptance decision, measured environment and versions before comparison. Changing the population or scoring invalidates the comparison. Report each risk stratum separately.
+9. State the workload, start and end events, percentile or bound, offered load and treatment of timeouts for every performance claim. Incomplete targets are `[design]` only. A fast success percentile cannot offset missing completions.
 
 ### Requirement 19: Security
 
@@ -312,6 +319,7 @@ Sweet is a batteries-included Mojo framework built around typed operations gover
 8. WHEN serializing JSON, THE Sweet SHALL escape special characters to prevent injection
 9. THE Sweet SHALL provide middleware hooks for authentication and authorization
 10. THE Sweet SHALL support rate limiting via middleware
+11. Before making a new trust boundary public, document its [threat model](../../../SECURITY.md), including tenant isolation, exhaustion, credential lifetime, failure responses and residual risk.
 
 ### Requirement 20: Error Recovery
 
@@ -339,9 +347,14 @@ Sweet is a batteries-included Mojo framework built around typed operations gover
 2. THE Sweet SHALL provide property-based testing for parsers, routers, and serializers
 3. THE Sweet SHALL provide integration testing support for full request-response cycles
 4. THE Sweet SHALL provide benchmarking tools for performance testing
-5. THE Sweet SHALL achieve greater than 90% line coverage in tests
-6. THE Sweet SHALL achieve greater than 85% branch coverage in tests
+5. Report line coverage and uncovered changes against a >90% investigation target.
+6. Report branch coverage and missed branches against a >85% investigation target.
 7. THE Sweet SHALL test all error paths and recovery scenarios
+8. For workflows involving authorization, durable state, external effects, scarce leases or irreversible loss, require a pure contract suite, a real adapter integration suite and an end-to-end path. Share cases under PLG-11.
+9. Inject failure between durable writes and between commit and acknowledgement. Include delay, malformed replies, duplicate commands and cancellation with a resource held. Record any inapplicable class and why.
+10. **Finalized · 2026-12-19 · Decision 1.** Release requires evidence that would detect a violation of each applicable contract. Cover ownership failures, authorization bypass, duplicate effects and resource leaks on cancellation. Missing critical evidence blocks release. Coverage in 21.5–6 guides investigation only. Removing a required failure injection must leave a visible gap even if coverage stays constant.
+11. Observe the smallest public boundary that distinguishes a regression. Require independent properties such as unchanged committed balance after duplicate delivery. Only constrain internal call counts when observable (e.g. billable sends).
+12. A criterion change invalidates the evidence linked to it under [V-SPEC-02](../sweet-verification/requirements.md). An unsupported, stale or unmapped required claim blocks promotion.
 
 ### Requirement 22: Developer and Agent Experience
 
@@ -375,8 +388,9 @@ Sweet is a batteries-included Mojo framework built around typed operations gover
 3. THE Sweet SHALL support containerized deployment with Docker
 4. THE Sweet SHALL support orchestration with Kubernetes
 5. THE Sweet SHALL provide health check endpoints for load balancers
-6. THE Sweet SHALL support graceful shutdown as a **three-phase drain**: Phase 1 stop accepting (all listeners closed, multishot accept disarmed) → Phase 2 drain (in-flight requests complete with normal responses; h1 responses carry `Connection: close`; h2 sends graceful GOAWAY) → Phase 3 deadline (`drain_deadline`, default 30 s [est., Envoy-class]; remaining connections force-aborted; hijacked/WS/SSE connections receive a notification frame/message then force-close after their own shorter grace); after Phase 3 the shutdown sequence SHALL wait for the logger Flusher drain before process exit — **Amended:** 04-http-transport S5 / DR-12 (full state machine, budgets, supervision, and admin health endpoints specified in `.kiro/specs/sweet-lifecycle/`)
+6. THE Sweet SHALL support graceful shutdown as a **three-phase drain**: Phase 1 stop accepting (all listeners closed, multishot accept disarmed) → Phase 2 drain (in-flight requests complete with normal responses; h1 responses carry `Connection: close`; H2 and H3 send their respective graceful GOAWAY signals) → Phase 3 deadline (`drain_deadline`, default 30 s [est., Envoy-class]; remaining connections force-aborted; hijacked/WS/SSE connections receive a notification frame/message then force-close after their own shorter grace); after Phase 3 the shutdown sequence SHALL wait for the logger Flusher drain before process exit — **Amended:** 04-http-transport S5 / DR-12 (full state machine, budgets, supervision, and admin health endpoints specified in `.kiro/specs/sweet-lifecycle/`)
 7. THE Sweet SHALL support configuration via environment variables
+8. Publish the supported version window, request classes pinned to a deployment, expand/migrate/observe/contract sequence and data rollback plan under [lifecycle Req 11](../sweet-lifecycle/requirements.md). A new default build does not migrate existing sessions.
 
 ### Requirement 24: Monitoring and Observability
 
@@ -400,7 +414,7 @@ Sweet is a batteries-included Mojo framework built around typed operations gover
 3. CPU-specific optimizations need a tested scalar fallback.
 4. Feature-test io_uring instead of relying on a kernel version alone.
 5. Expose the active reactor and fallback reason in admin status.
-6. Use the DR-01 stable Mojo pin `>=1.2.0,<1.3.0` in pixi.toml.
+6. Follow DR-01 by using the stable Mojo channel and the current `pixi.toml` range `>=1.3.0,<1.4.0`.
 
 ### Requirement 26: Runtime dependencies
 
@@ -433,3 +447,57 @@ A contributor must be able to tell which tasks may start without relying on a re
 3. `ServerStream` operations SHALL stream wire-agnostically as [SSE](../sweet-sse/requirements.md) over HTTP/1.1 chunked, HTTP/2 `DATA`, and HTTP/3 `DATA` with zero idle-connection CPU spin (`EPOLLOUT` disarm + `TimerWheel` keep-alive).
 4. `Duplex` operations SHALL serve [WebSocket](../sweet-websocket/requirements.md) over HTTP/1.1 Upgrade (RFC 6455), HTTP/2 Extended CONNECT (RFC 8441), and HTTP/3 Extended CONNECT (RFC 9220) with pre-buffer size rejection (`1009`), fused SIMD unmask+UTF-8 validation, and format-once shared broadcast slabs.
 5. Lowering SHALL apply **Profile-Stratified Hybrid Lowering** (compact `.rodata` descriptor tables + permanently L1i-resident `< 4 KiB` SIMD codec core + selective `@hot`/PGO specialization within a hard `.text.sweet.hot` 2 MiB HugePage budget) and **Detached-Arena `PendingSlot` Compaction** (resetting the 64 KiB `RequestArena` before parking on any I/O wait).
+
+## Architectural review
+
+The five answers below cover boundaries between packages. A linked package
+owns the detailed rules at its end of the handoff. Each example describes
+a possible failure, without claiming a test result.
+
+### Public operations and transport projections (Req 1–6, 16, 19, 22, 28)
+
+- **Identity** — A typed operation and its versioned schema survive projection into a route, schema export, diagnostic or tool. A connection or stream identifies an invocation within its transport.
+- **Authority** — Freeze rejects inconsistent provider and failure mappings. At dispatch, [Guard](../sweet-guard/requirements.md#architectural-review) and [Auth](../sweet-auth/requirements.md#architectural-review) evaluate the actual request. Exposure in an API description grants no permission to invoke it.
+- **Ownership** — The [Operation IR](operation-ir.md) owns declared capabilities and exits. The adapter owns framing, [Validator](../sweet-validator/requirements.md#architectural-review) owns decoding, and the request runner owns cleanup across success, expected failure and interruption.
+- **Lifetime** — A plan remains immutable while invocations use it. Retain published schema history across process retirement for the supported compatibility window (SW215).
+- **Evidence** — Add a required field to a retained event version. If documentation updates but an older supported producer can no longer publish and freeze still accepts the change, compatibility was lost.
+
+### Parking, cancellation and release (Req 7–9, 20, 28)
+
+- **Identity** — A pending operation binds a worker, slot and generation. A reused descriptor number alone cannot identify a request.
+- **Authority** — Check generation and live continuation before resuming. A cancelled waiter loses permission to resume business work. Its terminal notification still belongs to the original operation.
+- **Ownership** — The runner detaches all live borrowers before resetting scratch. The [server](../sweet-server/requirements.md#architectural-review) retains pending transport resources under [memory release rules](../sweet-memory/requirements.md#architectural-review).
+- **Lifetime** — Release scratch after detachment. Release submitted bytes only after the backend’s final use. A timeout can precede both events.
+- **Evidence** — Cancel a partial write, reuse the slot and deliver the old completion. Waking the replacement or releasing its buffer would violate isolation.
+
+### Deferred work and outbound effects (Req 10–12, 19–20)
+
+- **Identity** — A scheduled firing, its durable effect and individual delivery attempts have distinct identities. Preserve the effect key across retry, eviction and authorization changes.
+- **Authority** — [Scheduler](../sweet-scheduler/requirements.md#architectural-review) admits the firing. [Tasks](../sweet-tasks/requirements.md#architectural-review) checks the lease and current execution authority at dispatch. Check authorization again before disclosing a stored result.
+- **Ownership** — The store retains the claim and outcome. The worker owns the attempt and the [client](../sweet-http-client/requirements.md#architectural-review) accounts for transport resources. A [cached response](../sweet-cache/requirements.md#architectural-review) is disposable.
+- **Lifetime** — An expired lease ends an attempt’s authority. Preserve unresolved claims for reconciliation and retain deduplication through the replay window.
+- **Evidence** — Lose the acknowledgement after commit, evict the cached reply and revoke the caller. A retry that repeats the effect or returns protected bytes would violate separate guarantees.
+
+### Configuration and deployment (Req 14–15, 17, 23)
+
+- **Identity** — One boot resolves a scoped provider graph and immutable configuration snapshot. A reload creates a candidate generation.
+- **Authority** — Validate the complete candidate before admitting traffic. Reject missing required providers and unusable TLS configuration. Retain the last usable generation on candidate failure.
+- **Ownership** — [Plugins](../sweet-plugins/requirements.md#architectural-review) declare dependencies. [Lifecycle](../sweet-lifecycle/requirements.md#architectural-review) owns partial startup rollback and reverse-order stop.
+- **Lifetime** — Closing admission prevents new users. Drain dependent requests, outstanding work and leases before releasing their providers.
+- **Evidence** — Reject a reload with missing keys while an old request is active. Losing its provider or serving the replacement over cleartext would violate the handoff.
+
+### Telemetry and release claims (Req 13, 18, 21–22, 24)
+
+- **Identity** — A measurement binds a workload, build, environment, offered load, observation interval and population. A contract result binds its criterion and scope.
+- **Authority** — Only comparable measurements support performance claims. [Release evidence](../sweet-verification/requirements.md#architectural-review) must distinguish violations even at unchanged line coverage.
+- **Ownership** — [Logger](../sweet-logger/requirements.md#architectural-review) and [Observability](../sweet-observability/requirements.md#architectural-review) own bounded records. The reporting owner accounts separately for timeouts, rejects and missing observations.
+- **Lifetime** — Copied records can outlive the request. A changed population ends comparability with the previous aggregate. Preserve the previous run with its original denominator.
+- **Evidence** — Saturate admission and drop slow requests from the latency calculation. Reporting a faster tail without disclosing the missing population would mask overload.
+
+### Platform and dependency admission (Req 25–27, N1, S1)
+
+- **Identity** — Scope admission to the exact feature, target, locked toolchain, profile and complete instantiated dependencies, including fallbacks.
+- **Authority** — [N1](native-migration.md) governs what may ship. [S1](mojo-stability.md) requires positive admission evidence for each dependency. A successful build or installed library cannot grant clearance.
+- **Ownership** — The feature owner records the closure and platform probes. Private adapters own permitted OS operations. Independent development oracles stay outside the shipped graph.
+- **Lifetime** — Reopen admission on pin, profile or dependency drift. Retain prior observations only for the configuration examined.
+- **Evidence** — A newly instantiated fallback pulls in an unmarked member. Inheriting clearance from the unchanged public signature would bypass S1.

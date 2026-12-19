@@ -86,6 +86,20 @@ def require_tool(condition, reason):
         raise OSError(reason)
 
 
+def locked_mojo_version():
+    """The Mojo release `pixi.lock` selects, e.g. '1.3.0'. Never a literal here."""
+    versions = set(
+        re.findall(
+            r"mojo-(\d+\.\d+\.\d+)-release\.conda", (ROOT / "pixi.lock").read_text()
+        )
+    )
+    require_tool(
+        len(versions) == 1,
+        f"pixi.lock must select exactly one Mojo release, found {sorted(versions)}",
+    )
+    return versions.pop()
+
+
 def tools(target):
     versions = {}
     if target in (*MODELS, "all", "doctor"):
@@ -101,7 +115,7 @@ def tools(target):
                 "mojo",
                 ["pixi", "run", "--locked", "mojo", "--version"],
                 ROOT,
-                marker="Mojo 1.2.",
+                marker=f"Mojo {locked_mojo_version()}",
             )
             .strip()
             .splitlines()[-1]

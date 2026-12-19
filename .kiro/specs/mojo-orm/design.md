@@ -1,5 +1,7 @@
 # Design Document: Mojo ORM
 
+[Architectural review](requirements.md#architectural-review)
+
 [S1](../sweet-api-framework/mojo-stability.md) holds implementation. In the sketches,
 `Variant` means an abstract closed SQL value with one payload and provenance. No
 library representation is approved. Derive query plans from declared schema fields.
@@ -12,6 +14,10 @@ and integration tests are deferred until compatible Mojo implementations pass th
 gates. Gate authentication and TLS separately. Reject unavailable capabilities before
 opening a session, including through connection strings.
 
+**Draft examples.** A7 uses Mojo 1.3 vocabulary per [STY-06](../sweet-style/requirements.md).
+Sketches describe algorithms only. No syntax, pointer operation or library API
+is cleared for implementation by these examples.
+
 ## Overview
 
 ### Purpose and Scope
@@ -23,7 +29,7 @@ The design follows a SQLAlchemy-inspired architecture with clear separation betw
 ### Key Design Principles
 
 1. **Compile-Time Safety**: Type errors, missing columns, and invalid operations are caught at compile-time using AST macros and parametric types
-2. **Zero-Copy Architecture**: String and binary data remain in wire protocol buffers using `UnsafePointer` views, eliminating intermediate allocations
+2. **Zero-Copy Architecture**: String and binary data remain in wire protocol buffers only for scoped cursor views, eliminating intermediate allocations
 3. **Explicit Over Implicit**: All state transitions, query executions, and side effects are explicit and inspectable
 4. **Defense in Depth**: Multiple layers of security validation (type checking, parameter validation, identifier whitelisting, provenance tracking)
 5. **Performance by Default**: Binary protocols, SIMD parsing, arena allocation, and connection pooling optimized for sub-millisecond latency
@@ -245,15 +251,14 @@ The Query Engine generates type-safe SQL at compile-time using Mojo's metaprogra
 #### Compile-Time AST Generation
 
 ```mojo
-@parameter
 struct QueryBuilder[T: Model]:
-    alias _table_name = T.__table_name__
-    alias _columns = T.__columns__
+    comptime _table_name = T.__table_name__
+    comptime _columns = T.__columns__
     
     var where_clauses: DynamicVector[WhereClause]
     var select_cols: StaticTuple[_columns.size, ColumnRef]
     
-    fn filter[C: Column](self, column: C, op: Operator, value: C.ValueType) -> Self:
+    def filter[C: Column](self, column: C, op: Operator, value: C.ValueType) -> Self:
         # Compile-time validation: column exists in model
         constrained[C in self._columns, "Column not in model"]()
         
@@ -263,7 +268,7 @@ struct QueryBuilder[T: Model]:
         self.where_clauses.append(WhereClause(column, op, value))
         return self
     
-    fn compile(self) -> StaticString:
+    def compile(self) -> StaticString:
         # Generate SQL at compile-time
         var sql = "SELECT "
         for col in self.select_cols:
@@ -280,9 +285,9 @@ The Query Engine uses parametric types to preserve column names and SQL types th
 
 ```mojo
 struct Column[name: StringLiteral, T: SqlType]:
-    alias Name = name
-    alias ValueType = T.MojoType
-    alias SqlTypeName = T.SqlName
+    comptime Name = name
+    comptime ValueType = T.MojoType
+    comptime SqlTypeName = T.SqlName
 ```
 
 This enables IDE auto-complete and compile-time error detection:
@@ -302,7 +307,7 @@ query.filter(User.age == "eighteen")  # Error: Type mismatch
 The Query Engine implements defense-in-depth against operator injection attacks (CVE reference: Prisma PostgreSQL authentication bypass):
 
 ```mojo
-fn validate_parameter_type(value: Variant) raises:
+def validate_parameter_type(value: Variant) raises:
     """Reject object-typed values that could inject operators."""
     if value.is_dict() or value.is_object():
         raise SecurityError(
@@ -320,32 +325,31 @@ fn validate_parameter_type(value: Variant) raises:
 
 The Hydration Engine parses binary wire protocol responses with zero-copy string views and SIMD acceleration.
 
-> **Amended (03-orm-deep-dive A1 / DR-15):** `StringView` becomes immutable `StringSpan` (Mojo 1.2.0). The zero-copy branch below is **scoped-cursor-only**: the copy-on-retain path is the identity-map default — variable-size values (TEXT/VARCHAR/JSONB/BYTEA) are copied into the Session arena when an entity is retained (Req 2.10); the wire buffer is owned by the connection and recycled only at cursor close. Fields >1 MiB are copied out-of-band. `UnsafePointer` → `Pointer` per the A7 vocabulary pass.
+> **Amended (03-orm-deep-dive A1 / DR-15):** Use immutable `StringSpan`. The zero-copy branch below is **scoped-cursor-only**: the copy-on-retain path is the identity-map default — variable-size values (TEXT/VARCHAR/JSONB/BYTEA) are copied into the Session arena when an entity is retained (Req 2.10); the wire buffer is owned by the connection and recycled only at cursor close. Fields >1 MiB are copied out-of-band.
 
 #### Zero-Copy Binary Parsing
 
 ```mojo
 struct HydrationEngine:
-    var wire_buffer: UnsafePointer[UInt8]
+    var wire_buffer: Span[UInt8]
     var buffer_len: Int
-    var arena: ArenaAllocator
+    var arena: Arena
     
-    fn parse_row[T: Model](self) -> T:
+    def parse_row[T: Model](self) -> T:
         var entity = self.arena.alloc[T]()
         var offset = 0
         
         for field in T.__fields__:
-            let field_type = self.read_type_oid(offset)
-            let field_len = self.read_int32(offset + 4)
+            var field_type = self.read_type_oid(offset)
+            var field_len = self.read_int32(offset + 4)
             
             if field_len == -1:  # NULL value
                 entity[field.name] = None
             else:
-                @parameter
-                if field.type == String:
+                comptime if field.type == String:
                     # Zero-copy string view over wire buffer
-                    entity[field.name] = StringView(
-                        self.wire_buffer + offset + 8,
+                    entity[field.name] = StringSpan(
+                        self.wire_buffer[offset + 8:offset + 8 + field_len],
                         field_len
                     )
                 elif field.type == Int64:
@@ -366,27 +370,34 @@ struct HydrationEngine:
 For numeric-heavy workloads, the Hydration Engine uses SIMD instructions:
 
 ```mojo
-@parameter
-fn parse_int64_batch[simd_width: Int = 4](
+def parse_int64_batch[simd_width: Int = 4](
     self, 
-    buffer: UnsafePointer[UInt8], 
+    buffer: Span[UInt8],
     count: Int
 ) -> SIMD[DType.int64, simd_width]:
     """Parse 4 int64 values in parallel using AVX2/AVX-512."""
     
     # Load 32 bytes (4x int64) in big-endian
-    let raw = buffer.load[width=simd_width * 8]()
+    var raw = buffer.load[width=simd_width * 8]()
     
     # Byte swap for endianness (single shuffle instruction)
-    let swapped = raw.shuffle[7,6,5,4,3,2,1,0, 15,14,13,12,11,10,9,8, ...]()
+    var swapped = raw.shuffle[7,6,5,4,3,2,1,0, 15,14,13,12,11,10,9,8, ...]()
     
     return swapped.cast[DType.int64]()
 ```
 
-Performance characteristics:
-- Scalar parsing: ~10M int64/second
-- SIMD parsing (AVX2): ~150M int64/second (15x speedup)
-- SIMD parsing (AVX-512): ~300M int64/second (30x speedup)
+#### Numeric decoding measurement
+
+Use the same immutable network-order Int64 buffers for the scalar baseline
+and each supported SIMD variant. Check identical decoded values before timing.
+Cover short tails, aligned and unaligned starts, cache-resident batches and
+streaming input larger than the last-level cache. Keep compiler settings,
+core placement and input order matched. Report values per second, uncertainty
+and paired ratios per case under DR-23. Exclude I/O and row hydration from
+this stage. For the 15× design target use contiguous batches of 4,096 network-order
+Int64 values with warmed input and output, resident in private cache. Record
+cache size and code generation for the scalar control. This target has no
+measured baseline yet.
 
 ### Connection Pool
 
@@ -422,7 +433,7 @@ struct ConnectionPool:
 The connection pool automatically adjusts size based on the HikariCP formula:
 
 ```mojo
-fn calculate_optimal_pool_size(self) -> Int:
+def calculate_optimal_pool_size(self) -> Int:
     """
     Formula: Connections = Tn * (Cm - 1) + 1
     Where:
@@ -431,43 +442,45 @@ fn calculate_optimal_pool_size(self) -> Int:
     
     Sweet spot: (CPU cores × 2) + disk_count
     """
-    let cpu_cores = system.cpu_count()
-    let disk_count = self.config.disk_count  # 1 for network DB
+    var cpu_cores = self.config.db_server_cores
+    var disk_count = self.config.effective_spindles
     
-    let optimal = (cpu_cores * 2) + disk_count
+    var optimal = (cpu_cores * 2) + disk_count
     return min(optimal, self.max_pool_size)
 
-fn adjust_pool_size_dynamically(self):
+def adjust_pool_size_dynamically(self):
     """Adjust pool size based on wait queue depth."""
-    let avg_wait_depth = self.wait_queue_depth_avg()
-    let avg_wait_time = self.wait_time_avg()
+    var avg_wait_depth = self.wait_queue_depth_avg()
+    var avg_wait_time = self.wait_time_avg()
     
     if avg_wait_time > Duration.milliseconds(10):
         # Waiting too long, grow pool
-        let new_size = min(self.current_size + 1, self.max_pool_size)
+        var new_size = min(self.current_size + 1, self.max_pool_size)
         self.grow_pool_to(new_size)
     
     elif self.idle_ratio() > 0.5 and self.idle_duration() > Duration.minutes(5):
         # Too many idle connections, shrink pool
-        let new_size = max(self.current_size - 1, self.min_pool_size)
+        var new_size = max(self.current_size - 1, self.min_pool_size)
         self.shrink_pool_to(new_size)
 ```
 
 #### Connection Checkout Flow
 
 ```mojo
-fn checkout(self) raises -> Connection:
+def checkout(self) raises -> Connection:
     """
     Sub-500ns latency target for warm pool checkout.
     """
-    let start = time.now()
+    var start = time.now()
     
     # Check circuit breaker
     if self.circuit_state.load() == CircuitState.Open:
         raise CircuitBreakerOpenError()
     
     # Fast path: idle connection available
-    if let conn = self.idle_connections.try_pop():
+    var candidate = self.idle_connections.try_pop()
+    if candidate:
+        var conn = candidate.value()
         # Health check (1-3ms)
         if self.validate_connection(conn):
             self.checkout_latency_histogram.record(time.now() - start)
@@ -479,15 +492,17 @@ fn checkout(self) raises -> Connection:
     
     # Slow path: create new connection if under limit
     if self.active_connections.load() < self.max_pool_size:
-        let conn = self.create_connection()  # 10-300ms
+        var conn = self.create_connection()  # 10-300ms
         self.total_created.add(1)
         self.active_connections.add(1)
         return conn
     
     # Wait path: pool exhausted, wait for return
-    let deadline = time.now() + self.checkout_timeout
+    var deadline = time.now() + self.checkout_timeout
     while time.now() < deadline:
-        if let conn = self.idle_connections.pop_wait(Duration.milliseconds(100)):
+        var candidate = self.idle_connections.pop_wait(Duration.milliseconds(100))
+        if candidate:
+            var conn = candidate.value()
             if self.validate_connection(conn):
                 return conn
     
@@ -505,7 +520,7 @@ struct CheckoutInfo:
     var stack_trace: String
     var request_id: String
 
-fn track_checkout(self, conn: Connection) -> CheckoutInfo:
+def track_checkout(self, conn: Connection) -> CheckoutInfo:
     """Capture diagnostic info at checkout time."""
     return CheckoutInfo(
         connection_id=conn.id,
@@ -514,13 +529,13 @@ fn track_checkout(self, conn: Connection) -> CheckoutInfo:
         request_id=current_request_id()
     )
 
-fn detect_leaks(self):
+def detect_leaks(self):
     """Background task detecting leaked connections."""
-    let now = time.now_nanos()
-    let max_checkout_duration = Duration.seconds(30).as_nanos()
+    var now = time.now_nanos()
+    var max_checkout_duration = Duration.seconds(30).as_nanos()
     
     for info in self.active_checkouts:
-        let duration = now - info.checkout_time
+        var duration = now - info.checkout_time
         
         if duration > max_checkout_duration * 0.8:
             # 80% threshold: log warning
@@ -557,17 +572,19 @@ struct StatementCache:
     var miss_count: AtomicInt
     var eviction_count: AtomicInt
     
-    fn get_or_prepare(self, sql: String, conn: Connection) raises -> PreparedStatement:
+    def get_or_prepare(self, sql: String, conn: Connection) raises -> PreparedStatement:
         # Include isolation level in cache key
-        let cache_key = sql + ":" + conn.isolation_level.to_string()
+        var cache_key = sql + ":" + conn.isolation_level.to_string()
         
-        if let stmt = self.cache.get(cache_key):
+        var candidate = self.cache.get(cache_key)
+        if candidate:
+            var stmt = candidate.value()
             self.hit_count.add(1)
             return stmt
         
         # Cache miss: prepare new statement
         self.miss_count.add(1)
-        let stmt = conn.prepare(sql)
+        var stmt = conn.prepare(sql)
         
         if self.cache.size() >= self.max_size:
             # Evict LRU entry
@@ -577,7 +594,7 @@ struct StatementCache:
         self.cache.put(cache_key, stmt)
         return stmt
     
-    fn invalidate_for_connection(self, conn: Connection):
+    def invalidate_for_connection(self, conn: Connection):
         """Invalidate all statements for a connection on error."""
         self.cache.remove_if(lambda k, v: v.connection_id == conn.id)
 ```
@@ -595,36 +612,36 @@ trait Dialect:
     """Base interface all database dialects must implement."""
     
     # Type mapping
-    fn map_type(self, generic_type: GenericType) -> String
-    fn map_to_mojo_type(self, sql_type: String) -> Type
+    def map_type(self, generic_type: GenericType) -> String
+    def map_to_mojo_type(self, sql_type: String) -> Type
     
     # SQL compilation
-    fn compile_select(self, query: SelectAST) -> String
-    fn compile_insert(self, query: InsertAST) -> String
-    fn compile_update(self, query: UpdateAST) -> String
-    fn compile_delete(self, query: DeleteAST) -> String
+    def compile_select(self, query: SelectAST) -> String
+    def compile_insert(self, query: InsertAST) -> String
+    def compile_update(self, query: UpdateAST) -> String
+    def compile_delete(self, query: DeleteAST) -> String
     
     # Identifier handling
-    fn quote_identifier(self, name: String) -> String
-    fn escape_string(self, value: String) -> String
+    def quote_identifier(self, name: String) -> String
+    def escape_string(self, value: String) -> String
     
     # Parameter placeholders
-    fn parameter_placeholder(self, index: Int) -> String
+    def parameter_placeholder(self, index: Int) -> String
     
     # Feature capabilities
-    fn supports_returning(self) -> Bool
-    fn supports_cte(self) -> Bool
-    fn supports_window_functions(self) -> Bool
-    fn supports_json_operators(self) -> Bool
+    def supports_returning(self) -> Bool
+    def supports_cte(self) -> Bool
+    def supports_window_functions(self) -> Bool
+    def supports_json_operators(self) -> Bool
     
     # DDL generation
-    fn create_table_ddl(self, table: Table) -> String
-    fn alter_table_ddl(self, changes: List[SchemaChange]) -> String
-    fn create_index_ddl(self, index: Index) -> String
+    def create_table_ddl(self, table: Table) -> String
+    def alter_table_ddl(self, changes: List[SchemaChange]) -> String
+    def create_index_ddl(self, index: Index) -> String
     
     # Connection management
-    fn health_check_query(self) -> String
-    fn version_query(self) -> String
+    def health_check_query(self) -> String
+    def version_query(self) -> String
 ```
 
 #### PostgreSQL Dialect Implementation
@@ -633,7 +650,7 @@ trait Dialect:
 struct PostgreSQLDialect(Dialect):
     var version: Version
     
-    fn map_type(self, generic_type: GenericType) -> String:
+    def map_type(self, generic_type: GenericType) -> String:
         return switch generic_type:
             case GenericType.String: "TEXT"
             case GenericType.Integer: "INTEGER"
@@ -647,16 +664,16 @@ struct PostgreSQLDialect(Dialect):
             case GenericType.Binary: "BYTEA"
             case GenericType.UUID: "UUID"
     
-    fn quote_identifier(self, name: String) -> String:
+    def quote_identifier(self, name: String) -> String:
         return '"' + name.replace('"', '""') + '"'
     
-    fn parameter_placeholder(self, index: Int) -> String:
+    def parameter_placeholder(self, index: Int) -> String:
         return "$" + str(index)
     
-    fn supports_returning(self) -> Bool:
+    def supports_returning(self) -> Bool:
         return True  # All PostgreSQL versions
     
-    fn compile_insert(self, query: InsertAST) -> String:
+    def compile_insert(self, query: InsertAST) -> String:
         var sql = "INSERT INTO " + self.quote_identifier(query.table)
         sql += " (" + query.columns.map(self.quote_identifier).join(", ") + ")"
         sql += " VALUES (" + query.placeholders.join(", ") + ")"
@@ -675,7 +692,7 @@ struct PostgreSQLDialect(Dialect):
 struct MySQLDialect(Dialect):
     var version: Version
     
-    fn map_type(self, generic_type: GenericType) -> String:
+    def map_type(self, generic_type: GenericType) -> String:
         return switch generic_type:
             case GenericType.String: "VARCHAR(255)"
             case GenericType.Integer: "INT"
@@ -689,16 +706,16 @@ struct MySQLDialect(Dialect):
             case GenericType.Binary: "VARBINARY(255)"
             case GenericType.UUID: "CHAR(36)"
     
-    fn quote_identifier(self, name: String) -> String:
+    def quote_identifier(self, name: String) -> String:
         return "`" + name.replace("`", "``") + "`"
     
-    fn parameter_placeholder(self, index: Int) -> String:
+    def parameter_placeholder(self, index: Int) -> String:
         return "?"  # MySQL uses positional ?
     
-    fn supports_returning(self) -> Bool:
+    def supports_returning(self) -> Bool:
         return False  # Must use LAST_INSERT_ID()
     
-    fn compile_insert(self, query: InsertAST) -> String:
+    def compile_insert(self, query: InsertAST) -> String:
         var sql = "INSERT INTO " + self.quote_identifier(query.table)
         sql += " (" + query.columns.map(self.quote_identifier).join(", ") + ")"
         sql += " VALUES (" + query.placeholders.join(", ") + ")"
@@ -706,7 +723,7 @@ struct MySQLDialect(Dialect):
         if query.on_duplicate_key_update:
             sql += " ON DUPLICATE KEY UPDATE "
             sql += query.update_columns.map(
-                fn(col): self.quote_identifier(col) + " = VALUES(" + self.quote_identifier(col) + ")"
+                lambda col: self.quote_identifier(col) + " = VALUES(" + self.quote_identifier(col) + ")"
             ).join(", ")
         
         return sql
@@ -718,7 +735,7 @@ struct MySQLDialect(Dialect):
 struct SQLiteDialect(Dialect):
     var version: Version
     
-    fn map_type(self, generic_type: GenericType) -> String:
+    def map_type(self, generic_type: GenericType) -> String:
         # SQLite type affinity system
         return switch generic_type:
             case GenericType.String: "TEXT"
@@ -729,16 +746,16 @@ struct SQLiteDialect(Dialect):
             case GenericType.Binary: "BLOB"
             case GenericType.UUID: "TEXT"
     
-    fn quote_identifier(self, name: String) -> String:
+    def quote_identifier(self, name: String) -> String:
         return '"' + name.replace('"', '""') + '"'
     
-    fn parameter_placeholder(self, index: Int) -> String:
+    def parameter_placeholder(self, index: Int) -> String:
         return "?"
     
-    fn supports_returning(self) -> Bool:
+    def supports_returning(self) -> Bool:
         return self.version >= Version(3, 35, 0)
     
-    fn alter_table_ddl(self, changes: List[SchemaChange]) -> String:
+    def alter_table_ddl(self, changes: List[SchemaChange]) -> String:
         # SQLite has limited ALTER TABLE support, use table recreation
         return self.recreate_table_with_changes(changes)
 ```
@@ -760,49 +777,49 @@ struct Session:
     var query_budget: Optional[Int]
     var query_count: Int
     var tenant_id: Optional[String]
-    var arena: ArenaAllocator
+    var arena: Arena
     
     # Security tracking
     var enable_mass_assignment_protection: Bool = True
     var protected_fields: Set[String] = {"id", "created_at", "updated_at", "deleted_at", "version", "tenant_id"}
     
-    fn add[T: Model](mut self, entity: T):
+    def add[T: Model](mut self, entity: T):
         """Track a new entity for insertion."""
         self.identity_map.add(entity)
         self.dirty_tracker.mark_new(entity)
     
-    fn delete[T: Model](mut self, entity: T):
+    def delete[T: Model](mut self, entity: T):
         """Mark an entity for deletion."""
         self.dirty_tracker.mark_deleted(entity)
     
-    fn flush(mut self) raises:
+    def flush(mut self) raises:
         """Execute pending INSERT, UPDATE, DELETE operations."""
         self.check_query_budget()
         
         # Topologically sort entities by foreign key dependencies
-        let operations = self.dirty_tracker.generate_operations()
+        var operations = self.dirty_tracker.generate_operations()
         
         for op in operations:
             match op:
                 case InsertOp(entity):
-                    let sql = self.query_engine.compile_insert(entity)
+                    var sql = self.query_engine.compile_insert(entity)
                     self.execute(sql)
                 case UpdateOp(entity, changes):
-                    let sql = self.query_engine.compile_update(entity, changes)
+                    var sql = self.query_engine.compile_update(entity, changes)
                     self.execute(sql)
                 case DeleteOp(entity):
-                    let sql = self.query_engine.compile_delete(entity)
+                    var sql = self.query_engine.compile_delete(entity)
                     self.execute(sql)
         
         self.dirty_tracker.clear()
     
-    fn commit(mut self) raises:
+    def commit(mut self) raises:
         """Flush changes and commit transaction."""
         self.flush()
         if self.transaction:
             self.transaction.value().commit()
     
-    fn rollback(mut self):
+    def rollback(mut self):
         """Discard pending changes and rollback transaction."""
         self.dirty_tracker.clear()
         self.identity_map.clear()
@@ -816,42 +833,13 @@ struct Session:
 
 The Identity Map ensures entity uniqueness within a session using arena allocation.
 
-> **Amended (03-orm-deep-dive A2 / DR-15):** the `get` path below (`ptr.load[T]()` return-by-copy) is deleted — a returned copy is a snapshot that silently drops out of dirty tracking. Entity access returns a **mediated handle** into the arena-owned mutable slot; mutation flows through generated setters or `session.modify(entity, .field, value)` (write barrier, Req 4.14), which records diffs and exposes an optional change-event sink slot (08a §3.5.1). The entity state machine gains a **pending** state (added, pre-flush) between transient and persistent. `UnsafePointer` → `Pointer` per the A7 vocabulary pass.
+> **Amended (03-orm-deep-dive A2 / DR-15):** the `get` path below (`ptr.load[T]()` return-by-copy) is deleted — a returned copy is a snapshot that silently drops out of dirty tracking. Entity access returns a **mediated handle** into the arena-owned mutable slot; mutation flows through generated setters or `session.modify(entity, .field, value)` (write barrier, Req 4.14), which records diffs and exposes an optional change-event sink slot (08a §3.5.1). The entity state machine gains a **pending** state (added, pre-flush) between transient and persistent.
 
-```mojo
-struct IdentityMap:
-    var entities: Dict[IdentityKey, UnsafePointer[Entity]]
-    var arena: ArenaAllocator
-    
-    struct IdentityKey:
-        var model_type: Type
-        var primary_key: Variant
-        
-        fn __hash__(self) -> Int:
-            return hash(self.model_type) ^ hash(self.primary_key)
-    
-    fn get[T: Model](self, pk: T.PrimaryKeyType) -> Optional[T]:
-        let key = IdentityKey(T, pk)
-        if let ptr = self.entities.get(key):
-            return ptr.load[T]()
-        return None
-    
-    fn add[T: Model](mut self, entity: T):
-        let key = IdentityKey(T, entity.primary_key())
-        let ptr = self.arena.alloc[T]()
-        ptr.store(entity)
-        self.entities[key] = ptr
-    
-    fn invalidate[T: Model](mut self, pk: T.PrimaryKeyType):
-        """Remove entity from identity map, forcing reload."""
-        let key = IdentityKey(T, pk)
-        self.entities.remove(key)
-    
-    fn clear(mut self):
-        """Clear all entities (transaction rollback)."""
-        self.entities.clear()
-        self.arena.reset()  # session teardown after dependent cursors close
-```
+Index by tenant, model and primary key. Retain fields into the session Arena
+before publishing a slot. Lookups yield a checked session and slot generation
+handle. Invalidate on removal, rollback and teardown before recycling storage.
+Only detached snapshots copy out of the map.
+
 
 #### Dirty Tracker
 
@@ -864,16 +852,16 @@ struct DirtyTracker:
     var new_entities: Set[IdentityKey]
     var deleted_entities: Set[IdentityKey]
     
-    fn mark_new[T: Model](mut self, entity: T):
-        let key = IdentityKey(T, entity.primary_key())
+    def mark_new[T: Model](mut self, entity: T):
+        var key = IdentityKey(T, entity.primary_key())
         self.new_entities.add(key)
     
-    fn mark_deleted[T: Model](mut self, entity: T):
-        let key = IdentityKey(T, entity.primary_key())
+    def mark_deleted[T: Model](mut self, entity: T):
+        var key = IdentityKey(T, entity.primary_key())
         self.deleted_entities.add(key)
     
-    fn track_change[T: Model](mut self, entity: T, field: String, old_value: Variant, new_value: Variant):
-        let key = IdentityKey(T, entity.primary_key())
+    def track_change[T: Model](mut self, entity: T, field: String, old_value: Variant, new_value: Variant):
+        var key = IdentityKey(T, entity.primary_key())
         
         if key not in self.original_values:
             self.original_values[key] = {}
@@ -884,12 +872,12 @@ struct DirtyTracker:
         
         self.current_values[key][field] = new_value
     
-    fn get_dirty_fields[T: Model](self, entity: T) -> Dict[String, Variant]:
+    def get_dirty_fields[T: Model](self, entity: T) -> Dict[String, Variant]:
         """Return modified fields and their new values."""
-        let key = IdentityKey(T, entity.primary_key())
+        var key = IdentityKey(T, entity.primary_key())
         return self.current_values.get(key, {})
     
-    fn generate_operations(self) -> List[Operation]:
+    def generate_operations(self) -> List[Operation]:
         """Generate INSERT, UPDATE, DELETE operations in dependency order."""
         var ops: List[Operation] = []
         
@@ -922,7 +910,7 @@ struct MigrationEngine:
     var dialect: Dialect
     var schema_parser: SchemaParser
     
-    fn generate_migration(self, code_schema: Schema, db_schema: Schema) -> Migration:
+    def generate_migration(self, code_schema: Schema, db_schema: Schema) -> Migration:
         """Diff schemas and generate DDL operations."""
         var operations: List[Operation] = []
         
@@ -941,7 +929,7 @@ struct MigrationEngine:
                 operations.extend(self.diff_table(table, db_table))
         
         # Topologically sort by dependencies
-        let sorted_ops = self.topological_sort(operations)
+        var sorted_ops = self.plan_dependencies(operations, db_schema)  # fail before emission on an incomplete plan
         
         # Generate DDL
         var up_sql: List[String] = []
@@ -953,7 +941,7 @@ struct MigrationEngine:
         
         return Migration(up_sql, down_sql.reverse())
     
-    fn diff_table(self, code_table: Table, db_table: Table) -> List[Operation]:
+    def diff_table(self, code_table: Table, db_table: Table) -> List[Operation]:
         var ops: List[Operation] = []
         
         # Column additions
@@ -985,60 +973,35 @@ struct MigrationEngine:
 
 #### Circular Dependency Resolution
 
-```mojo
-fn topological_sort(self, operations: List[Operation]) -> List[Operation]:
-    """Sort operations by foreign key dependencies, handling cycles."""
-    
-    # Build dependency graph
-    var graph: Dict[String, List[String]] = {}
-    var op_map: Dict[String, Operation] = {}
-    
-    for op in operations:
-        let table = op.table_name()
-        graph[table] = []
-        op_map[table] = op
-    
-    for op in operations:
-        if isinstance(op, CreateTableOp) or isinstance(op, AddColumnOp):
-            for fk in op.foreign_keys():
-                graph[op.table_name()].append(fk.referenced_table)
-    
-    # Detect cycles using Tarjan's algorithm
-    let cycles = self.detect_cycles(graph)
-    
-    if cycles:
-        # Use DEFERRABLE constraints for circular dependencies
-        for cycle in cycles:
-            for table in cycle:
-                if let op = op_map.get(table):
-                    op.make_deferrable()
-    
-    # Topological sort using Kahn's algorithm
-    var in_degree: Dict[String, Int] = {}
-    for table in graph.keys():
-        in_degree[table] = 0
-    
-    for deps in graph.values():
-        for dep in deps:
-            in_degree[dep] += 1
-    
-    var queue: List[String] = []
-    for table, degree in in_degree:
-        if degree == 0:
-            queue.append(table)
-    
-    var sorted_tables: List[String] = []
-    while queue:
-        let table = queue.pop(0)
-        sorted_tables.append(table)
-        
-        for dep in graph[table]:
-            in_degree[dep] -= 1
-            if in_degree[dep] == 0:
-                queue.append(dep)
-    
-    return sorted_tables.map(lambda t: op_map[t])
-```
+`plan_dependencies` operates on schema changes, not table names. Apply
+Requirements 3, 17, 63 and 67 before emitting either direction of a migration.
+
+1. Give each input operation a distinct ID. Index a qualified object to **all**
+   changes affecting it. Keep the original ordinal as a stable tie-breaker.
+   Resolve an existing prerequisite against the catalog only if it survives
+   until use. A missing or ambiguous prerequisite is a planning error.
+2. Add each prerequisite → consumer edge once. Create a referenced table and
+   its unique key before an inline referencing table. Create columns before
+   their indexes. Remove dependent constraints before dropping referenced
+   objects. Preserve declared sequencing between conflicting edits.
+3. Find strongly connected components including self-edges. For cyclic
+   references, remove the participating inline foreign keys from the table
+   definitions and emit one named add-constraint operation per removed key.
+   Each depends on both endpoint tables, local columns and the referenced
+   key. Keep all other prerequisites. Preserve the original operation ID
+   on each expansion with a distinct child ordinal.
+4. Rebuild the graph. Use a stable ready queue and decrease indegrees only
+   for outgoing edges of emitted operations. Reject an unresolved cycle
+   with the remaining operation IDs and blocking edges. Require the emitted
+   IDs to equal the expanded input exactly once and account for every original
+   change. Never return a sorted prefix as a complete migration.
+5. For reversible plans, remove split constraints before dropping either
+   endpoint. Reject unsupported dialect operations before applying any DDL.
+   Follow the restore policy for destructive steps.
+
+In PostgreSQL, [constraint timing](https://www.postgresql.org/docs/current/sql-createtable.html)
+controls when data is checked. [Adding a foreign key after table creation](https://www.postgresql.org/docs/current/sql-altertable.html)
+resolves the schema dependency. Neither step substitutes for the other.
 
 #### Pretty Printer for DDL
 
@@ -1047,7 +1010,7 @@ struct PrettyPrinter:
     var indent: Int = 2
     var current_depth: Int = 0
     
-    fn format_create_table(self, op: CreateTableOp) -> String:
+    def format_create_table(self, op: CreateTableOp) -> String:
         var sql = "CREATE TABLE " + self.quote(op.table.name) + " (\n"
         
         for i, col in enumerate(op.table.columns):
@@ -1080,50 +1043,7 @@ struct PrettyPrinter:
 
 Use separate query and session lifetimes. Cleanup cost follows sweet-memory Req 2.
 
-> **Amended (03-orm-deep-dive A7 / DR-15; R2 §3.6 / DR-07):** the ORM no longer defines its own arena primitive. It adopts the **sweet-memory Arena** (`.kiro/specs/sweet-memory/` — one block-list Arena, four allocation tiers, INV-M1..M8, `Layout`-based `alloc`/`dealloc(allocation^)`, `Result`-returning errors, cleanup handlers) at the connection/request tiers, carved from the per-core Block/Slot pools. The sketch below is retained as the pre-merge shape; the `UnsafePointer`-typed, count-allocated, exception-raising version is superseded by the sweet-memory contract (Mojo 1.2.0 vocabulary: `Pointer`, `alloc(Layout[T](count=…))`, no `raises` on the arena fast path).
-
-```mojo
-struct ArenaAllocator:
-    var blocks: List[UnsafePointer[UInt8]]
-    var current_block: UnsafePointer[UInt8]
-    var block_size: Int = 64 * 1024  # 64KB default
-    var offset: Int = 0
-    
-    fn alloc[T: AnyType](mut self) -> UnsafePointer[T]:
-        """Allocate space for type T."""
-        let size = sizeof[T]()
-        let align = alignof[T]()
-        
-        # Align offset
-        let aligned_offset = (self.offset + align - 1) & ~(align - 1)
-        
-        if aligned_offset + size > self.block_size:
-            # Current block exhausted, allocate new block
-            self.allocate_block()
-            return self.alloc[T]()
-        
-        let ptr = (self.current_block + aligned_offset).bitcast[T]()
-        self.offset = aligned_offset + size
-        return ptr
-    
-    fn allocate_block(mut self):
-        """Allocate a new memory block."""
-        let block = UnsafePointer[UInt8].alloc(self.block_size)
-        self.blocks.append(block)
-        self.current_block = block
-        self.offset = 0
-    
-    fn reset(mut self):
-        """O(1) deallocation: keep blocks, reset offset."""
-        self.offset = 0
-        if self.blocks:
-            self.current_block = self.blocks[0]
-    
-    fn __del__(owned self):
-        """Free all blocks."""
-        for block in self.blocks:
-            block.free()
-```
+> **Amended (03-orm-deep-dive A7 / DR-15; R2 §3.6 / DR-07):** the ORM no longer defines its own arena primitive. It adopts the **sweet-memory Arena** (`.kiro/specs/sweet-memory/` — one block-list Arena, four allocation tiers, INV-M1..M8, `Layout`-based `alloc`/`dealloc(allocation^)`, `Result`-returning errors, cleanup handlers) at the connection/request tiers, carved from the per-core Block/Slot pools. Use the shared bounded allocation interface and propagate exhaustion before publishing a handle.
 
 Memory Layout Visualization:
 
@@ -1157,7 +1077,7 @@ struct MassAssignmentGuard:
     var fillable_fields: Set[String]
     var strict_mode: Bool
     
-    fn validate_update[T: Model](
+    def validate_update[T: Model](
         self, 
         entity: T, 
         updates: Dict[String, Variant]
@@ -1203,8 +1123,8 @@ struct User:
     @guarded("id", "is_admin", "password_hash", "created_at")
 
 # Usage with protection
-fn update_user_from_request(session: Session, user_id: Int, request: HttpRequest) raises:
-    let user = session.query(User).filter(User.id == user_id).one()
+def update_user_from_request(session: Session, user_id: Int, request: HttpRequest) raises:
+    var user = session.query(User).filter(User.id == user_id).one()
     
     # SAFE: Only fillable fields accepted
     session.update_only(user, request.json(), fields=["email"])
@@ -1231,7 +1151,7 @@ struct ProvenanceTracker:
         var provenance: Provenance
         var source_location: String
 
-fn safe_identifier(name: String, provenance: Provenance) raises -> String:
+def safe_identifier(name: String, provenance: Provenance) raises -> String:
     """Validate identifiers from untrusted sources."""
     
     if provenance != Provenance.DeveloperConstant:
@@ -1252,19 +1172,19 @@ fn safe_identifier(name: String, provenance: Provenance) raises -> String:
     
     return dialect.quote_identifier(name)
 
-fn build_dynamic_query(session: Session, table_name: String, filter_col: String):
+def build_dynamic_query(session: Session, table_name: String, filter_col: String):
     """Safe dynamic query building."""
     
     # Track provenance
-    let table_prov = get_provenance(table_name)
-    let col_prov = get_provenance(filter_col)
+    var table_prov = get_provenance(table_name)
+    var col_prov = get_provenance(filter_col)
     
     # Validate identifiers
-    let safe_table = safe_identifier(table_name, table_prov)
-    let safe_col = safe_identifier(filter_col, col_prov)
+    var safe_table = safe_identifier(table_name, table_prov)
+    var safe_col = safe_identifier(filter_col, col_prov)
     
     # Use parameterized values, not concatenation
-    let query = f"SELECT * FROM {safe_table} WHERE {safe_col} = $1"
+    var query = f"SELECT * FROM {safe_table} WHERE {safe_col} = $1"
     
     return session.execute(query, [filter_value])
 ```
@@ -1272,7 +1192,7 @@ fn build_dynamic_query(session: Session, table_name: String, filter_col: String)
 #### Parameter Sanitization
 
 ```mojo
-fn sanitize_parameter(value: Variant, context: QueryContext) raises -> Variant:
+def sanitize_parameter(value: Variant, context: QueryContext) raises -> Variant:
     """Sanitize parameters before SQL generation."""
     
     # Type validation
@@ -1313,7 +1233,7 @@ struct Table:
     var foreign_keys: List[ForeignKey]
     var constraints: List[Constraint]
     
-    fn primary_key(self) -> Optional[Column]:
+    def primary_key(self) -> Optional[Column]:
         for col in self.columns:
             if col.is_primary_key:
                 return col
@@ -1466,18 +1386,18 @@ struct DeleteAST:
 ```mojo
 struct BinaryRow:
     """Zero-copy view over PostgreSQL binary result row."""
-    var buffer: UnsafePointer[UInt8]
+    var buffer: Span[UInt8]
     var field_count: Int16
-    var field_offsets: UnsafePointer[Int32]
+    var field_offsets: Span[Int32]
     
-    fn get_field(self, index: Int) -> BinaryField:
-        let offset = self.field_offsets[index]
-        return BinaryField(self.buffer + offset)
+    def get_field(self, index: Int) -> BinaryField:
+        var offset = self.field_offsets[index]
+        return BinaryField(self.buffer[offset:])
 
 struct BinaryField:
-    var data: UnsafePointer[UInt8]
+    var data: Span[UInt8]
     
-    fn as_int64(self) -> Int64:
+    def as_int64(self) -> Int64:
         # Read big-endian int64
         return (
             (self.data[0].cast[Int64]() << 56) |
@@ -1490,9 +1410,9 @@ struct BinaryField:
             self.data[7].cast[Int64]()
         )
     
-    fn as_string_view(self, length: Int) -> StringView:
+    def as_string_view(self, length: Int) -> StringSpan:
         # Zero-copy string view
-        return StringView(self.data, length)
+        return StringSpan(self.data, length)
 ```
 
 
@@ -1576,9 +1496,13 @@ After consolidation, we focus on the highest-value, non-redundant properties:
 
 ### Property 7: Migration Dependency Ordering
 
-*For any* set of DDL operations involving foreign key dependencies, the Migration Engine should generate operations in an order such that referenced tables are created before referencing tables, and dropped in reverse order.
+For every accepted plan, each expanded operation occurs once and every
+prerequisite precedes its consumer. Applying the plan yields the target
+schema. For two mutually referencing tables both exist before either cyclic
+constraint is added. Reversing a reversible plan removes those constraints
+first. Unsupported cycles produce a diagnostic and zero statements.
 
-**Validates: Requirements 3.6, 17.1**
+**Validates: Requirements 3.6–8, 3.13, 17.1–3**
 
 ### Property 8: Schema Change Detection Completeness
 
@@ -1976,7 +1900,7 @@ struct TimeoutError(ORMError):
 
 **Transient vs Permanent**:
 ```mojo
-fn classify_error(error: DatabaseError) -> ErrorClass:
+def classify_error(error: DatabaseError) -> ErrorClass:
     match error.code:
         # Transient errors (retry eligible)
         case "08000": return ErrorClass.Transient  # Connection exception
@@ -1992,12 +1916,12 @@ fn classify_error(error: DatabaseError) -> ErrorClass:
         
         default: return ErrorClass.Unknown
 
-fn should_retry(error: ORMError, attempt: Int) -> Bool:
+def should_retry(error: ORMError, attempt: Int) -> Bool:
     if attempt >= max_retries:
         return False
     
     if isinstance(error, ConnectionError):
-        let classification = classify_error(error.original)
+        var classification = classify_error(error.original)
         return classification == ErrorClass.Transient
     
     return False
@@ -2005,7 +1929,7 @@ fn should_retry(error: ORMError, attempt: Int) -> Bool:
 
 **Retry Strategy**:
 ```mojo
-fn execute_with_retry[T](operation: fn() raises -> T) raises -> T:
+def execute_with_retry[T](operation: def() raises -> T) raises -> T:
     var attempt = 0
     var backoff = initial_backoff  # 100ms
     
@@ -2038,8 +1962,8 @@ fn execute_with_retry[T](operation: fn() raises -> T) raises -> T:
 - Security errors include stack traces to identify code location
 
 ```mojo
-fn raise_security_error(violation: String, context: Dict[String, Variant]) raises:
-    let error = SecurityError(
+def raise_security_error(violation: String, context: Dict[String, Variant]) raises:
+    var error = SecurityError(
         message=violation,
         context=ErrorContext(
             stack_trace=capture_stack_trace(),
@@ -2062,10 +1986,10 @@ fn raise_security_error(violation: String, context: Dict[String, Variant]) raise
 
 **Rollback on Error**:
 ```mojo
-fn execute_in_transaction[T](session: Session, operation: fn(Session) raises -> T) raises -> T:
+def execute_in_transaction[T](session: Session, operation: def(Session) raises -> T) raises -> T:
     try:
         session.begin()
-        let result = operation(session)
+        var result = operation(session)
         session.commit()
         return result
     except e:
@@ -2076,7 +2000,7 @@ fn execute_in_transaction[T](session: Session, operation: fn(Session) raises -> 
 
 **Concurrency Error Recovery**:
 ```mojo
-fn handle_concurrency_error(error: ConcurrencyError):
+def handle_concurrency_error(error: ConcurrencyError):
     """Provide context for optimistic lock conflicts."""
     log.warn(
         "Optimistic lock conflict detected",
@@ -2110,26 +2034,26 @@ For Mojo, we'll use a QuickCheck-inspired property testing library with the foll
 ```mojo
 trait Arbitrary[T]:
     """Generate random instances of type T for property testing."""
-    fn arbitrary(rng: Random) -> T
-    fn shrink(value: T) -> List[T]
+    def arbitrary(rng: Random) -> T
+    def shrink(value: T) -> List[T]
 
 struct PropertyTest[T]:
-    var property: fn(T) -> Bool
+    var property: def(T) -> Bool
     var iterations: Int = 100
     var name: String
     var feature: String
     var property_number: Int
     
-    fn run(self) raises:
+    def run(self) raises:
         var rng = Random(seed=42)
         var failures: List[T] = []
         
         for i in range(self.iterations):
-            let value = T.arbitrary(rng)
+            var value = T.arbitrary(rng)
             
             if not self.property(value):
                 # Shrink to minimal failing case
-                let minimal = self.shrink_to_minimal(value)
+                var minimal = self.shrink_to_minimal(value)
                 failures.append(minimal)
         
         if failures:
@@ -2156,10 +2080,10 @@ Example property test:
     property_text="Binary Protocol Round-Trip for Supported Types",
     iterations=100
 )
-fn test_binary_round_trip[T: SqlType](value: T):
+def test_binary_round_trip[T: SqlType](value: T):
     """For any value of supported type, serialize then deserialize = identity."""
-    let wire_buffer = serialize_to_binary(value)
-    let parsed_value = deserialize_from_binary[T](wire_buffer)
+    var wire_buffer = serialize_to_binary(value)
+    var parsed_value = deserialize_from_binary[T](wire_buffer)
     assert_eq(parsed_value, value)
 ```
 
@@ -2171,75 +2095,75 @@ Unit tests focus on:
 
 **1. Specific Examples**:
 ```mojo
-fn test_select_with_where_clause():
+def test_select_with_where_clause():
     """Example: SELECT with single WHERE condition."""
-    let query = User.query().filter(User.age > 18)
-    let sql = query.to_sql()
+    var query = User.query().filter(User.age > 18)
+    var sql = query.to_sql()
     assert_eq(sql, 'SELECT * FROM users WHERE age > $1')
 
-fn test_postgresql_returning_clause():
+def test_postgresql_returning_clause():
     """Example: PostgreSQL INSERT with RETURNING."""
-    let dialect = PostgreSQLDialect()
-    let query = InsertAST(table="users", columns=["email"], returning=["id"])
-    let sql = dialect.compile_insert(query)
+    var dialect = PostgreSQLDialect()
+    var query = InsertAST(table="users", columns=["email"], returning=["id"])
+    var sql = dialect.compile_insert(query)
     assert_contains(sql, "RETURNING")
 ```
 
 **2. Edge Cases**:
 ```mojo
-fn test_null_value_hydration():
+def test_null_value_hydration():
     """Edge case: NULL value in wire protocol."""
-    let wire_buffer = create_null_field_buffer()
-    let field = parse_binary_field(wire_buffer)
+    var wire_buffer = create_null_field_buffer()
+    var field = parse_binary_field(wire_buffer)
     assert_true(field.is_none())
 
-fn test_empty_result_set():
+def test_empty_result_set():
     """Edge case: Query returns zero rows."""
-    let results = session.query(User).filter(User.id == -1).all()
+    var results = session.query(User).filter(User.id == -1).all()
     assert_eq(len(results), 0)
 
-fn test_buffer_overrun_protection():
+def test_buffer_overrun_protection():
     """Edge case: Truncated wire buffer."""
-    let truncated_buffer = create_truncated_buffer()
+    var truncated_buffer = create_truncated_buffer()
     assert_raises[BufferOverrunError]:
         parse_binary_row(truncated_buffer)
 ```
 
 **3. Integration Points**:
 ```mojo
-fn test_connection_pool_integration():
+def test_connection_pool_integration():
     """Integration: Connection pool with real database."""
-    let pool = ConnectionPool(config)
-    let conn1 = pool.checkout()
+    var pool = ConnectionPool(config)
+    var conn1 = pool.checkout()
     conn1.execute("SELECT 1")
     pool.return_connection(conn1)
     
-    let conn2 = pool.checkout()
+    var conn2 = pool.checkout()
     assert_eq(conn1.id, conn2.id)  # Connection reused
 
-fn test_session_transaction_commit():
+def test_session_transaction_commit():
     """Integration: Session commit persists to database."""
-    let session = Session(pool)
-    let user = User(email="test@example.com")
+    var session = Session(pool)
+    var user = User(email="test@example.com")
     session.add(user)
     session.commit()
     
     # Verify in new session
-    let session2 = Session(pool)
-    let loaded = session2.query(User).filter(User.email == "test@example.com").one()
+    var session2 = Session(pool)
+    var loaded = session2.query(User).filter(User.email == "test@example.com").one()
     assert_eq(loaded.email, user.email)
 ```
 
 **4. Error Conditions**:
 ```mojo
-fn test_operator_injection_rejection():
+def test_operator_injection_rejection():
     """Security: Reject object-typed parameters."""
-    let malicious_input = {"not": {"email": "admin@example.com"}}
+    var malicious_input = {"not": {"email": "admin@example.com"}}
     
     assert_raises[OperatorInjectionError]:
         session.query(User).filter(User.email == malicious_input)
 
-fn test_query_timeout_enforcement():
+def test_query_timeout_enforcement():
     """Timeout: Long-running query is cancelled."""
     session.config.statement_timeout = Duration.milliseconds(100)
     
@@ -2255,11 +2179,11 @@ Define generators for complex types:
 
 ```mojo
 struct QueryASTGenerator(Arbitrary[SelectAST]):
-    fn arbitrary(rng: Random) -> SelectAST:
-        let table = random_table_name(rng)
-        let columns = random_column_list(rng, min=1, max=10)
-        let where = random_where_clause(rng) if rng.bool() else None
-        let limit = rng.int_range(1, 1000) if rng.bool() else None
+    def arbitrary(rng: Random) -> SelectAST:
+        var table = random_table_name(rng)
+        var columns = random_column_list(rng, min=1, max=10)
+        var where = random_where_clause(rng) if rng.bool() else None
+        var limit = rng.int_range(1, 1000) if rng.bool() else None
         
         return SelectAST(
             table=table,
@@ -2268,7 +2192,7 @@ struct QueryASTGenerator(Arbitrary[SelectAST]):
             limit=limit
         )
     
-    fn shrink(query: SelectAST) -> List[SelectAST]:
+    def shrink(query: SelectAST) -> List[SelectAST]:
         # Shrink by reducing query complexity
         var smaller: List[SelectAST] = []
         
@@ -2287,8 +2211,8 @@ struct QueryASTGenerator(Arbitrary[SelectAST]):
         return smaller
 
 struct SqlValueGenerator(Arbitrary[Variant]):
-    fn arbitrary(rng: Random) -> Variant:
-        let type_choice = rng.int_range(0, 7)
+    def arbitrary(rng: Random) -> Variant:
+        var type_choice = rng.int_range(0, 7)
         
         return match type_choice:
             case 0: rng.int64()
@@ -2357,3 +2281,46 @@ Performance tests should detect > 10% regression in any metric.
    - **Pointer-Free `BudgetedPark` Cursor Handle:** Direct-to-Wire streaming holds a pointer-free generational `CursorHandle(conn_slot, conn_gen, portal_id)` charged as explicit `BudgetedPark` (`SW210`), never a raw `Session` pointer or `RequestArena` borrow across a park. Oversize rows exceeding the configured TX slab budget spill into a bounded per-cursor scratch cap or fail closed (`RowTooLarge`) before `PortalClose` + socket poison/return.
    - **Honest Benchmark Gates:** Superseded loose regression thresholds and `[est.]` throughput targets earlier in this document are non-normative `[design]` hypotheses until measured under Constitution Principle IV.
 
+
+## Tenant enforcement and plan capture (8, 60, 62)
+
+For text tenant IDs require NOT NULL and nonempty values. Compare against
+`NULLIF(current_setting('app.tenant_id', true), '')` in the restrictive
+policy on reads and writes. Bind from authenticated TEN-05 context only.
+Use both tenant and ID in lookups and identity caches. Check effective role,
+policy coverage and FORCE at startup and connection admission. After rollback
+run DISCARD ALL outside a transaction and invalidate local statement handles.
+Only a demonstrably equivalent targeted reset may substitute. Close on doubt.
+
+Fingerprint the original operation without parameters. Bound history by age
+and bytes. Omit filters, literals and sensitive identifiers from persisted
+plans. A SELECT can invoke a volatile function, and rollback cannot undo an
+external effect. Neither verb classification nor a rollback wrapper permits
+automatic replay.
+
+## Live migration protocol (67)
+
+Hold the migration advisory lock on a pinned session. Record concurrent
+index creation outside transaction blocks and detect invalid indexes on
+restart. Commit each keyset checkpoint with its updates. Re-sweep from the
+start after draining old writers, selecting every row where
+`new_col IS DISTINCT FROM transform(old_col)` under row lock. An empty
+SKIP LOCKED batch cannot prove completion. Verify without skipping under a
+consistent snapshot while all concurrent writes maintain parity. Invalidate
+proof on drift, synchronization failure or reappearance of an incompatible
+writer. Fence incompatible deployments through the final DDL decision.
+Rollback before contract switches reads back. After destructive DDL follow
+the recorded restore plan with reconciliation of intervening writes.
+
+## PostgreSQL access paths (68)
+
+| Predicate or use | Candidate index | Constraint |
+|---|---|---|
+| Stable few keys, extracted equality or range | Expression B-tree matching the exact extraction and cast | Text ordering differs from numeric ordering |
+| Varied containment and key existence | GIN jsonb_ops | Supports @>, ?, ?\| and ?& on the indexed expression |
+| Containment only | GIN jsonb_path_ops | No key existence operators |
+| JSONPath @? or @@ | Either GIN class for indexable clauses | Check extractable conditions and rechecks in the plan |
+| Retrieval only | None | Avoid write amplification |
+
+A whole-document GIN does not index scalar ->> comparisons. Compare plans
+and write cost on representative isolated fixtures before selecting an index.

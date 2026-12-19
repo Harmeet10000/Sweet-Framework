@@ -16,7 +16,7 @@ Sync Impact Report:
   - ✅ sweet/.specify/templates/overrides/tasks-template.md (new override; memory/observability/benchmark tasks per phase, sweet Constitution Alignment)
   - ✅ sweet/.specify/templates/checklist-template.md (edited in place — the /speckit.checklist prompt hardcodes this path and does not consult the overrides stack; sweet checklist categories added)
 - Follow-up TODOs:
-  - RESOLVED (PIN-MIGRATION): pixi.toml stable-channel pin `conda.modular.com/max`, mojo `>=1.2.0,<1.3.0` **RATIFIED by the owner 2026-11-28** (DR-01; applied on disk [verified]). Artifacts state the ratified pin as current. The mojoproject.toml stub delete-or-populate (R1 §1.3.4) remains open.
+  - RESOLVED (PIN-MIGRATION): pixi.toml stable-channel pin `conda.modular.com/max`, mojo `>=1.2.0,<1.3.0` **RATIFIED by the owner 2026-11-28** (DR-01; applied on disk [verified]). This was the original range. See Principle I for the current checkout. The mojoproject.toml stub delete-or-populate (R1 §1.3.4) remains open.
   - RESOLVED (FLARE-VERDICT): Flare Option C verdict (do-not-adopt for V1, design-study reference + re-evaluation trigger at V2 H2/H3/QUIC, docs/research/07 §1) **RATIFIED by the owner 2026-11-28** (DR-02); encoded below as settled policy. Gateway no-go for V1 also RATIFIED (DR-03).
 - Version change: 2.0.0 → 2.1.0 (2026-11-28)
 - Added principles:
@@ -35,6 +35,9 @@ Sync Impact Report:
 - Version change: 3.1.0 → 3.2.0 (2026-12-13). Expanded Principle I under S1.
 - Propagated marker review and held work to all four templates and master Req 27.
 - The bootstrap remains available for study. Its unmarked dependencies block release.
+- 3.2.1 (2026-12-19). Clarify the current observation toolchain after 1109985.
+  The plan template now reads the lock. The spec, tasks and checklist templates
+  already defer to Principle I. No change to N1, S1 or the original DR-01 vote.
 -->
 
 # Sweet Constitution
@@ -45,7 +48,7 @@ Sync Impact Report:
 ## Core Principles
 
 ### I. Verified Toolchain & Current Vocabulary
-All artifacts MUST target the verified Mojo toolchain — **Mojo 1.2.0 stable (released 2026-10-22, MAX 26.7), verified by docs/research/01-mojo-toolchain-verification.md** — and MUST use current 1.x vocabulary: `def` (`fn` is deprecated since 1.0.0b1); argument conventions `(imm)` default / `mut` / `var` / `out` / `deinit` / `ref` with the `^` transfer sigil (`borrowed`/`inout` and `-> T^` are invalid); unified `Pointer` (no `UnsafePointer`); immutable `StringSpan` (`MutStringSpan` removed in 1.2.0); `alloc(Layout[T](count=...)) -> Allocation[T]` with `dealloc(allocation^)` (count-based `alloc(count)` is deprecated); `Array` (not `InlineArray`); `length` (not `size`). Artifacts MUST NOT resurrect stale 0.26-era spellings found in older specs or plans. Compile-time guarantees that are experimental in the verified toolchain (e.g., interior-origin reference-invalidation diagnostics) MUST be labeled version-dependent and MUST NOT be claimed as stable guarantees. The repo's pixi pin migration (nightly → stable channel) was **RATIFIED by the owner on 2026-11-28** (DR-01) and is applied on disk [verified: pixi.toml `mojo = ">=1.2.0,<1.3.0"`, stable `conda.modular.com/max` channel]; artifacts MUST reflect the ratified pin as current. Rationale: specs are the only place some APIs are "specified"; stale vocabulary makes implementation agents write deprecated code (docs/research/01 §3, docs/research/03 F7).
+All artifacts MUST target the verified Mojo toolchain — the stable compiler selected by [Pixi](../../../pixi.toml) and [its lock](../../../pixi.lock) — and MUST use current 1.x vocabulary: `def` (`fn` is deprecated since 1.0.0b1); argument conventions `(imm)` default / `mut` / `var` / `out` / `deinit` / `ref` with the `^` transfer sigil (`borrowed`/`inout` and `-> T^` are invalid); unified `Pointer` (no `UnsafePointer`); immutable `StringSpan` (`MutStringSpan` removed in 1.2.0); `alloc(Layout[T](length=...)) -> Allocation[T]` with `dealloc(allocation^)` (count-based `alloc(count)` is deprecated); `Array` (not `InlineArray`); `length` (not `size`). Artifacts MUST NOT resurrect stale 0.26-era spellings found in older specs or plans. Compile-time guarantees that are experimental in the verified toolchain (e.g., interior-origin reference-invalidation diagnostics) MUST be labeled version-dependent and MUST NOT be claimed as stable guarantees. The repo's pixi pin migration (nightly → stable channel) was **RATIFIED by the owner on 2026-11-28** (DR-01) with the original 1.2 range. Commit `1109985` moved the checkout to `>=1.3.0,<1.4.0` (Mojo 1.3.0, `421b1046`). Use this lock for observation. The original [toolchain report](../../../docs/research/01-mojo-toolchain-verification.md) describes 1.2. Its evidence does not transfer to a different compiler. Record migration review and S1 clearance separately. Rationale: specs are the only place some APIs are "specified"; stale vocabulary makes implementation agents write deprecated code (docs/research/01 §3, docs/research/03 F7).
 
 **S1 · Stable feature admission (NON-NEGOTIABLE).** The stable channel alone cannot
 establish API stability. [Modular](https://mojolang.org/docs/api-docs/stability/)
@@ -129,7 +132,7 @@ A description-only edit preserved the fixture's executable instructions.
 
 ## Technology & Dependency Standards
 
-- **Language/toolchain:** Mojo on the stable channel, targeting verified 1.2.0 semantics (Principle I). The single-source-of-truth rule for pins: pixi.toml is the conda environment source; pyproject.toml mirrors it; README states it — drift among the three is a defect (docs/research/01 R1.1). The nightly-channel pin migration is RATIFIED (owner, 2026-11-28, DR-01) and applied.
+- **Language/toolchain:** Mojo on the stable channel, using the [current coupling matrix](../../../docs/supported-environments.md) and Principle I. The single-source-of-truth rule for pins: pixi.toml is the conda environment source; pyproject.toml mirrors it; README states it — drift among the three is a defect (docs/research/01 R1.1). The nightly-channel pin migration is RATIFIED (owner, 2026-11-28, DR-01) and applied.
 - **Runtime dependencies.** Apply [Req 26](../../../.kiro/specs/sweet-api-framework/requirements.md#requirement-26-runtime-dependencies) to all libraries and optional backends. The old borrow list is retired. Every unsupported feature must report its absence before use.
 - **Packaging:** pixi is the practical packaging path (officially recommended); uv builds the Python-side metadata. Dependencies are added via the package manager manifests, never by hand-editing derived lock files.
 - **Platform targets.** Linux first. Use Mojo with nonblocking sockets and epoll as the baseline. Gate direct io_uring on runtime probes, resource retirement and measured workload results.
@@ -150,7 +153,7 @@ The owner approved the 2026-11-28 synthesis including DR-04 through DR-23 (docs/
 
 | Decision | Recommendation (evidence) | Status |
 |---|---|---|
-| Toolchain pin migration | Switch pixi.toml from max-nightly `0.26.3.0.dev...` to stable `conda.modular.com/max`, `mojo = ">=1.2.0,<1.3.0"`; make pixi.toml the single source of truth (docs/research/01 §1.3, §5.2) | **RATIFIED (owner, 2026-11-28 — DR-01; applied on disk)** |
+| Original toolchain pin migration (see Principle I for the current lock) | Switch pixi.toml from max-nightly `0.26.3.0.dev...` to stable `conda.modular.com/max`, `mojo = ">=1.2.0,<1.3.0"`; make pixi.toml the single source of truth (docs/research/01 §1.3, §5.2) | **RATIFIED (owner, 2026-11-28 — DR-01)** |
 | Flare foundation | Option C — do NOT adopt Flare as sweet's V1 foundation; formalize Flare as design-study reference + scheduled re-evaluation trigger for V2 H2/H3/QUIC (docs/research/07 §1) | **RATIFIED (owner, 2026-11-28 — DR-02)** |
 | Gateway / composition | No-go for V1; go-items = comptime OpenAPI/JSON-Schema from ONE metadata source + optional V2 reverse-proxy capability (docs/research/08a §3.4) | **RATIFIED (owner, 2026-11-28 — DR-03)** |
 | Memory architecture | sweet-memory spec: one Arena primitive, four tiers, INV-M1..M8, LSA non-goal (docs/research/02 §3) | **RATIFIED as spec** — `.kiro/specs/sweet-memory/` (formal merge 2026-11-28) |
@@ -174,5 +177,6 @@ This constitution supersedes all other process documentation for Spec Kit artifa
 | 3.0.0 | 2026-12-12 | Owner decision N1 replaces the dependency exceptions in VII and the foreign fallback rule in VIII. The plan template now requires a dependency audit. |
 | 3.1.0 | 2026-12-12 | Added Principle XIV under the owner's AX decision. Integrated agent experience gates in all four artifact templates and the framework architecture. |
 | 3.2.0 | 2026-12-13 | Expanded Principle I with the owner's per-API marker requirement. Separated active design and formal work from held implementation in all four templates. |
+| 3.2.1 | 2026-12-19 | Clarify which compiler to observe after the lock changed in `1109985`. Keep historical evidence tied to its compiler and retain the per-API hold. |
 
-**Version**: 3.2.0 | **Ratified**: 2026-06-29 | **Last Amended**: 2026-12-13
+**Version**: 3.2.1 | **Ratified**: 2026-06-29 | **Last Amended**: 2026-12-19

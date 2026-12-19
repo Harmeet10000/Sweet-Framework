@@ -1,8 +1,10 @@
 # Design: Sweet HTTP/3
 
+[Architectural review](requirements.md#architectural-review)
+
 **Status:** Normative design; implementation is held under S1.
-**Toolchain target:** Mojo `>=1.2.0,<1.3.0`; every required API awaits an individual stable-marker audit.
-**Authority:** Sweet Constitution v3.2.0; [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md); [Canonical Operation IR](../sweet-api-framework/operation-ir.md); [Execution Model](../sweet-api-framework/execution-model.md); [Sweet Memory](../sweet-memory/design.md); [Requirements](requirements.md).
+**Toolchain target:** Mojo `>=1.3.0,<1.4.0`; every required API awaits an individual stable-marker audit.
+**Authority:** Sweet Constitution; [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md); [Canonical Operation IR](../sweet-api-framework/operation-ir.md); [Execution Model](../sweet-api-framework/execution-model.md); [Sweet Memory](../sweet-memory/design.md); [Requirements](requirements.md).
 
 ## 1. Overview and Scope
 
@@ -136,7 +138,7 @@ The RFC §16 varint codec validates the encoded length class, input availability
 
 The state machine separates:
 
-- Connection lifecycle: Initial/handshake/active, two-phase RFC 9114 §5.2 `GOAWAY` drain (`max_stream_id` advisory first, then exact `last_processed_stream_id` after 1 RTT; peer `GOAWAY` retries only unprocessed streams above `last_stream_id`), closing, draining, retired.
+- Connection lifecycle: Initial/handshake/active, two-phase RFC 9114 §5.2 `GOAWAY` drain (`max_stream_id` advisory first, then the first rejected request ID after a bounded RTT grace. IDs at or above that boundary are unprocessed under CLI-08), closing, draining, retired.
 - Packet-number spaces & coalesced datagrams: Initial, Handshake, and Application Data; the UDP receive pipeline loops over each datagram using each long-header packet's `Length` field (bounded by `max_coalesced_packets = 4`), accounting and decrypting `Initial + Handshake` / `Initial + 0-RTT + Handshake` per logical packet.
 - Send/receive keys, `key_phase` FSM & AEAD limits: bounded `prev / current / next` 1-RTT key epochs enforcing RFC 9001 §6.6 confidentiality/integrity packet limits, bounded update frequency, `KEY_UPDATE_ERROR` on illegal phase flips, and explicit secret zeroization when `prev` retires.
 - Local and peer transport parameters and flow-control counters.
@@ -457,7 +459,7 @@ This specification defines syntax-independent contracts. It does not establish t
 
 ### 18.1 Governing repository sources
 
-- `sweet/.specify/memory/constitution.md` v3.2.0: S1 and Mojo vocabulary (Principle I), INV-M1..M8 (II), measurement and allocation budgets (III–IV), Mojo-only runtime (VII), kernel/protocol optimization (VIII), evidence precedence (IX), verification (XI), release and AX (XIII–XIV).
+- `sweet/.specify/memory/constitution.md`: S1 and Mojo vocabulary (Principle I), INV-M1..M8 (II), measurement and allocation budgets (III–IV), Mojo-only runtime (VII), kernel/protocol optimization (VIII), evidence precedence (IX), verification (XI), release and AX (XIII–XIV).
 - `.kiro/specs/sweet-api-framework/philosophy.md`: Laws L2–L12; specifically L2 single source of truth, L3 sans-I/O deep modules, L5/L6 ownership and detach-before-park, L7 CPU frontend discipline, L8 Linux batching/steering/pacing, L9 bounded resources, L10 failure semantics, L11 benchmark discipline, L12 crypto/parser verification.
 - `.kiro/specs/sweet-api-framework/operation-ir.md`: `CanonicalOpIR`, transport kinds, `Outcome`, capability-derived verification, `SW302`, shared H1/H2/H3 surface, and S1 hold.
 - `.kiro/specs/sweet-api-framework/execution-model.md`: bounded worker turns, connection ownership, parsing/dispatch boundaries, pending completion and capacity failure behavior.

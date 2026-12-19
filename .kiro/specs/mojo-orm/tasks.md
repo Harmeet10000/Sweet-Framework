@@ -1,5 +1,7 @@
 # Implementation Plan: Mojo ORM
 
+[Architectural review](requirements.md#architectural-review)
+
 **[S1](../sweet-api-framework/mojo-stability.md) · implementation held.** Only design,
 external verification and observation of existing artifacts are active. All Mojo work
 below, including spikes, waits for per-API stable evidence.
@@ -28,7 +30,7 @@ The implementation follows a bottom-up approach: infrastructure → core layer �
 
 **Performance Targets:**
 - Query generation: p99 < 1ms
-- Connection checkout: < 500ns (warm pool)
+- Connection checkout target (R3 X2) — p99 < 500 ns for uncontended warm try-pop and bookkeeping only
 - Row hydration: 1M+ rows/second
 - Throughput: 100K+ queries/second/core
 
@@ -44,7 +46,7 @@ The implementation follows a bottom-up approach: infrastructure → core layer �
   
   - [ ] 1.2 Implement Arena Allocator for query lifecycle memory
     - Use the sweet-memory allocator with separate query and session scopes
-    - Implement `alloc[T]()` with alignment handling
+    - Use the shared Layout-based allocation and alignment contract
     - Test bounded cleanup after cursor retirement
     - Enforce the worker block cap and propagate exhaustion
     - _Requirements: 9.1, 9.2, 9.3, 9.4, 9.5, 9.6_
@@ -157,7 +159,7 @@ The implementation follows a bottom-up approach: infrastructure → core layer �
     - **Validates: Requirements 10.2**
   
   - [ ]* 5.6 Write unit tests for connection leak detection
-    - Test timeout detection, cancellation racing a successful reply, failed reset and quarantine before reuse
+    - Exercise Req 54 with a one-slot pool. Time out A and request checkout B. Delay completion of the cancel channel until after A reaches ReadyForQuery, then reverse the two completions. B must never receive that connection before both retire, any rollback completes and reset succeeds. On cleanup timeout or failed reset discard the connection. A late cancel must never affect B.
     - Test automatic connection recovery
     - Test pool saturation scenarios
     - _Requirements: 8.7_
@@ -341,42 +343,34 @@ The implementation follows a bottom-up approach: infrastructure → core layer �
     - Detect added/removed tables, columns, indexes, foreign keys
     - Detect modified columns (type, nullability, default value changes)
     - Generate diff report with operation types (ADD, DROP, ALTER)
-    - _Requirements: 39.2_
+    - _Requirements: 3.1–5_
   
   - [ ] 12.3 Create DDL generator for migration scripts
     - Write `DDLGenerator` to convert schema diffs to SQL DDL
     - Generate dialect-specific DDL (CREATE TABLE, ALTER TABLE, DROP TABLE, CREATE INDEX, etc.)
     - Support reversible migrations (up and down operations)
     - Add transaction wrapping for atomic schema changes
-    - _Requirements: 39.3, 39.4_
+    - _Requirements: 3.6–9, 3.11–12, 63_
   
-  - [ ] 12.4 Implement dependency resolution with topological sort
-    - Build dependency graph for tables based on foreign keys
-    - Implement topological sort for correct operation ordering
-    - Detect circular dependencies and report errors
-    - Handle deferred constraints for circular FKs
-    - _Requirements: 39.5_
-  
+  - [ ] 12.4 Plan dependencies by operation ID, including catalog objects, drop ordering and stable tie-breaking. Split cyclic foreign keys before sorting. Require complete coverage or a pre-emission error.
+    - _Requirements: 3.6–8, 17.1–3, 63, 67_
+
   - [ ] 12.5 Add migration versioning and tracking
     - Create `migrations` table to track applied migrations
     - Implement `apply_migration()` to execute and record migrations
     - Add `rollback_migration()` for reverting migrations
     - Support migration history and status queries
-    - _Requirements: 39.3_
+    - _Requirements: 3.10, 63_
   
   - [ ]* 12.6 Write property test for schema diff symmetry
     - **Property 9: Schema Diff Applied Then Reversed Is Identity**
-    - **Validates: Requirements 39.4**
+    - **Validates: Requirements 3.8, 3.13**
   
-  - [ ]* 12.7 Write property test for topological sort
-    - **Property 10: Topological Sort Respects Dependencies**
-    - **Validates: Requirements 39.5**
-  
-  - [ ]* 12.8 Write unit tests for circular dependency detection
-    - Test detection of circular foreign keys
-    - Test deferred constraint handling
-    - Test error reporting for unresolvable cycles
-    - _Requirements: 39.5_
+  - [ ]* 12.7 Exercise [Property 7](design.md#property-7-migration-dependency-ordering). Add two columns and an index to one table. Supply child before parent in the input. Require every operation exactly once, referenced key before use, and reverse drop order. Repeat with the parent already present and then missing.
+    - **Validates: Requirements 3.6–8, 17.1–3**
+
+  - [ ]* 12.8 Plan self-references and two mutually referencing tables. Check that all split constraints appear exactly once after both endpoints exist, disappear first on rollback and retain declared timing. Reject unsupported changes and residual cycles with no emitted SQL.
+    - _Requirements: 3.6–8, 3.13, 17.1–3_
 
 - [ ] 13. Security Layer - SQL Injection Prevention
   - [ ] 13.1 Implement parameterized query system with provenance tracking
@@ -489,11 +483,11 @@ The implementation follows a bottom-up approach: infrastructure → core layer �
     - _Requirements: 20.1, 20.2_
   
   - [ ] 17.2 Build query plan analyzer
-    - Execute `EXPLAIN` or `EXPLAIN ANALYZE` for slow queries
+    - Consume passive redacted evidence only. Assert zero automatic query replays for DML and side-effecting SELECTs
     - Parse query plan output (PostgreSQL, MySQL, SQLite formats)
     - Detect missing indexes (sequential scans on large tables)
     - Emit warnings with optimization suggestions
-    - _Requirements: 20.3, 20.4_
+    - _Requirements: 60.1–60.13_
   
   - [ ] 17.3 Create telemetry and metrics collection
     - Instrument query execution with timing (start, end, duration)
@@ -591,7 +585,7 @@ The implementation follows a bottom-up approach: infrastructure → core layer �
   
   - [ ] 21.3 Write benchmarking suite
     - Benchmark query generation (target: p99 < 1ms)
-    - Benchmark connection checkout (target: < 500ns)
+    - For [R3 X2](../../../docs/research/03-orm-deep-dive.md), compare MPMC try-pop plus bookkeeping with a sharded idle list on the same worker. Record p99 and show that the warm uncontended path performs no liveness I/O. Report waiting, validation and quarantine latency separately. Exclude ineligible connections from both candidate pools before timing.
     - Benchmark row hydration (target: 1M+ rows/second)
     - Benchmark throughput (target: 100K+ queries/second/core)
     - Compare against baseline (SQLAlchemy, Diesel, TypeORM)
@@ -673,3 +667,9 @@ The amendment set (A1–A18) renumbered and added requirements (Req 5/6/52 expan
 3. Add a CI check that every grep-able `_Requirements: …` reference in this file resolves to an existing requirement/criterion in requirements.md.
 
 This directive is normative; the mechanical re-reference pass happens at task-execution time, not at merge time.
+
+## Additional acceptance obligations (held under S1)
+
+- [ ] Req 8.7–13 and 62. Run the negative matrix with two tenants sharing local IDs, bare and substitute-tenant FK attempts, missing FORCE, owner, superuser and BYPASSRLS roles, and injected reset failure. Compare absent and forbidden status, body, timing distribution and redaction for reads and writes.
+- [ ] Req 3, 63, 67. Roll N and N-1 concurrently. Overwrite an already populated target through an old writer, skip a locked low key, interrupt a batch and inject lag. Require pause, deterministic resume and repair before cutover. Reject incomplete parity, missing thresholds, stale manifests and live old workers. Exercise rollback and destructive restore separately.
+- [ ] Req 68. Document each matrix path with generated DDL, representative predicates, plan fixtures and write-budget measurements. Reject unjustified EAV migrations and JSONB-only relationship constraints.

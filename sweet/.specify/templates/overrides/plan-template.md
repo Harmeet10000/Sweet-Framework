@@ -26,7 +26,7 @@
   the iteration process.
 -->
 
-**Language/Version**: [MUST state the verified toolchain per constitution Principle I — e.g., "Mojo 1.2.0 stable (verified, docs/research/01); repo pin migration PENDING RATIFICATION" — not a stale pin]
+**Language/Version**: [State the range from pixi.toml and the locked compiler version and build. Identify evidence collected on another compiler and record S1 status separately under Principle I.]
 
 **S1 admission** — [For every required Modular API including members, implicit
 operations and transitive dependencies, list target, marker URL, version and lock
@@ -48,6 +48,12 @@ implementation. Specify independent design and formal work.]
 **Constraints**: [domain-specific — e.g., RSS within budget formula ±10% under saturating load; 3% stdev gate on any published number]
 
 **Scale/Scope**: [domain-specific, e.g., C connections/core, W requests in flight/core]
+
+## Architectural review handoff
+
+Link the specification’s five answers for each affected contract. Resolve open
+questions before finalizing that contract. If a design choice changes an answer,
+update the owning specification and identify affected evidence.
 
 ## Constitution Check
 

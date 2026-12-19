@@ -1,24 +1,73 @@
-# Sweet review standards (prose context for Greptile)
+# Sweet review standards
 
-This repository's content is mostly **planning material** — engineering specifications and research reports — plus a Mojo 1.2.0 codebase. Review accordingly.
+Use `sweet/.specify/memory/constitution.md` for the binding principles and
+`.kiro/specs/README.md` to locate each contract's owner. Check the decision
+register and stress-test amendments against later owner decisions. Distinguish
+a historical observation, a proposed design, a tested behavior and a release claim.
 
-## Specifications (.kiro/specs/)
+## Runtime and admission
 
-- Specs follow house format: Intro → Glossary → Requirements (User Story + EARS criteria "THE … SHALL …") → NFPs, then design docs with Architecture, Invariants (INV-*), Correctness Properties (P-*), and Evidence sections.
-- Every non-trivial claim must cite evidence: a `docs/research/` report, a primary source, or an explicit `unverified`/`estimate` label. Flag unsupported claims.
-- Invariant, requirement, and property IDs must be consistent: anything referenced (INV-M5, Req 11, T11, P-M9, DR-xx) must be defined; flag defined-but-unused and used-but-undefined.
-- New or amended text must use **Mojo 1.2.0 vocabulary**: argument conventions `(imm)`/`mut`/`var`/`out`/`deinit`/`ref`, `StringSpan`, `Array`, `alloc(Layout)`. The old 0.26-era spellings (`borrowed`, `inout`, the `^` transfer operator, `StringSlice`, `InlineArray`) appear in OLDER prose as a known, deferred audit — flag them only in newly added or amended lines.
-- Cross-document consistency is a standing review target: ownership rules, timeouts/budgets, performance targets, and lifecycle semantics must agree across sweet-memory, sweet-observability, sweet-tasks, sweet-scheduler, sweet-lifecycle, mojo-orm, http-client-and-logger-enhancement, sweet-api-framework, and sweet-validator.
+- Apply [N1](../.kiro/specs/sweet-api-framework/native-migration.md) to shipped
+  runtime and libraries. Require Mojo throughout, including fallback paths.
+  Inspect static links, loaders, generated objects and helper processes.
+  Allow the audited system ABI, private OS calls and isolated verification tools.
+  Flare is a design reference. The old FFI migration grants no defect exemptions.
+- Apply [S1](../.kiro/specs/sweet-api-framework/mojo-stability.md) independently.
+  Hold implementation and release until the target and upstream stability
+  marker are documented for every required API, including implicit operations,
+  overloads, generated calls and OS bindings. A passing build is insufficient.
+  Design, formal work and observation of existing artifacts may continue.
+- Compare active compiler claims with `pixi.toml` and the resolution in
+  `pixi.lock`. Check `pyproject.toml`, the README and the
+  [environment matrix](../docs/supported-environments.md) for drift.
+  Separate the Linux x86-64 epoll bootstrap from optional io_uring requirements.
+  Preserve explicitly dated compiler observations.
+- Apply [STY-06 and STY-12](../.kiro/specs/sweet-style/requirements.md) to
+  changed Mojo and normative examples. Check tokens in context. Do not flag
+  `^` or `StringSlice` solely because they appear in older material.
 
-## Research reports (docs/research/)
+## Specifications and evidence
 
-- Estimated numbers must be labeled as estimates with stated assumptions.
-- Claims sourced from the Grok session transcript (`.kiro/specs/grok-session-transcript.md`) are leads — they must be marked verified or unverified against primary sources.
+- Treat the external OKF bundle as a secondary lead, never as proof. For every
+  OKF-derived claim use the `OKF-T0…T4` tiers and mandatory `okf_usage` record
+  defined in `docs/research/README.md`. T1 requires opening and citing the
+  primary URL with access date; T2 is attributed synthesis; T3 is reported,
+  not reproduced; T4 is stale or unqualified pending re-verification; T0 is
+  quarantined. Never put OKF material into specs as evidence or design input.
+- Check OKF-based reports against the correction register, expiry metadata,
+  version scope, and the pinned external bundle hash. A successful structural
+  validator is not factual verification. Do not invent URLs, hashes, access
+  dates, or resolved primary sources. Review any mirror or copied excerpt for
+  hash, provenance, license, and drift before use.
+- Compare the merge base with the reviewed head. Cite the changed lines
+  and confirm each issue still exists at that head. Resolve linked contracts
+  at that head before reporting a contradiction. For local edits use the
+  reviewed working copy. When a dependency is missing from the review input,
+  identify the coverage gap and avoid inferring a deletion from an older copy.
+- For migrations, try two changes on one table and a pair of mutually
+  referencing tables. Each change must survive planning exactly once.
+  Check availability of the referenced key when the constraint is installed.
+- Trace owners, view lifetimes and release cores to sweet-memory requirements
+  2–5 and their properties. Include cleanups, returned blocks and secret
+  wiping when evaluating reset cost.
+- Check the shared shutdown deadline from scheduler drain through pool closure and
+  confirm a saturated scheduler never publishes work in its skip branch.
+- Use the scoped context in `files.json`. Report unavailable sources explicitly.
 
-## Ground truth (do not flag these as issues)
-
-- Ratified decisions DR-01..29 live in `docs/research/11-synthesis-spec-merge-proposal.md`; stress-test decisions D1–D6 + E7a/E7b are owner-ratified (2026-11-28).
-- Foundation: vendored C via FFI; Flare is a design-study reference only (report 07).
-- Supported kernels: 6.1+ only (`docs/supported-environments.md`).
-- Intentionally preserved defects (owned by the DR-19 fix phase): pool idle-expiry `>=` vs `>` test disagreement, llhttp 1-byte opaque allocation segfault, missing `vendor/yyjson` build artifact, week2 TCP C-ABI callback flaw.
-- `mojoproject.toml` is a comment-only stub; the nightly pin lives in history only — `pixi.toml` (stable channel, `mojo >=1.2.0,<1.3.0`) is the single source of truth.
+- Trace each testable EARS criterion through design, invariants, properties
+  and tests. Resolve IDs in their owning package. Flag undefined, unused or
+  repurposed IDs and give both locations when contracts disagree.
+- For DR-19, the [logger design ledger §12](../.kiro/specs/sweet-logger/design.md)
+  defines each defect and [R5 §3.1.3](../docs/research/05-observability.md) records
+  their origin. Compare both with
+  [logger tasks](../.kiro/specs/sweet-logger/tasks.md). After admission,
+  fix D4 (file sink data loss on rewrite) and D5 (UDP socket reuse, teardown and datagram cap) first.
+  Keep the historical combined client/logger spec for provenance.
+- Check allocation and free on the same core, timeout and cancellation paths,
+  V1 multi-instance cron leadership via PostgreSQL advisory lock (scheduler
+  Req 11), and versioned NDJSON evolution (observability T11, Principle XIII).
+  Check the agent workflow and verification evidence under Principle XIV.
+- Cite evidence for substantive claims. Require a workload and measurement
+  method for performance budgets. Label estimates with assumptions and mark
+  unverified leads, including claims from the Grok transcript. Cite primary
+  sources for verification and flag missing or contradictory evidence.

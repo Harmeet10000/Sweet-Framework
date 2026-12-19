@@ -1,5 +1,7 @@
 # Sweet Style — tasks
 
+[Architectural review](requirements.md#architectural-review)
+
 > S1 banner: normative design target; implementation held by S1/N1.
 > Earlier checkmarks cover measurement artifacts only. Each task ends
 > with a negative fixture, observed count, exact command, and remaining

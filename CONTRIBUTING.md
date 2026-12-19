@@ -15,7 +15,7 @@ Thank you for your interest in contributing to Sweet! We welcome contributions f
    ```
 
 ## Development Setup
-Use Linux x86-64, Pixi and the locked Mojo 1.2 compiler. Run `./scripts/install-deps.sh` and `pixi run --locked mojo --version`. Follow [the verification guide](verification/README.md) for the optional proof tools and the PR suite.
+Use Linux x86-64, Pixi and locked Mojo 1.3.0 (421b1046), constrained to `>=1.3.0,<1.4.0` in `pixi.toml`. Run `./scripts/install-deps.sh` and `pixi run --locked mojo --version`. Follow [the verification guide](verification/README.md) for the optional proof tools and the PR suite.
 
 ### Running Benchmarks
 

@@ -1,7 +1,7 @@
 # Sweet Framework — Master Implementation Order & Agent Handoff Guide
 
-**Authority:** Synthesizes all 29 specs under [`.kiro/specs/`](.kiro/specs/README.md), candidate drafts in [`docs/research/okf-swarm/drafts/`](docs/research/okf-swarm/drafts/), and the 1-to-1 porting backlog in [`TODO.md`](TODO.md).
-**Toolchain:** Locked **Mojo 1.2.0 (`2016d0cd`)** via `pixi run --locked mojo` (pure-Mojo runtime under N1/`SW301`; S1 release admission tracked separately).
+**Authority:** Synthesizes the [current specification index](.kiro/specs/README.md) and the 1-to-1 porting backlog in [`TODO.md`](TODO.md).
+**Toolchain:** Locked **Mojo 1.3.0 (`421b1046`)** via `pixi run --locked mojo` (pure-Mojo runtime under N1/`SW301`; [S1](.kiro/specs/sweet-api-framework/mojo-stability.md) holds implementation and release).
 **Purpose:** Gives both humans and downstream coding agents **one unambiguous topological build order** — answering *what to build first, why `sweet-state` unlocks everything above it, what is already working today, and exact done-gates per wave*.
 
 ---
@@ -37,7 +37,7 @@
 
 ## 2. Topological Implementation Order (Waves 0 → 7)
 
-> **Rule:** Never start Wave `k+1` until every prerequisite in Wave `k` compiles cleanly on `Mojo 1.2.0`, passes its adversarial (non-tautological) test suite, and clears `./verification/sweet verify --quick` (`0` diagnostics).
+> **Rule:** Never start Wave `k+1` until every prerequisite in Wave `k` compiles cleanly on `Mojo 1.3.0`, passes its adversarial (non-tautological) test suite, and clears `./verification/sweet verify --quick` (`0` diagnostics).
 
 ### Wave 0 — Bedrock Primitives (No Framework Dependencies)
 *The 4 irreducible building blocks every other module stands on.*
@@ -67,7 +67,7 @@
 | Order | Spec Package | Core Artifact(s) | Uses `sweet-state`? | Current Status | Gate / Falsifier |
 |---:|---|---|---|---|---|
 | **2.1** | `sweet-observability` + `sweet-debugging` | `ClockCalibration` (saturating TSC), `FlightRecorder` (64 KiB wrap-safe head+tail + post-copy double-read), `CoreMetrics` seqlock, `WideEventSlot` + SplitMix64 exit sampler + `80%` shadow-cursor shedding | Yes (`FlightRecorder` & trace hooks wired to `sweet-state`) | **Sans-I/O core built & passing** (`src/sweet/observability/*`) | `tests/test_obs_debug_core.mojo` + `check.py phase0` (`Seqlock`) |
-| **2.2** | `sweet-logger` ("Photon v2") | Shadow-cursor SPSC (`flags_len@0`, `error_reserve_bytes`), zero-byte `@secret` omission, SIMD RFC 8259 escaper, UTF-8 truncation, Zap sampler, `BacktraceRing`, k-way merge, off-core `Flusher` + `RotatingFileSink` | Yes (`Flusher` & `RotatingFileSink` FSMs) | **Sans-I/O core built & passing** (`logging/{photon,serializer}.mojo`); off-core `Flusher` thread next | `tests/test_logger_photon.mojo` (raw-RAM secret scan, `tsc_raw=0xFFFFFFFF` wrap) |
+| **2.2** | `sweet-logger` ("Photon v2") | Shadow-cursor SPSC (`flags_len@0`, `error_reserve_bytes`), zero-byte `@secret` omission, SIMD RFC 8259 escaper, UTF-8 truncation, Zap sampler, `BacktraceRing`, k-way merge, off-core `Flusher` + `RotatingFileSink` | Yes (`Flusher` & `RotatingFileSink` FSMs) | **Sans-I/O core built & passing** (`logging/{photon,serializer}.mojo`); after admission, [DR-19 wave 1](.kiro/specs/sweet-logger/tasks.md) covers D4 file append and D5 UDP socket lifetime and size limits before the flusher | `tests/test_logger_photon.mojo` (raw-RAM secret scan, `tsc_raw=0xFFFFFFFF` wrap) |
 
 ---
 
@@ -122,18 +122,19 @@
 *Promoted only after Waves 0–5 run real apps smoothly.*
 
 1. **Verification & AX Tooling:** `sweet-verification` (Evidence v3, out-of-tree C differential oracles for `llhttp`/`yyjson`/`c-ares`), `sweet-simulation` (shared production transitions), `sweet-agent-experience` + `sweet-agent-tooling` (`sweet doctor`, `sweet analyze` BubbleUp, `sweet replay --seed`, `sweet codegen`).
-2. **OKF Candidate Drafts (Promote from `docs/research/okf-swarm/drafts/`):** `sweet-tenancy` (on `mojo-orm` RLS + `sweet-auth`), `sweet-events` (outbox/inbox on `sweet-tasks` + `sweet-state`), `sweet-webhooks` (on `sweet-http-client` + `sweet-events` + `sweet-state`).
+2. **Draft integration packages.** Follow the package requirements in the index. Apply tenant isolation at the first tenant-aware boundary, even before end-to-end integration in this wave. Dependencies include `sweet-tenancy` (on `mojo-orm` RLS + `sweet-auth`), `sweet-events` (outbox/inbox on `sweet-tasks` + `sweet-state`), `sweet-webhooks` (on `sweet-http-client` + `sweet-events` + `sweet-state`).
+   [Sweet Cache](.kiro/specs/sweet-cache/requirements.md) is optional. Admit it only after its memory, tenancy, authority and telemetry dependencies. Keep the uncached path independent of it. Distributed adapters remain deferred.
 3. **1-to-1 Ecosystem Ports ([`TODO.md`](TODO.md)):** `msgspec` (`sweet-codec`), `asyncpg` (`sweet-pg`), `alembic` (`sweet-migrate`), `celery` (`sweet-celery`), `faststream` (`sweet-stream`), `flower` (`sweet-flower`), `crawl4ai` (`sweet-crawl`), `docling` (`sweet-docling`).
 
 ---
 
 ## 3. Standard Agent Handoff Contract (Copy-Paste Into Any Sub-Agent Brief)
 
-Every agent implementing or extending any wave above MUST follow these exact verified workspace rules:
+These instructions apply only after [S1 admission](.kiro/specs/sweet-api-framework/mojo-stability.md). A finalized design or passing pilot does not authorize implementation.
 
 ```text
-Toolchain:   pixi run --locked mojo (Mojo 1.2.0, 2016d0cd)
-Syntax:      Use `def` (0 `fn`); explicit `out`/`mut`/`var`/`^`; watch Mojo 1.2 ASAP destruction
+Toolchain:   pixi run --locked mojo (Mojo 1.3.0, 421b1046)
+Syntax:      Use `def` (0 `fn`); explicit `out`/`mut`/`var`/`^`; watch ASAP destruction
              (NEVER use implicit `__deinit__` RAII guards; use `try/finally` or explicit consume).
 Stdlib Map:  from std.utils import Variant
              from std.collections import Optional, Array, Span

@@ -1,19 +1,19 @@
 # Requirements: Sweet Structured Logger ("Photon v2")
 
-**Status:** Normative design target; implementation is held by S1 and N1.
-**Scope:** Core-local deferred-formatting structured logging frontend, off-core TSC-ordered flusher, pre-baked child-logger context, sampling, backtrace ring, sinks, and integration with `sweet-observability` (`WideEvent`) and `sweet-debugging` (`FlightRecorder`).
-**Authority:** Sweet Constitution v3.2.0; [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md); [Canonical Operation IR](../sweet-api-framework/operation-ir.md); [Request Lifecycle Performance](../sweet-api-framework/request-lifecycle-perf.md); [Sweet Memory](../sweet-memory/design.md); [Sweet Observability](../sweet-observability/requirements.md); [Sweet Debugging](../sweet-debugging/requirements.md); ratified logging requirements (Reqs 15–28) and DR-19 defect closures (`D1–D12`) in [http-client-and-logger-enhancement](../http-client-and-logger-enhancement/requirements.md).
+**Status:** Draft requirements. Only the [DR-19 defect IDs and order](tasks.md) are finalized. Implementation is held by S1 and N1.
+**Scope:** Core-local deferred-formatting structured logging frontend, off-core flusher with bounded timestamp reordering, pre-baked child-logger context, sampling, backtrace ring, sinks, and integration with `sweet-observability` (`WideEvent`) and `sweet-debugging` (`FlightRecorder`).
+**Authority:** [Sweet Constitution](../../../sweet/.specify/memory/constitution.md); [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md); [Canonical Operation IR](../sweet-api-framework/operation-ir.md); [Request Lifecycle Performance](../sweet-api-framework/request-lifecycle-perf.md); [Sweet Memory](../sweet-memory/design.md); [Sweet Observability](../sweet-observability/requirements.md); [Sweet Debugging](../sweet-debugging/requirements.md); [historical logger requirements](../http-client-and-logger-enhancement/requirements.md) 10–15, 17, 20, 22, 24, 26–28 and the [DR-19 sequence](tasks.md) ([live ledger](design.md#12-dr-19-regression-ledger)).
 **Evidence precedence:** Sweet research and established `.kiro/specs/` contracts take precedence over generic defaults. References to Uber Zap, Quill, NanoLog, fmtlog, Pino, and Rust `tracing` are design-study anchors, not runtime dependencies or proof of Sweet performance.
 
 ---
 
 ## 1. Purpose, Scope, and Normative Language
 
-Sweet Structured Logger ("Photon v2") provides a zero-allocation, deferred-formatting structured logging pipeline for Mojo worker cores. Its implementation is a deep module: callers emit typed structured events at compile-time-registered callsites; the module owns level/interest filtering, sampling, binary staging into per-core SPSC rings, off-core chronological merging, JSON/binary encoding, secret redaction, backtrace ring capture, and sink I/O behind that seam.
+Sweet Structured Logger ("Photon v2") provides a zero-allocation, deferred-formatting structured logging pipeline for Mojo worker cores. Its implementation is a deep module: callers emit typed structured events at compile-time-registered callsites; the module owns level/interest filtering, sampling, binary staging into per-core SPSC rings, off-core merging of per-core streams, JSON/binary encoding, secret redaction, backtrace ring capture, and sink I/O behind that seam.
 
 `SHALL` states a requirement. `[design]` identifies a target, not a measured result. `[est.]` identifies an estimate with its basis. `[measured]` is reserved for a reproducible repository result that passes Constitution Principle IV. This specification authorizes no implementation while S1 or N1 is unsatisfied.
 
-This package supersedes the pre-1.2 (`LogEntry` + synchronous `LogSerializer` on the worker thread) sketches in [http-client-and-logger-enhancement](../http-client-and-logger-enhancement/design.md), while preserving every ratified requirement (Reqs 15–28) and all twelve DR-19 defect closures (`D1–D12`).
+Photon v2 stages binary records on the worker and formats NDJSON off-core. This supersedes the older worker-side NDJSON encoding in historical requirement 10.1. The allocation, ownership and output guarantees still apply. Section 4.5 preserves the original twelve defect IDs and their order.
 
 ---
 
@@ -23,7 +23,7 @@ This package supersedes the pre-1.2 (`LogEntry` + synchronous `LogSerializer` on
 - **Interest (`NEVER | SOMETIMES | ALWAYS`):** Rust `tracing`-inspired cached callsite filter state evaluated in a single relaxed atomic load (`< 1 ns` `[design]`).
 - **PrebakedContext & BoundContext:** Uber Zap-inspired pre-encoded immutable context fragments. Startup/module child loggers (`logger.with_static(...)`) intern into a bounded `.rodata`/startup `PrebakedContext` table (`static_ctx_id: UInt16`); dynamic request/entity loggers (`log.bind(...)`, `log.contextualize(...)`) carry a bounded stack/arena `BoundContext` (`<= 256 B`) spliced inline into `LogRecordFrame` so per-request `bind()` never exhausts a global slab or causes cross-thread UAF/ABA.
 - **LogRecordFrame:** Compact 8-byte-aligned binary record staged into a core-local SPSC ring containing `(flags_len: UInt32, callsite_id: UInt32, tsc_raw: UInt64, trace_id: UInt64, span_id: UInt64, static_ctx_id: UInt16, inline_ctx_len: UInt16, aux_seq: UInt32, inline_ctx_bytes..., raw_payload_bytes...)`. Zero formatting occurs on the worker core, and `@secret` fields emit **0 payload bytes** into the ring.
-- **Flusher:** Dedicated off-core background thread that drains all worker SPSC rings via a streaming `N`-way min-heap with bounded reorder grace, converts `tsc_raw` (or monotonic fallback) to monotonically non-decreasing calibrated UTC nanoseconds, encodes NDJSON, TTY dev output, or `SweetBin`, and flushes batched writes to sinks.
+- **Flusher:** Dedicated off-core background thread that drains all worker SPSC rings via a streaming `N`-way min-heap with bounded reorder grace, converts `tsc_raw` (or monotonic fallback) to calibrated UTC nanoseconds within a calibration epoch, encodes NDJSON, TTY dev output, or `SweetBin`, and flushes batched writes to sinks.
 - **BacktraceRing:** Strictly worker-private (`!Send`, `!Sync`) bounded circular byte buffer of recent `DEBUG`/`TRACE` `LogRecordFrame`s that remain unformatted and unshared across threads; when an `ERROR`/`FATAL` fires, the owning worker drains the snapshot into its own `CoreLogRing` (subject to a per-core cooldown).
 - **DropCounter:** Per-core monotonic counter tracking dropped records under backpressure, emitted as an explicit synthetic drop-summary record when ring capacity recovers.
 
@@ -43,26 +43,26 @@ This package supersedes the pre-1.2 (`LogEntry` + synchronous `LogSerializer` on
 - **Trigger:** Application or runtime code invokes `log.info(...)`, `log.error(...)`, etc.
 - **Main Success Scenario:**
   1. The frontend checks `callsite.interest` (relaxed load); if `NEVER`, returns immediately (`~0.5 ns` `[design]`).
-  2. If `SOMETIMES`, the tick-window sampler checks per-callsite `(first_N, thereafter_M)` budget using a core-local counter (zero atomics).
+  2. If `SOMETIMES`, apply the selected sampling policy (R-LOG-09). `ERROR` and `FATAL` bypass sampling.
   3. The frontend captures `tsc_raw` (invariant hardware counter or vDSO `CLOCK_MONOTONIC` fallback) and reserves `aligned_len` contiguous 8-byte-aligned bytes in the core-local SPSC ring.
-  4. The frontend copies non-secret raw primitive values (`Int64`, `Float64`, `Bool`, bounded string slices), `static_ctx_id`, and any inline `BoundContext` bytes into the ring slot (omitting `@secret` fields at zero byte cost).
+  4. After applying field masks (D7), the frontend copies permitted primitive values (`Int64`, `Float64`, `Bool`, bounded string slices), `static_ctx_id`, and any inline `BoundContext` bytes into the ring slot (omitting `@secret` fields at zero byte cost).
   5. The frontend advances the SPSC write index with release semantics.
 - **Extensions:**
-  - **1a.** Callsite is statically below `COMPTIME_MIN_LEVEL`: eliminated at compile time (0 instructions).
+  - **1a.** Callsite is statically below `COMPTIME_MIN_LEVEL`: the formatting body is eliminated at compile time. Eager arguments SHALL be pure (no side effects and no raising). Verify argument elimination separately with R5 E2 for each toolchain. Use a call-site `comptime if` or lazy thunk when evaluation must be skipped.
   - **2a.** Record is sampled out: increment core-local `sampled_out_count` and return without touching the ring.
   - **3a.** SPSC ring has insufficient space:
     - If `level < ERROR`: drop record, increment `drop_count_low`, return immediately (never block reactor).
     - If `level >= ERROR`: if configured `error_reserve_bytes` is available, stage into reserve; otherwise increment `drop_count_error` and fall back to bounded emergency stderr write only for `FATAL`.
   - **4a.** Dynamic string exceeds `max_field_bytes`: truncate cleanly at UTF-8 boundary, set `TRUNCATED` flag, never overflow ring slot.
 
-### UC-LOG-02 — Off-Core Chronological Merging and Batched Sink Flushing
+### UC-LOG-02 — Off-Core Merging and Batched Sink Flushing
 
 - **Goal Level:** User-Goal, Sea-Level
 - **Primary Actor:** Off-core `Flusher` thread
 - **Scope (System under Design):** SPSC ring consumers, TSC calibrator, k-way merger, encoders, and `LogSink`s
-- **Stakeholders & Interests:** Operators need chronologically ordered, valid NDJSON (or `SweetBin`) output; worker cores must never experience cache-line thrashing from the flusher; idle worker cores must never stall active cores; crash/shutdown must not silently lose buffered `ERROR`/`FATAL` records.
+- **Stakeholders & Interests:** Operators need valid NDJSON in per-core publication order (or `SweetBin`) output; worker cores must never experience cache-line thrashing from the flusher; idle worker cores must never stall active cores; crash/shutdown must not silently lose buffered `ERROR`/`FATAL` records.
 - **Preconditions:** One or more worker SPSC rings exist; at least one `LogSink` is configured.
-- **Minimal Guarantees:** Every drained record is decoded according to its immutable `CallsiteId` schema; `ring.read_pos` is published strictly *after* frames are formatted out of ring memory (zero consumer UAF); malformed frames cannot crash the flusher; idle cores never block k-way merge progress; emitted UTC timestamps are monotonically non-decreasing across drain windows; sink errors are isolated per sink and counted without stalling healthy sinks or worker cores; shutdown drains all committed ring bytes within `shutdown_drain_timeout_ms`.
+- **Minimal Guarantees:** Every drained record is decoded according to its immutable `CallsiteId` schema; `ring.read_pos` is published strictly *after* frames are formatted out of ring memory (zero consumer UAF); malformed frames cannot crash the flusher; idle cores never block k-way merge progress; per-core sequence is preserved through timestamp ties and clock jumps (R-LOG-06); sink errors are isolated per sink and counted without stalling healthy sinks or worker cores; shutdown drains committed bytes until the deadline and counts residual records as dropped.
 - **Success End Condition:** Merged records are formatted (with static `PrebakedContext` and inline `BoundContext` spliced verbatim), `@secret` placeholders synthesized from `.rodata` `secret_mask`, batched into a write buffer, and flushed to configured sinks.
 - **Trigger:** Flusher poll interval (`flush_interval_us`), ring high-watermark, explicit `flush()`, or process shutdown signal.
 - **Main Success Scenario:**
@@ -70,7 +70,7 @@ This package supersedes the pre-1.2 (`LogEntry` + synchronous `LogSerializer` on
   2. The flusher merges eligible head frames (`tsc_raw <= safe_tsc`, or all frames during `Draining`) across cores using a streaming `N`-element min-heap (one head cursor per active core).
   3. For each popped frame, the flusher resolves `CallsiteId` from `.rodata`, splices `PrebakedContext` / inline `BoundContext`, formats primitives using SIMD integer/float/JSON-escape routines (replacing invalid UTF-8 sequences with `U+FFFD`), emits `"[REDACTED]"` for every bit set in `secret_mask`, and advances the core's local consumed offset.
   4. Once a batch is formatted into the sink buffer, the flusher release-stores `ring.read_pos` once per touched core, and emits a synthetic `log.dropped` warning record if `DropCounter` increased since the last emission.
-  5. The flusher writes the assembled batch (up to `batch_bytes`, e.g. 64 KiB) to each configured sink using a single `write` / `writev` syscall.
+  5. The flusher batches stream writes (up to `batch_bytes`, e.g. 64 KiB) using `write` / `writev`. UDP applies the per-line D5 limit before sending.
 - **Extensions:**
   - **5a.** A sink returns `EAGAIN`/`ENOSPC`/network error: retry up to sink policy or drop per sink backpressure policy, increment `sink_error_count`, and continue draining other sinks.
   - **5b.** Graceful shutdown (`SIGTERM`/`SIGINT`): workers stop accepting new requests, commit final records, and flusher drains until all rings are empty or `shutdown_drain_timeout_ms` expires.
@@ -131,35 +131,39 @@ This package supersedes the pre-1.2 (`LogEntry` + synchronous `LogSerializer` on
 
 ## 4. Functional & Performance Requirements
 
-### 4.1 Hot-Path Performance & Zero-Allocation (Reqs 15, 22, 23, 27)
+### 4.1 Hot-Path Performance & Zero-Allocation (historical Reqs 10, 12, 17, 26)
 1. **R-LOG-01 (Deferred Formatting):** Worker cores SHALL NOT perform JSON escaping, integer-to-ASCII conversion, timestamp formatting, or sink I/O on the hot path.
 2. **R-LOG-02 (Zero Heap Allocation):** Steady-state logging on a worker core SHALL perform **0 heap allocations** (`[design]` target: `< 20 ns` p50, `< 50 ns` p99 per accepted log event; `< 1 ns` per disabled callsite).
 3. **R-LOG-03 (Two-Tier Pre-Baked Child Context — Zap Pattern Without Slab Exhaustion):** Static startup child loggers (`logger.with_static(k=v, ...)`) SHALL intern pre-encoded fragments into a fixed startup `PrebakedContext` table (`static_ctx_id: UInt16`). Dynamic request/entity child loggers (`log.bind(k=v, ...)`) and `log.contextualize(...)` SHALL pre-encode into a bounded stack/arena `BoundContext` (`<= 256 B`) spliced inline into `LogRecordFrame`, requiring zero global slab allocations, zero cross-thread reference counting, and zero UAF risk.
 4. **R-LOG-04 (Compile-Time Callsite Registration — Quill/NanoLog/tracing Pattern):** Static format strings, field keys, field types (`<= 64` fields enforced at compile time), source locations, and 64-bit `@secret` masks SHALL be interned at compile time into `.rodata` descriptors indexed by `CallsiteId`.
 
-### 4.2 Concurrency, Ordering, and Backpressure (Reqs 16, 17, 25, 26)
+### 4.2 Concurrency, Ordering, and Backpressure (historical Reqs 11, 20, 22)
 5. **R-LOG-05 (Per-Core 8-Byte-Aligned SPSC Rings):** Each worker core SHALL own an isolated, cache-line-padded (64 B) power-of-2 SPSC ring buffer maintaining 8-byte cursor alignment (`write_pos % 8 == 0`, `read_pos % 8 == 0`). No mutex, no MPSC contention, and no cross-core atomic CAS SHALL exist on the worker hot path.
-6. **R-LOG-06 (Invariant-Checked TSC Calibration & Non-Stalling Monotonic Merge):** At startup, the runtime SHALL verify hardware counter invariance (`InvariantTSC` on `x86_64` / `cntvct_el0` on `aarch64`) and fall back automatically to vDSO `CLOCK_MONOTONIC` if absent or skewed across sockets. The `Flusher` SHALL derive frequency slope from `CLOCK_MONOTONIC` (immune to NTP backward steps), anchor wall-clock UTC offset from `CLOCK_REALTIME` (re-anchoring on `> 1 s` VM live-migration jumps), merge across cores using a non-stalling `reorder_grace_tsc` horizon so idle cores never block output, and enforce a monotonic floor (`utc_ns >= last_emitted_utc_ns`) across drain windows.
+   - **Rollout gate (R5 E3).** Start with the bounded worker-local reference path. Permit the cross-core flusher only after E3 establishes ordered publication, exact loss accounting, safe wrap, shutdown and steady-state throughput under contention against that reference. Record the build, core topology and load. Missing evidence blocks promotion of the SPSC path. Never expose a core-local queue to a second thread as a fallback.
+6. **R-LOG-06 (Per-Core Order and Shared Clock):** Follow [Observability's ordering contract](../sweet-observability/design.md#cross-core-ordering-and-unified-clock-calibration). Each core SHALL refresh `cached_timestamp_ms` from `CLOCK_REALTIME_COARSE` once per event-loop tick. Through merge and sink dispatch the flusher SHALL retain per-core publication order identified by `(core_id, seq)`. A format that omits this identity cannot promise offline reconstruction. See [the format decision](design.md#7-draft-sweetbin-v2-container-format). Cross-core timestamps give no sub-millisecond ordering guarantee. Workers SHALL use an invariant, synchronized counter or vDSO `CLOCK_MONOTONIC` fallback without a per-record clock syscall. The `Flusher` SHALL maintain the shared `ClockCalibration` table using a monotonic slope and realtime UTC offset. Its bounded `reorder_grace_tsc` horizon SHALL never stall on idle cores. The UTC display floor applies only within the calibration epoch and grace bound. Only a calibration re-anchor resets the floor and emits `clock_jump_ns`. Delayed records and replay preserve capture times without changing the clock (design §4, step 2).
 7. **R-LOG-07 (Bounded Backpressure & Explicit Drop Accounting):** SPSC rings SHALL have fixed bounded capacity (`INV-M8`), enforcing `max_record_bytes <= (ring_bytes_per_core - error_reserve_bytes) / 4` at `AppPlan.freeze()`. Overflow SHALL NEVER block the worker reactor; dropped counts SHALL be tracked per core and surfaced via synthetic `log.dropped` records and `CoreMetrics`.
-8. **R-LOG-08 (Graceful & Crash-Safe Drain):** Normal shutdown SHALL drain all committed ring records within `shutdown_drain_timeout_ms`. Emergency `FATAL` / signal handlers SHALL validate ring commit sequence numbers and flush recent `BacktraceRing` + `FlightRecorder` metadata using async-signal-safe `write(2)` under a one-shot `crash_latch`.
+   - After field-level truncation and redaction, check the complete frame including its header, context and padding. On arithmetic overflow or size above `max_record_bytes`, drop the record once with reason `frame_too_large` before reserving space. Leave the write cursor unchanged. The later UDP datagram cap has a separate counter.
+8. **R-LOG-08 (Graceful & Crash-Safe Drain):** A process-lifetime guard SHALL drain committed records at shutdown until empty or `shutdown_drain_timeout_ms` expires and count any remainder as dropped. Ring release transfers responsibility to the flusher. Shutdown SHALL include formatted batches, compressed chunks and partial sink writes. Report incomplete deliveries by sink separately from records lost before dispatch. Parent and child `flush()` SHALL share one pipeline and be best-effort and non-raising. Emergency `FATAL` / signal handlers SHALL validate ring commit sequence numbers and flush recent `BacktraceRing` + `FlightRecorder` metadata using async-signal-safe `write(2)` under a one-shot `crash_latch`.
 
-### 4.3 Sampling, Filtering, and Redaction (Reqs 18, 20, 21)
-9. **R-LOG-09 (Zap Tick-Window Sampler):** The logger SHALL support a core-local, lock-free tick-window sampler (`first_N` per `tick_ms`, then `1` of every `thereafter_M` per `(CallsiteId, level)`), ensuring bursty errors cannot flood sinks while guaranteeing first-occurrence visibility.
+### 4.3 Sampling, Filtering, and Redaction (historical Reqs 13, 15)
+9. **R-LOG-09 (Sampling):** The logger SHALL support a core-local, lock-free tick-window sampler (`first_N` per `tick_ms`, then `1` of every `thereafter_M` per `(CallsiteId, level)`), as well as deterministic and random rate sampling (D8). Sampled records SHALL include `sample_rate` and `sampled=true`. Every policy SHALL pass `ERROR` and `FATAL` regardless of rate. R-LOG-07 still governs ring overflow.
 10. **R-LOG-10 (Dynamic Level & Interest Reload):** Runtime log-level updates SHALL update `Callsite.interest` atomically without restarting the server or taking locks on worker cores, defaulting dynamically elevated `DEBUG`/`TRACE` rules to `SOMETIMES` (sampled) unless `unbounded=True` is explicitly requested.
 11. **R-LOG-11 (Producer-Side Zero-Byte `@secret` Omission):** Any field marked `@secret` in `CanonicalOpIR`, wrapped in `SecretBytes`, or flagged in `CallsiteDescriptor.secret_mask` SHALL emit **0 raw payload bytes** on the worker core (never entering `CoreLogRing`, `BacktraceRing`, `PrebakedContext`, `BoundContext`, crash dumps, or core files) and SHALL render as `"[REDACTED]"` across TTY, NDJSON, and `SweetBin` sinks.
 
-### 4.4 Sinks, Formats, and Ecosystem Integration (Reqs 19, 24, 28)
+### 4.4 Sinks, Formats, and Ecosystem Integration (historical Reqs 14, 24, 27, 28)
 12. **R-LOG-12 (Pluggable Sinks):** The `Flusher` SHALL support `StdoutSink`, hardened `RotatingFileSink` (size/time rotation + bounded file count), and `NetworkSink` (via Sweet's nonblocking reactor / bounded buffer, never blocking the flusher's local sinks).
 13. **R-LOG-13 (Dual Wire Formats with Self-Contained Binary Segments):** The `Flusher` SHALL support:
-    - **NDJSON** (default for non-TTY / production compatibility, SIMD-escaped per RFC 8259 with `U+2028`/`U+2029` escaped and invalid UTF-8 replaced by `\ufffd`), and
+    - **NDJSON** (default for non-TTY / production compatibility, `schema_version` first per Observability T11, SIMD-escaped per RFC 8259 with `U+2028`/`U+2029` escaped and invalid UTF-8 replaced by `\ufffd`), and
     - **`SweetBin` v2** (compact binary framed log with mandatory per-chunk header+payload CRC32C and embedded `SWBN` + `CallsiteDict` + `PrebakedContextDict` preamble written at the start of every rotated file and reconnected stream).
+    - The [v3 ordering extension](design.md#7-draft-sweetbin-v2-container-format) is required only for offline per-core sequence recovery. V2 alone never advertises this capability.
 14. **R-LOG-14 (`WideEvent` & `FlightRecorder` Coexistence):** Per [sweet-observability](../sweet-observability/requirements.md), request-level telemetry SHALL prefer one canonical `WideEvent` per request over chatty per-step logs. `sweet-logger` SHALL automatically attach `trace_id`, `span_id`, and `op_id` from `RequestContext` when invoked inside a request, and share the `Flusher` I/O thread with `WideEvent` emission.
 
 ### 4.5 DR-19 Defect Closures (`D1–D12`)
-All twelve defects identified in the prior review (`D1–D12` in `http-client-and-logger-enhancement/tasks.md`) SHALL be closed by construction:
-- **`D4/D5` (Memory safety & SPSC ordering):** Acquire/release fences on SPSC head/tail, `read_pos` published strictly after formatting out of ring memory, 64 B cache-line padding, collision-free `flags_len` `SKIP_TO_ZERO` wraparound, and worker-private `BacktraceRing` ownership.
-- **`D1–D3`, `D9–D12` (Correctness & escaping):** RFC 8259 compliant JSON string escaping (control chars `0x00..0x1F`, `"`, `\`, `U+2028`/`U+2029`, invalid UTF-8 `\ufffd` replacement), bounded truncation without splitting multi-byte UTF-8, producer-side `@secret` omission, monotonic drop accounting, and deterministic shutdown drain.
-- **`D6–D8` (Sink resilience & rotation):** Symlink-safe `openat`/`renameat` atomic file rotation (`0600`), bounded disk retention, incremental non-stalling compression, and isolated sink failure handling.
+The IDs follow the [R5 §3.1.3 ledger](../../../docs/research/05-observability.md), which records their origin. [Design §12](design.md#12-dr-19-regression-ledger) is the live ledger: it defines each defect and gives one regression test per defect. Execute [the three waves](tasks.md) only after the implementation gates clear. Photon safeguards `P1–P12` and hardening cases `H1–H6` remain separate.
+
+- **Wave 1 — sinks.** `D4` SHALL use a persistent append fd without re-reading or rewriting prior bytes. `D5` SHALL keep one UDP socket per sink, close it at teardown, and send at most 2048 bytes per datagram. Drop and count oversized encoded lines whole.
+- **Wave 2 — pipeline.** `D1` SHALL stage directly into preallocated storage without constructing a `LogEntry`, `Dict` or intermediate string. `D2` SHALL publish through a bounded SPSC ring per producer. `D3` SHALL run a dedicated off-core flusher in multi-core mode. `D9` SHALL use the shared clock in R-LOG-06. `D11` SHALL support TRACE, DEBUG, INFO, WARN, ERROR and FATAL. `D12` SHALL resolve each event's source file and line via its callsite. `D10` SHALL restrict the memory-accounting sink to tests. Production sinks SHALL retain no entry history.
+- **Wave 3 — rotation, masking and sampling.** `D6` SHALL rename and reopen at a complete record boundary without truncating in place. `D7` SHALL honor `preserve_suffix` for fields eligible for partial masking. Omission under R-LOG-11 or the credential denylist always takes precedence, including over a custom serializer. `D8` SHALL use a stable hash of `(CallsiteId, level, core_id, attempt_seq)` for deterministic rate sampling and the per-core CSPRNG for random sampling.
 
 ### 4.6 Loguru-Inspired Developer Experience (DX) & Agent Experience (AX) (R-LOG-15..20)
 To match **Loguru 0.7.3**'s zero-friction ergonomics without adding a single nanosecond or allocation to the Photon v2 worker hot path:
@@ -175,3 +179,29 @@ To match **Loguru 0.7.3**'s zero-friction ergonomics without adding a single nan
 22. **R-LOG-22 (`RotatingFileSink` Symlink, TOCTOU & Permission Hardening):** `RotatingFileSink` SHALL pin its target directory via `open(..., O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)` (creating missing leaf directories with `0700`), execute all file opens, rotations, and deletions via `openat`/`renameat`/`unlinkat` with `O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC` and mode `0600` (overriding permissive `umask`), and verify `S_ISREG(st.st_mode) && st.st_nlink == 1` via `fstat` before writing.
 23. **R-LOG-23 (`SweetBin` Total Deserialization & Bounds Safety):** Offline readers (`sweet analyze`, `sweet replay`) SHALL treat `.swbn` inputs as untrusted bytes: every chunk SHALL validate 64-bit checked length bounds (`payload_len <= max_chunk_bytes`, default `1 MiB`), verify mandatory CRC32C over `[chunk_type..payload_end)` before decoding, enforce strict forward progress (`aligned >= 40 && pos + aligned <= payload_len`), validate `callsite_id` and `static_ctx_id` against bounded dictionary tables (`MAX_CALLSITES = 65,536`, `MAX_LOG_FIELDS = 64`), and surface corrupt/truncated chunks as typed diagnostics with zero panics and zero unbounded allocations.
 24. **R-LOG-24 (Signal-Handler Re-Fault & Concurrency Immunity):** The crash emergency handler (`UC-LOG-05`) SHALL execute on `sigaltstack` with `SA_RESETHAND`, serialize entry via an atomic `crash_latch`, verify per-frame commit tags and `.rodata` index bounds before dereferencing, cap loop iterations to fixed ring capacity, handle `EINTR`/short `write(2)` without blocking indefinitely on `O_NONBLOCK` descriptors, and re-raise default signal disposition so kernel core dumps remain accurate.
+
+## Architectural review
+
+### Producer and flusher (R-LOG-04–R-LOG-11, R-LOG-16)
+
+- **Identity** — A registered callsite survives interest changes. Committed records retain producer order per core.
+- **Authority** — Read current interest before encoding and omit secrets before publication. The flusher reads committed records only.
+- **Ownership** — Each worker writes its ring. The flusher consumes self-contained records after publication.
+- **Lifetime** — Lexical context can end after encoding. Reuse bytes only after consumption or independent copy. Resolve pending records under the shutdown budget before destroying rings.
+- **Evidence (hypothetical counterexample)** — A delayed flush after scope exit prints a later request's bound field.
+
+### File rotation (R-LOG-19, R-LOG-22, D6)
+
+- **Identity** — A sealed segment remains distinct from the new active file even when the active pathname repeats.
+- **Authority** — Use the pinned directory and validate each reopen before accepting writes.
+- **Ownership** — The sink owns the active file and hands sealed segments to background processing.
+- **Lifetime** — Rotate at a complete record boundary. Release a sealed segment only when delayed readers and compression have finished and retention allows removal.
+- **Evidence (hypothetical counterexample)** — Rotation during a slow compression job causes the archive to contain records from the replacement file.
+
+### DR-19 sink resources (D4, D5)
+
+- **Identity** — A file sink identifies its current append target. Each UDP sink has one socket across messages. See the [live ledger](design.md#12-dr-19-regression-ledger) and [fix sequence](tasks.md).
+- **Authority** — R-LOG-22 governs safe file opens. D5 permits one complete encoded line of at most 2048 bytes per datagram. Drop and count larger lines.
+- **Ownership** — The file sink owns its persistent append descriptor. The UDP sink owns its socket across failed sends and accounts for its teardown.
+- **Lifetime** — A failed open publishes no usable descriptor. Finish pending uses before closing a successfully acquired descriptor exactly once on replacement or teardown.
+- **Evidence (hypothetical)** — Append twice to a seeded file without rotation and inject a short write. A reread or lost prefix would violate D4. A socket count that grows across failed sends would violate D5.

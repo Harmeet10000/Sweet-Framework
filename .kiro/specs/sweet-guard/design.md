@@ -1,8 +1,10 @@
 # Design: Sweet Guard (Rate Limiting, Security Perimeter & Idempotency)
 
+[Architectural review](requirements.md#architectural-review)
+
 **Status:** Normative architecture target; implementation is held by S1 and N1.
-**Toolchain target:** Mojo `>=1.2.0,<1.3.0`.
-**Authority:** Sweet Constitution v3.2.0, [Canonical Operation IR](../sweet-api-framework/operation-ir.md), [Sweet Memory](../sweet-memory/design.md), [Sweet Auth](../sweet-auth/design.md), [Sweet Scheduler](../sweet-scheduler/design.md), [Sweet Resilience](../sweet-resilience/design.md), and [requirements](requirements.md).
+**Toolchain target:** Mojo `>=1.3.0,<1.4.0`.
+**Authority:** Sweet Constitution, [Canonical Operation IR](../sweet-api-framework/operation-ir.md), [Sweet Memory](../sweet-memory/design.md), [Sweet Auth](../sweet-auth/design.md), [Sweet Scheduler](../sweet-scheduler/design.md), [Sweet Resilience](../sweet-resilience/design.md), and [requirements](requirements.md).
 
 ---
 
@@ -48,8 +50,8 @@ Sweet Guard packs **one complete associative set into a single `64 B` CPU cache 
 
 | Table Variant | Size / Align | Exact `64 B` Cache-Line Layout | Concurrency & Cost |
 |---|---:|---|---|
-| `CoreLocalBucket` (`CoreLocalDivided` & L1 Reject-Cache) | `64 B` / `64 B` | `slots: InlineArray[RateLimitEntry, 4]` (`4 × 16 B`: `key_hash: UInt64`, `tat_ns: UInt64`) | Core-private (`0` atomics, `~8 ns`) |
-| `NodeExactBucket` (`NodeExact` shared process slab) | `64 B` / `64 B` | `lock_seq: Atomic[UInt64]` (`8`), `floor_tat_ns: UInt64` (`8`), `slots: InlineArray[RateLimitEntry, 3]` (`3 × 16 B = 48`) | 64-bit spin-free bucket lock (`~18 ns` uncontended; `0` `cmpxchg16b` dependency) |
+| `CoreLocalBucket` (`CoreLocalDivided` & L1 Reject-Cache) | `64 B` / `64 B` | `slots: Array[RateLimitEntry, 4]` (`4 × 16 B`: `key_hash: UInt64`, `tat_ns: UInt64`) | Core-private (`0` atomics, `~8 ns`) |
+| `NodeExactBucket` (`NodeExact` shared process slab) | `64 B` / `64 B` | `lock_seq: Atomic[UInt64]` (`8`), `floor_tat_ns: UInt64` (`8`), `slots: Array[RateLimitEntry, 3]` (`3 × 16 B = 48`) | 64-bit spin-free bucket lock (`~18 ns` uncontended; `0` `cmpxchg16b` dependency) |
 
 - **Key Hashing:** `key_hash = max(1, SipHash13(boot_csprng_seed, canonical_key_bytes))` (`0` is reserved exclusively as the empty-slot sentinel; `bucket_idx = key_hash & (num_buckets - 1)`, default `16,384` buckets = `1 MiB` pre-faulted slab).
 - **Overflow-Safe Monotonic GCRA Step (`CLOCK_MONOTONIC` only):**
@@ -98,31 +100,60 @@ State-changing routes (`POST`/`PUT`/`PATCH`/`DELETE`) **and** credentialed WebSo
 
 ---
 
-## 4. Principal-Scoped `Idempotency-Key` FSM & Zero-`VACUUM` Storage
+## 4. Principal-scoped `Idempotency-Key` state machine and retention
 
 ### 4.1 Formal Fenced Idempotency State Machine
-Scoped composite key: `(principal_scope_hash, op_id, idempotency_key)` where `principal_scope_hash = BLAKE2b-256(tenant_id || 0x00 || issuer_id || 0x00 || auth_scheme || 0x00 || subject_id_or_api_key_id)` and `request_hash = BLAKE2b-256(method || 0x00 || raw_path_and_query || 0x00 || content_type || 0x00 || raw_body)`, guarded by a monotonic `lease_epoch: UInt64` fencing token:
+Scoped composite key: `(principal_scope_hash, op_id, idempotency_key)` where `principal_scope_hash = BLAKE2b-256(TenantScope(claim, tenant_id, issuer_id, auth_scheme, subject_id_or_api_key_id))` and `request_hash = BLAKE2b-256(method || 0x00 || raw_path_and_query || 0x00 || content_type || 0x00 || raw_body)`, guarded by a monotonic `lease_epoch: UInt64` fencing token. Use [TEN-02 framing](../sweet-tenancy/design.md#tenantscope) and compare stored canonical scope before disclosure. Reject embedded NUL in the non-body fingerprint inputs. Treat the final raw body as opaque. Public IP scopes use a distinct namespace. Compare the stored request hash before matching any live state. Every transition below uses the full scoped key. An expired lease and an expired, reconciled result have different meanings.
 
 | Stored State | Incoming Condition | Transition / Wire Action |
 |---|---|---|
-| `Absent` or `Expired` (`now >= expires_at`) | Valid key (`1..255` visible ASCII) | Atomically insert `InProgress(request_hash, lease_epoch = ++epoch, locked_until = now + lease_ttl)`; execute handler |
+| `Absent` or safely retired terminal result after retention | Valid key (`1..255` visible ASCII) | Atomically insert `InProgress(request_hash, lease_epoch = ++epoch, locked_until = now + lease_ttl)`; execute handler |
 | `InProgress` (`now < locked_until`) | `stored.request_hash == incoming.request_hash` | Return `409 Conflict` (`IdempotencyInProgress`) + `Retry-After: 1` |
-| `InProgress`, `Indeterminate`, or `Completed` (`now < expires_at`) | `stored.request_hash != incoming.request_hash` | Return `422 Unprocessable Entity` (`IdempotencyKeyMismatch`) |
-| `InProgress` (`lease_epoch` matches) | Handler returns `2xx` or deterministic `4xx` (`<= max_cached_response_bytes`) | Strip `Set-Cookie`, `WWW-Authenticate`, and `@secret` headers; fenced `UPDATE ... SET state='Completed', authz_version=$v WHERE key=$1 AND lease_epoch=$2` (stale zombie `lease_epoch` rejected!) |
-| `InProgress` (`lease_epoch` matches) | Uncommitted same-DB-Tx failure or pre-effect `429`/`5xx`/`Abort` (`external_bytes_sent == 0`) | `OUT-6` infallible `defer_hook` releases claim (`WHERE lease_epoch=$2`) so immediate retry succeeds |
-| `InProgress` (`lease_epoch` matches or `now >= locked_until`) | Ambiguous external side effect (`5xx`/`Abort` after `external_bytes_sent > 0`, or worker crash on non-same-DB-Tx op) | Transition to **`Indeterminate`** and fail closed `409/503 IndeterminateState` (NEVER auto-releasing to permit a duplicate charge); same-DB-Tx expired leases (uncommitted Tx rolled back) atomically increment `lease_epoch` on steal |
-| `Completed` (`now < expires_at`) | `stored.request_hash == incoming.request_hash` AND current `AuthzContract` / `authz_version` still authorizes principal | Replay stored status, safe headers + `Idempotency-Replayed: true`, and exact body bytes (`0` handler execution; `403` if authorization was revoked since original execution) |
+| Any retained claim | `stored.request_hash != incoming.request_hash` | Return `422 Unprocessable Entity` (`IdempotencyKeyMismatch`) |
+| `InProgress` (`lease_epoch` matches) | Handler returns `2xx` or deterministic `4xx` (`<= max_cached_response_bytes`) | Strip `Set-Cookie`, `WWW-Authenticate`, and `@secret` headers; fenced `UPDATE ... SET state='Completed', authz_version=$v WHERE scoped_key=$1 AND lease_epoch=$2 AND state='InProgress'` (stale zombie `lease_epoch` rejected!) |
+| `InProgress` (current lease) | Confirmed pre-effect failure or confirmed rollback with no external effect | Release the fenced claim via `OUT-6`. Fail closed if release cannot be confirmed. |
+| `InProgress` (expired lease) | Confirmed same-transaction rollback and no escaped effect | Atomically advance the epoch before takeover. A stale completion must roll back its entire transaction. |
+| `InProgress` | Effect may have escaped, including a lost external reply or an uncacheable result after execution | Fence the transition to `Indeterminate`. No automatic release. |
+| `Indeterminate` | Matching retry, even after the lease or nominal retention deadline | Return `409/503 IndeterminateState`. Require authoritative reconciliation before permitting any new execution. |
+| `Completed` (`now < expires_at`) | `stored.request_hash == incoming.request_hash` AND current `AuthzContract` allows and AUTH-19 matches stored scope and revision | Replay stored status, safe headers + `Idempotency-Replayed: true`, and exact body bytes (`0` handler execution; `403` if authorization was revoked since original execution) |
 
-### 4.2 Storage Backends: Same-Tx Atomic Commit & Zero-`VACUUM` Partition Reaper
-- **Same-Transaction Gold Path (`mojo-orm` PostgreSQL):** When an operation mutates PostgreSQL via `mojo-orm`, finalizing `sweet_idempotency_keys` to `Completed` executes inside the **same SQL transaction** as the domain write—making partial-commit crash windows mathematically impossible.
-- **O(1) Partition Drop (Eliminating PostgreSQL `VACUUM` Bloat):** High-throughput `DELETE WHERE expires_at < now()` creates massive dead-tuple and WAL amplification. `sweet_idempotency_keys` is range-partitioned by time window (hourly/daily); `sweet-scheduler` creates upcoming partitions ahead of time and reaps expired partitions via **`DROP TABLE`** in O(1) metadata time with zero `VACUUM` load.
-- **Single-Node Core Slab (`INV-M8`):** Fixed-capacity pre-faulted response slab ring + 4-way hash index (`max_cached_response_bytes` default `64 KiB`, `0` heap allocs, lazy overwrite of `expires_at_ns <= now_ns`).
+A local caller timeout leaves the remote claim intact. For a payment, a retry
+while processing returns the in-progress conflict. A lost reply after commit
+permits an authorized replay of the saved result. An unknown provider outcome
+blocks a second execution. Neither switching workers nor changing the body
+creates a fresh claim. See [RES-05](../sweet-resilience/requirements.md).
+
+### 4.2 Storage backends and retention
+- **Same-Transaction Gold Path (`mojo-orm` PostgreSQL):** When an operation mutates PostgreSQL via `mojo-orm`, finalizing `sweet_idempotency_keys` to `Completed` executes inside the **same SQL transaction** as the domain write. If the fenced update affects zero rows, abort the transaction.
+- **Partition retention.** Enforce one claim per scoped key across time partitions. Keep an authoritative claim index independent of the response partitions. Drop a partition only when every contained result is eligible for retirement and no live or unresolved claim depends on it. A new partition must never admit a second execution for an existing key.
+- **Single-node response cache.** A fixed-capacity slab can accelerate reads but cannot enforce a durable or multi-worker contract by itself. On eviction consult the authoritative ledger. Reject new work if claim capacity is exhausted. Never evict a live or unresolved claim to make space.
 
 ---
 
+### 4.3 Durable handoff and disclosure
+
+Persist the AUTH-19 scope alongside the completed result, outside the unique
+key. If a changed revision prevents replay, deny disclosure and retain the
+claim. Never reinterpret a cache miss as permission to execute. Fence migration
+from delimiter-based scope hashes while writers are stopped. Reindex retained
+claims from verified original fields or keep affected scopes blocked until
+authoritative reconciliation. A missing legacy mapping cannot prove absence.
+
+Within the domain transaction bind each distinct emitted intent to one durable
+event ID and persist its outbox row. Relay retries preserve the ID. Apply TEN-02
+framing to each contract's ordered fields. OBX-04 uses (source, event_id,
+tenant_id, consumer) with event_id from envelope.id. WH-03 uses (provider,
+tenant_scope, event_id) after signature verification. WH-05 adds consumer_id
+for per-consumer effects. Attempt IDs, lease epochs and timestamps must never
+split these keys. Compare authenticated payload fingerprints on duplicates.
+Retain dedupe evidence through the latest allowed retry, redelivery and manual
+replay, including clock uncertainty. For unbounded replay retain durable
+tombstones or reject replay beyond the proven window. Expiry never settles
+an unresolved effect.
+
 ## 5. Companion Perimeter Batteries (`sweet-health` & `sweet-openapi`)
 
-- **Zero-I/O `sweet-health` (`/healthz`, `/readyz`):** Serves static `.rodata` slices in `< 50 ns` by reading an atomic `provider_ready_mask: Atomic[UInt64]` (maintained asynchronously by `sweet-scheduler` background checks) and `sigterm_draining: Atomic[Bool]`. External probe storms never trigger synchronous DB/Redis queries.
+- **Zero-I/O `sweet-health` (`/healthz`, `/readyz`):** Serves static `.rodata` slices in `< 50 ns` by reading an atomic `provider_ready_mask: Atomic[UInt64]` (maintained asynchronously by `sweet-scheduler` background checks) and `sigterm_draining: Atomic[Bool]`. Publish not-ready before closing ordinary admission on drain or required dependency failure. Use the same lifecycle generation for both decisions. Expired or unknown required state fails closed. Drain dominates concurrent recovery. Keep liveness independent of dependency availability.
 - **Internal-By-Default `/metrics` & `sweet-openapi` (`/_sweet/openapi.json`, Scalar/Swagger UI):** Generated directly from `CanonicalOpIR` `SchemaNode` + `sweet-auth` `securitySchemes` with zero schema drift. In `EnvMode.Prod`, both bind exclusively to a dedicated admin listener or require `InternalNetworkOnly` CIDR + optional `Bearer` token (`AppPlan.freeze()` rejects unguarded public exposure unless `allow_public_metrics=True` / `allow_public_openapi=True` is explicitly set).
 
 ---
@@ -139,3 +170,10 @@ Scoped composite key: `(principal_scope_hash, op_id, idempotency_key)` where `pr
 - **`INV-GRD-8` (Fenced, Authz-Revalidated, Secret-Clean Idempotency):** `Idempotency-Key` claims bind `(tenant_id, issuer_id, auth_scheme, subject_id_or_api_key_id, op_id, key)` and full `(method, path_query, content_type, body)` `BLAKE2b-256` hashes *after* Auth/CSRF/GCRA/validation, fence `Completed` commits via `lease_epoch`, transition ambiguous external outcomes to `Indeterminate` (never blindly releasing), re-validate `AuthzContract` / `authz_version` on replay, and strip `Set-Cookie`/`@secret` headers.
 - **`INV-GRD-9` (Zero-I/O Probes & Internal-Default Admin Surfaces):** `/healthz` and `/readyz` perform zero per-request I/O; `/metrics` and `/_sweet/openapi*` fail `AppPlan.freeze()` if publicly exposed in `EnvMode.Prod` without explicit opt-in.
 - **`INV-GRD-10` (Zero Raw Secret Telemetry):** `WideEvent` and `sweet_guard_*` metrics record structured rule IDs and bounded enums while never logging raw `Idempotency-Key`, `Cookie`, or `Authorization` values.
+
+## 7. Draft integration boundaries and acceptance cases
+
+- Webhook protocol owns signed bytes and wire headers. Auth owns secret lifecycle and verification policy. Guard enforces bounded ingress and authentication before inbox claims. Rotate keys without changing event identity. Reject invalid signatures without allocating claims.
+- For exposed agent operations, filter discovery by client authority and enforce again at invocation. Require audience-bound credentials without downstream bearer passthrough. Treat annotations, session IDs, model text, schemas and injection detectors as untrusted for permission. Check tenant, resource, destination, operation limits and budgets. Fail closed on undeclared effects. Require renewed approval if meaningful arguments, target or expiry invalidate the original binding. A read-only path cannot dispatch effects. Return evidence distinguishing completed, rejected, pending and unknown. Never retry a denial via fallback or replay an unresolved effect. No MCP server is implied.
+- Exercise duplicate delivery after lost commit replies, changed payload under one ID, stale completion after takeover and delayed replay across partition retirement. Require one local commit per consumer and no new provider attempt on an unresolved outcome. Revoke access before replay and inspect actual response bytes.
+- Race stale provider success with drain, probe floods and dependency failure. Assert readiness publication order and zero probe-triggered provider calls.

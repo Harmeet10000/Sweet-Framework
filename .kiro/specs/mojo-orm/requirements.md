@@ -9,7 +9,7 @@ opening a session, including through connection strings.
 
 ## Introduction
 
-This document specifies the functional and non-functional requirements for a high-performance Object-Relational Mapper (ORM) for Mojo 1.2.0+, designed to integrate with the Sweet web framework. **Amended:** 03-orm-deep-dive A7 / DR-15 (Mojo 1.2.0+ toolchain basis; vocabulary discipline per constitution Principle I). The ORM follows a SQLAlchemy-inspired architecture with a low-level Core layer and high-level ORM layer, leveraging Mojo's systems programming capabilities for zero-allocation query generation, SIMD-accelerated wire parsing, and compile-time type safety.
+This document specifies the functional and non-functional requirements for a high-performance Object-Relational Mapper (ORM) for Mojo `>=1.3.0,<1.4.0`, designed to integrate with the Sweet web framework. **Amended:** 03-orm-deep-dive A7 / DR-15 (vocabulary discipline per constitution Principle I). The ORM follows a SQLAlchemy-inspired architecture with a low-level Core layer and high-level ORM layer, leveraging Mojo's systems programming capabilities for zero-allocation query generation, SIMD-accelerated wire parsing, and compile-time type safety.
 
 The ORM targets C10K-C1M concurrent operations through lock-free connection pooling, arena memory allocation, and binary protocol optimization, while maintaining developer ergonomics through compile-time query safety, automatic migration generation, and explicit state tracking.
 
@@ -99,8 +99,8 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 3. THE Migration_Engine SHALL detect added columns, dropped columns, renamed columns, and column type changes
 4. THE Migration_Engine SHALL detect added indexes, dropped indexes, and index definition changes
 5. THE Migration_Engine SHALL detect added foreign keys, dropped foreign keys, and constraint changes
-6. THE Migration_Engine SHALL generate DDL statements ordered by dependency using topological sorting
-7. WHEN a circular foreign key dependency exists, THE Migration_Engine SHALL use deferred constraints
+6. THE Migration_Engine SHALL order individual DDL operations by prerequisite, preserving every change exactly once even when several target one table. Resolve references against the live schema and the planned changes. A missing prerequisite SHALL fail planning before SQL emission.
+7. WHEN foreign keys form a creation cycle, THE Migration_Engine SHALL create the tables and referenced keys before installing the cyclic constraints per Requirement 17. Reject an unsupported plan before execution.
 8. THE Migration_Engine SHALL generate reversible DOWN migrations for each UP migration
 9. THE Migration_Engine SHALL support PostgreSQL, MySQL, and SQLite dialects
 10. THE Migration_Engine SHALL store applied migration history in a schema_migrations table
@@ -206,9 +206,13 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 4. THE Query_Engine SHALL validate INSERT statements include the correct tenant_id
 5. WHEN a query manually specifies a different tenant_id, THE Query_Engine SHALL raise an error
 6. THE Session SHALL prevent raw SQL execution in multi-tenant mode unless explicitly allowed
-7. WHEN multi-tenant mode is enabled, THE Session SHALL open each transaction with `SELECT set_config('app.tenant_id', $1, true)` (transaction-local), SHALL require connections to authenticate as a **non-owner role** (so RLS is DB-enforced), and SHALL verify at connect time that RLS policies exist on tenant tables (warn if absent) — defense-in-depth layer 1
+7. WHEN multi-tenant mode is enabled, THE Session SHALL open each transaction with `SELECT set_config('app.tenant_id', $1, true)` (transaction-local), SHALL require connections to authenticate as a **non-owner role** (so RLS is DB-enforced), and SHALL verify at connect time that RLS policies exist on tenant tables (deny startup and checkout if missing or unverifiable) — defense-in-depth layer 1
 8. THE connection pool SHALL reset session state on return (DISCARD ALL or targeted RESET/UNLISTEN/DEALLOCATE) — defense-in-depth layer 2
 9. THE provenance guard (user-input→tenant_id type validation, Req 48/49 machinery) SHALL remain enforcement layer 3
+10. Under TEN-05 require enabled and forced RLS, a non-owner role with neither superuser nor BYPASSRLS nor a path to assume such privileges, and an applicable permissive grant constrained by a restrictive tenant policy for both USING and WITH CHECK. Missing or empty tenant state SHALL deny access. Never expose tenant-setting statements to application raw SQL.
+11. Freeze SHALL reject tenant-scoped unique keys missing tenant_id and foreign keys that omit the child row's own tenant_id from the reference to the parent's composite unique key. A separately caller-selected parent tenant does not qualify.
+12. On reset error poison and close the socket. TEN-06 requires indistinguishable missing and concealed outcomes including response timing checks, with uniform SW201 mapping of 23503 and 23505, no raw constraint details, and redacted WARNING+ security events and bounded counters on detected violations.
+13. Negative tests SHALL bypass application filtering, attempt cross-tenant reads and writes including upsert, omit or clear the setting, broaden permissive grants, reuse a pooled connection after rollback and exercise rejected privileged roles and broken policies.
 
 **Amended:** 03-orm-deep-dive A4 / DR-15 — defense-in-depth multi-tenancy: criteria 2–5 remain the query-engine DX layer; the DB-enforced RLS layer (7–8) is the security boundary.
 
@@ -325,7 +329,7 @@ The ORM targets C10K-C1M concurrent operations through lock-free connection pool
 #### Acceptance Criteria
 
 1. THE Migration_Engine SHALL detect circular foreign key dependencies using graph analysis
-2. WHEN circular dependencies exist, THE Migration_Engine SHALL use DEFERRABLE INITIALLY DEFERRED constraints
+2. WHEN foreign keys form a cycle, THE Migration_Engine SHALL separate their installation from table creation and drop those constraints before either table on reversal. Preserve declared constraint timing. For mutually dependent row inserts requiring deferred checks, require supported `DEFERRABLE INITIALLY DEFERRED` constraints or reject the flush plan. Deferring a row check cannot create a referenced table.
 3. THE Migration_Engine SHALL generate DDL that creates tables in dependency order
 4. THE ORM_Layer SHALL support forward declarations for circular model references
 5. THE Session SHALL flush entities in dependency order to satisfy foreign key constraints
@@ -505,7 +509,7 @@ Bind operations to the Sweet reactor contract. Native language async syntax rema
 
 1. THE ORM SHALL define a Dialect interface specifying type mapping, SQL compilation, and feature capabilities
 2. THE ORM SHALL provide built-in dialects for PostgreSQL, MySQL, and SQLite
-3. THE Dialect_Registry SHALL select dialects at compile-time (trait implementations + `@parameter if` on capabilities); third-party dialects SHALL extend via comptime trait conformance in their own package plus explicit registration at engine build time (Mojo has no runtime dynamic loading) — **Amended:** 03-orm-deep-dive A14 / DR-15
+3. THE Dialect_Registry SHALL select dialects at compile-time (trait implementations + `comptime if` on capabilities); third-party dialects SHALL extend via comptime trait conformance in their own package plus explicit registration at engine build time (Mojo has no runtime dynamic loading) — **Amended:** 03-orm-deep-dive A14 / DR-15
 4. WHEN connecting to a database, THE Connection_Pool SHALL select the appropriate dialect based on connection string scheme
 5. THE Dialect SHALL expose a capabilities object indicating supported features (RETURNING, CTEs, window functions, JSON operators)
 6. THE Dialect SHALL provide server version detection methods to enable/disable version-specific features
@@ -690,7 +694,7 @@ Bind operations to the Sweet reactor contract. Native language async syntax rema
 
 #### Acceptance Criteria
 
-1. THE Query_Engine SHALL support EXPLAIN and EXPLAIN ANALYZE for all dialects
+1. THE Query_Engine SHALL support plan inspection only where the dialect permits it and subject to Req 60.1
 2. THE PostgreSQL_Dialect SHALL parse EXPLAIN output in JSON format for structured analysis
 3. THE MySQL_Dialect SHALL parse EXPLAIN output in traditional and JSON formats
 4. THE SQLite_Dialect SHALL parse QUERY PLAN output from EXPLAIN QUERY PLAN
@@ -945,7 +949,7 @@ an uncertain commit automatically. Test a late reply racing another checkout.
 
 **User Story:** As a developer, I want binary wire protocol usage, so that my application achieves maximum throughput for data transfer between application and database.
 
-**Reference:** Binary protocol is 15x faster than text protocol for numeric parsing; PostgreSQL Extended Query Protocol
+**Measurement scope.** Compare scalar and SIMD decoding of the same binary values per DR-23. A wire-format comparison is a separate experiment.
 
 #### Acceptance Criteria
 
@@ -955,7 +959,8 @@ an uncertain commit automatically. Test a late reply racing another checkout.
 4. THE Query_Engine SHALL send parameters in binary format for INTEGER, BIGINT, REAL, DOUBLE, BOOLEAN, DATE, TIMESTAMP types
 5. THE MySQL_Dialect SHALL use binary protocol (COM_STMT_PREPARE, COM_STMT_EXECUTE) for prepared statements
 6. When enabled, the Mojo SQLite engine SHALL accept typed numeric parameters without a text round-trip.
-7. THE Hydration_Engine's SIMD numeric parser SHALL achieve a 15x speedup **for the parse stage** versus the scalar parse stage on the design's own figures (10M scalar → 150M/s AVX2); the 15x figure is a parse-stage SIMD speedup, NOT an end-to-end binary-vs-text protocol claim (end-to-end "binary vs text" factors are workload-specific and contested) — **Amended:** 03-orm-deep-dive Axis 8 / DR-15+DR-23
+7. THE Hydration_Engine SHALL meet the 15× AVX2 parse-stage target [design target, unmeasured] on long, vectorizable cache-resident batches against scalar decoding of identical network-order Int64 buffers under the [measurement protocol](design.md#numeric-decoding-measurement). Require equal outputs and report achieved ratios per workload. No protocol-wide ratio follows from this comparison (DR-15 and DR-23).
+
 8. THE Connection_Pool SHALL negotiate binary protocol support during connection establishment
 9. THE Hydration_Engine SHALL fall back to text protocol only when binary format is unavailable or data type is unsupported
 10. FOR ALL supported numeric types, binary protocol SHALL be used by default without developer configuration
@@ -1049,9 +1054,9 @@ an uncertain commit automatically. Test a late reply racing another checkout.
 
 #### Acceptance Criteria
 
-1. THE Session SHALL automatically execute EXPLAIN ANALYZE for queries exceeding slow_query_threshold (default 500ms)
+1. THE Session SHALL record a bounded redacted fingerprint and elapsed time above slow_query_threshold (default 500ms). Automatic analysis SHALL use passive evidence only. Never reissue a slow statement. EXPLAIN ANALYZE executes the statement and requires explicit operator invocation on an isolated disposable dataset under a deadline with external effects disabled
 2. THE Query_Engine SHALL parse EXPLAIN output into structured format: estimated_cost, actual_cost, rows_estimated, rows_actual, execution_time_ms
-3. THE Session SHALL cache query plans for problematic queries (execution time > 1s) in persistent storage for historical analysis
+3. THE Session SHALL cache only available redacted plans under finite retention and byte caps for problematic queries (execution time > 1s) in persistent storage for historical analysis
 4. THE Query_Engine SHALL detect sequential scans on tables with > 1000 rows and log index recommendations
 5. THE Query_Engine SHALL detect high-cost join operations and suggest missing foreign key indexes
 6. THE Query_Engine SHALL detect queries with actual_rows >> estimated_rows and suggest ANALYZE or updated statistics
@@ -1061,7 +1066,7 @@ an uncertain commit automatically. Test a late reply racing another checkout.
 10. THE Session SHALL provide developer API to retrieve recommended indexes with DDL statements ready for execution
 11. THE Migration_Engine SHALL integrate with query plan analysis to suggest indexes during migration generation
 12. THE Session SHALL store query plan history with timestamps to track query performance degradation over time
-13. FOR ALL slow queries, automatic EXPLAIN analysis SHALL provide actionable optimization recommendations
+13. When plan evidence is unavailable report that state. Generate recommendations only from observed fields and leave missing actuals unknown
 
 ### Requirement 61: Wire-Level Authentication (SCRAM)
 
@@ -1137,6 +1142,21 @@ an uncertain commit automatically. Test a late reply racing another checkout.
 
 **Amended:** 08a §3.5.2 A15 / DR-16 (new requirement; the entity.js two-query save() pattern is the anti-pattern).
 
+### Requirement 67: Expand-Contract Phasing for Live Migrations
+
+1. The Req 3 engine and Req 63 safety gates SHALL govern each expand, migrate, backfill, verify and contract phase. Before expand require a phase reversibility map including restore and re-backfill for destructive steps. Record checksums, start/end, compatible app versions, checkpoints and evidence in the ledger.
+2. Expand SHALL preserve N-1 reads and writes. Add nullable columns or compatible defaults, new tables, concurrent indexes and initially NOT VALID checks. Reject drops, renames and incompatible constraints.
+3. During mixed deployment read the old representation and dual-write atomically. Permit read cutover only after full parity with every writer synchronized by trigger or after old-only writers drain and final reconciliation completes. Neither a non-null target nor COALESCE proves freshness. Maintain rollback compatibility until the declared skew and rollback windows close.
+4. Backfill SHALL use bounded resumable keyset batches with configured rate and lag limits. Pause and notify on excessive or unavailable replica lag. Revisit skipped locks. Export progress, lag, fallback reads and errors by app version.
+5. Verify SHALL require declared thresholds and full-population parity including counts, normalized digests and zero rows with mismatched transformed values sustained through the observation window. Sampling alone cannot authorize contract.
+6. Contract SHALL require separate review, current deployment evidence showing no incompatible readers or writers (including jobs), fallback-free serving, valid parity and a tested recovery path. Missing, stale or contradictory evidence blocks removal. Elapsed time alone never suffices.
+
+### Requirement 68: Sparse and Dynamic Attribute Storage
+
+1. Document typed columns for stable constraints, joins and frequent filters, and optional JSONB for flexible residual attributes. Foreign keys require typed columns. Promote hot keys via Req 67.
+2. EAV migrations SHALL justify high attribute diversity and per-attribute history needs against join, casting and integrity costs.
+3. Declare predicate, operator class and write budget for each JSONB access path using the design matrix. Include index maintenance, pending-list cleanup and vacuum cost. Allow no index for job-only data.
+
 ## Non-Functional Requirements
 
 ### Performance
@@ -1160,7 +1180,7 @@ an uncertain commit automatically. Test a late reply racing another checkout.
 ### Reliability
 
 1. THE Connection_Pool SHALL recover gracefully from transient network failures
-2. THE Session SHALL provide automatic retry with exponential backoff for retryable errors
+2. THE Session SHALL bound retries to safe replay after known rollback or durable idempotency reconciliation. Unknown commits require reconciliation first
 3. THE ORM SHALL validate all user-provided SQL parameters to prevent SQL injection
 4. THE ORM SHALL handle all database error codes and map them to typed exceptions
 
@@ -1174,7 +1194,7 @@ an uncertain commit automatically. Test a late reply racing another checkout.
 ### Compatibility
 
 1. Target PostgreSQL 12+ first. MySQL 8+ and SQLite 3.35+ are deferred compatibility targets for Mojo execution.
-2. THE ORM SHALL compile with Mojo 1.2.0+ (stable channel, verified toolchain) — **Amended:** 03-orm-deep-dive A7 / DR-15
+2. THE ORM SHALL compile with the locked stable Mojo toolchain (`>=1.3.0,<1.4.0`) — **Amended:** 03-orm-deep-dive A7 / DR-15
 3. THE ORM SHALL integrate with Sweet's Mojo reactor
 4. THE ORM SHALL support x86_64 and ARM64 architectures
 
@@ -1184,3 +1204,29 @@ an uncertain commit automatically. Test a late reply racing another checkout.
 2. THE ORM SHALL include property-based tests for core correctness properties
 3. THE ORM SHALL maintain 80%+ code coverage with unit and integration tests
 4. THE ORM SHALL follow semantic versioning for releases
+
+## Architectural review
+
+| Question | Checkout and cancellation (Req 5, 8, 30, 54, 62) |
+|---|---|
+| Identity | One checkout binds a transaction to its tenant. A PostgreSQL cancel targets the original backend PID and cancel key. |
+| Authority | Check tenant binding per transaction. Timeout detaches the waiter and leaves only cleanup authority over the quarantined connection. |
+| Ownership | The session controls the stream and separate cancellation channel. The pool withholds the original connection from other borrowers. |
+| Lifetime | Finish the cancellation channel, drain through ReadyForQuery, roll back failed state and verify reset before reuse. Discard on uncertainty or cleanup deadline. |
+| Evidence (hypothetical) | Delay the cancel while the original query finishes. If the next tenant’s query is cancelled on that backend, the pool returned it too early. |
+
+| Question | Tracked rows (Req 2, 9, 18, 25, 30) |
+|---|---|
+| Identity | The same scoped primary key can identify successive versions. A hydrated instance represents only the version it observed. |
+| Authority | Invalidate affected map entries on bulk mutation. Check expected version at write even for a previously loaded instance. |
+| Ownership | The session owns map entries. Borrowed row views depend on the backing buffer or arena. Copy escaping data before advancing beyond its borrow. |
+| Lifetime | Invalidation ends lookup eligibility. Recycle backing storage only after the last view and pending decoder release it, including early stream termination. |
+| Evidence (hypothetical) | Bulk-update a row while holding an older instance. A successful stale versioned write would expose a missing version check. |
+
+| Question | Distributed recovery (Req 7, 54) |
+|---|---|
+| Identity | Recovery follows the logged transaction ID and participant set across connection loss. |
+| Authority | The coordinator may commit prepared participants only after all prepare. A failed prepare requires rollback. Reconcile uncertain outcomes before further action. |
+| Ownership | The session records participant state for recovery. Prepared database work can outlive its originating checkout. |
+| Lifetime | A request deadline ends waiting. Keep recovery records until every participant’s outcome is resolved and no delayed recovery operation depends on them. |
+| Evidence (hypothetical) | Drop the final commit reply and restart the coordinator. Reissuing the business mutation under a new transaction ID would violate recovery semantics. |

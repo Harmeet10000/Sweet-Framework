@@ -1,5 +1,7 @@
 # How Sweet checks a verification claim
 
+[Architectural review](requirements.md#architectural-review)
+
 [Run a pilot](../formal/README.md) · [Find a target](../formal/verification-status.md) ·
 [Read the requirements](requirements.md) · [Choose a task](tasks.md)
 

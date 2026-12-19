@@ -1,5 +1,7 @@
 # Implementation Plan: Sweet Server Runtime Shell
 
+[Architectural review](requirements.md#architectural-review)
+
 Only items marked `[x]` have evidence. Unchecked Mojo implementation tasks are **held** under [Requirement 27 and S1](../sweet-api-framework/mojo-stability.md). Status here is design/specification status unless tied to a concrete verification artifact.
 
 ## Active design and formal work
@@ -20,6 +22,8 @@ Only items marked `[x]` have evidence. Unchecked Mojo implementation tasks are *
 - [ ] Wire the framework configuration cascade and `SWEET_` environment rules; keep `@secret` fields redacted in diagnostics/status.
 
 ## Stage 1 — Listener, accept, admission (held)
+
+- [ ] Exercise the [DR-29 matrix](design.md#42-accept-strategies). Deny multishot receive while allowing buffer registration. Expect automatic epoll fallback and explicit-mode rejection. Check that no default enables SQPOLL. Record accept fairness and tails with affinity off before comparing opt-in steering.
 
 - [ ] Implement the `Listener` boundary with `WouldBlock | Transient | Exhausted | Fatal` outcomes and Tier-0 nonblocking accept.
 - [ ] Implement `accept_strategy` selection: `ReusePort`, `SharedFd`, `InheritedFd`; report active strategy in admin status.
@@ -72,3 +76,10 @@ Only items marked `[x]` have evidence. Unchecked Mojo implementation tasks are *
 - [ ] Confirm refusal policy default when protocol is not yet detected (close vs raw 503 after HTTP/1.1 parse only).
 - [ ] Confirm whether `max_requests` rotation is owned by `sweet-server` supervisor or `sweet-lifecycle`; record the boundary.
 - [ ] Confirm diagnostic code block assignment and metric naming with observability/debugging owners.
+
+## Pending transport studies under existing gates
+
+- [ ] Compare scalar and candidate SIMD parsing under G-PARSE with identical framing corpus, allocation counts and end-to-end tails. Keep scalar fallback.
+- [ ] Share the memory E7 ring comparison. Separately vary SQPOLL off/on at matched load, including idle CPU, wakeup progress, fairness and loaded latency.
+- [ ] Soak 5,000 mixed connections including upgrades, blocked writers and late completions. Repeat shutdown in every phase. Require one terminal outcome per admission, unchanged deadline, one summary and zero write submissions after abort.
+- [ ] Exercise denied and unknown mediation, stale queued work and budget stops with no subsequent edge. Record driver report and per-profile syscall baseline.

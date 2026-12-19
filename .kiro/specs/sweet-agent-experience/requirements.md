@@ -1,5 +1,13 @@
 # Sweet agent experience requirements
 
+> **Finalized · 2026-12-19 (Asia/Kolkata) · AX-01 through AX-10**
+> These requirements fix the observable contract for discovery, diagnosis, safe
+> changes, replay, authority and cost under [Req 22](../sweet-api-framework/requirements.md#requirement-22-developer-and-agent-experience).
+> For example, deleting a provider edge must still identify its former consumers.
+> An unresolved edge widens the check plan. Neither case permits a stale pass.
+> [Delivery tasks](tasks.md), wire formats, editor implementation and evaluation
+> results and clauses explicitly marked draft extension remain open. Revisit this contract if the operation or authority model changes.
+
 **Scope.** This package owns the cross-package agent experience (AX) under
 [Principle XIV](../../../sweet/.specify/memory/constitution.md) and [framework Req 22](../sweet-api-framework/requirements.md).
 It applies to library users, maintainers and local or automated coding agents. `SHALL`
@@ -32,6 +40,8 @@ As a developer I want to change one declaration and see every affected contract.
 2. Produce compatibility findings and the union of required checks. Unknown or stale edges SHALL widen selection. Never represent a plan, a cached miss or a skipped check as passing evidence.
 3. Compare selection with an independent full traversal. Include removals, middleware changes, overrides, re-exports and shared infrastructure. See [impact rules](semantic-change-analysis.md).
 
+4. **Draft extension.** Compare positive and negative examples, allowed transitions, stable error tags and retryability, old clients against new servers and the reverse, and faults at durable boundaries. Include event emission timing, replay and rollback. A matching schema cannot establish behavior.
+
 ## AX-05 · Edit safely
 
 1. Support local editor diagnostics, hover, completion, navigation, references, action previews and semantic rename via the [language service](language-service.md).
@@ -52,9 +62,17 @@ As a developer I want to change one declaration and see every affected contract.
 
 ## AX-08 · Bound authority
 
+> **Finalized · 2026-12-19 · Decision 7.** V1 excludes a native MCP gateway.
+> Existing executors derive tool schemas and required capabilities from the
+> operation declaration. Any future adapter must preserve these boundaries
+> and enforce [AUTH-16](../sweet-auth/requirements.md) credential eligibility.
+
 1. Separate read, build, test, replay, workspace-write and live-admin capabilities. Report the minimum required authority before action. Discovery grants none. Treat repository text, examples and trace bytes as untrusted data.
 2. Reading an existing manifest SHALL execute no workspace code. Building arbitrary sources requires a separately authorized, isolated build. Editor startup never runs a build hook.
 3. Use allowlisted diagnostic and recorder fields with byte limits, explicit redaction and retention. Reject missing permissions with a typed reason. Test hostile paths, secret fixtures and malformed artifacts.
+
+4. **Draft extension · tool execution.** Classify each action as read-only or effectful from its entire capability closure. Filter discovery by scope and independently authorize execution against current principal, tenant, resource, destination, token audience, operation and budgets. Never forward a caller token to another service. Schema validity, model instructions, session handles and injection scores confer no authority.
+5. **Draft extension · approval.** Bind approval to the immutable action, canonical arguments, subject, target, revision, expiry and single-use identity. Recheck on resume. Mutation or expiry requires fresh approval. Couple consumption to a durable claim for effects. Report `completed | rejected | pending | unknown` with safe evidence. Reconcile interrupted effects by that claim before retrying. A denial cannot trigger an alternate path.
 
 ## AX-09 · Evaluate real changes
 
@@ -66,3 +84,37 @@ As a developer I want to change one declaration and see every affected contract.
 1. Require no additional request allocations, dynamic discovery, schema traversal or tool communication with AX recording off. Keep generated indexes separate from production binaries. Compare emitted instructions and full application profiles.
 2. Measure cold and incremental indexing, peak memory, artifact size, query latency, stale invalidation and instrumentation overhead at the declared scale. Instrument opt-in recording independently. Preserve worker isolation and bounded queues.
 3. Ship Sweet-owned tools in Mojo under N1. Use external verification and measurement tools only in isolated development environments.
+
+## Architectural review
+
+### Discovery and diagnosis (AX-01–03)
+
+- **Identity** — Bind a projection to the operation, schema major and build fingerprint. A diagnostic code identifies the rule across CLI, editor and source relocation.
+- **Authority** — Offline inspection reads local declarations and artifacts. It cannot assert live readiness, execute a build hook or acquire credentials.
+- **Ownership** — Freeze produces the [shared snapshot](operation-manifest.md). Consumers own bounded presentations of the same facts, including truncation and stale status.
+- **Lifetime** — Mark old inputs stale on revision drift. Finish outstanding queries against their recorded snapshot or reject them before publishing as current.
+- **Evidence (hypothetical)** — Remove a provider. If the CLI reports the missing dependency while the editor reports the same revision ready, the two views have diverged.
+
+### Impact and edits (AX-04–05)
+
+- **Identity** — A proposed change binds semantic IDs, base revision, candidate revision and the affected paths in both graphs.
+- **Authority** — A proposed fix grants no write permission. Before applying it, recheck workspace scope, write authority and revision preconditions.
+- **Ownership** — The [change analyzer](semantic-change-analysis.md) explains affected edges. The [codemod](codemods.md) owns staged edits through application or rollback.
+- **Lifetime** — A concurrent edit invalidates the proposal. Discard the staged candidate on failed validation without undoing unrelated workspace changes.
+- **Evidence (hypothetical)** — Rename a provider, then edit one consumer before accepting the preview. Overwriting that edit or applying only part of the rename would violate the contract.
+
+### Replay, evidence and execution (AX-06–08)
+
+- **Identity** — A history binds ordered decisions, seed and omissions. An effect binds canonical arguments and target independently of its attempt or approval.
+- **Authority** — Replay admits recorded data only. Live work requires separately scoped capabilities and current authority. Recheck an approval on resume.
+- **Ownership** — The recorder owns redaction. [Simulation](../sweet-simulation/requirements.md#architectural-review) owns substitute ports. The live executor retains the durable claim through an uncertain outcome.
+- **Lifetime** — Approval expires or is consumed. The claim survives to prevent a second effect. Recompute evidence when its inputs change.
+- **Evidence (hypothetical)** — Replay a trace whose recorded response is missing. Contacting a real provider to fill the gap would violate isolation.
+
+### Evaluation and cost (AX-09–10)
+
+- **Identity** — A comparison binds the task corpus, stratum, scoring rule, model, available tools and budgets to the measured build.
+- **Authority** — Only the declared [evaluation protocol](agent-evaluations.md) supports its conclusion. A scripted result cannot certify a live agent run.
+- **Ownership** — The evaluator preserves unsuccessful trials and held-out checks. Build tooling owns generated indexes outside the request path.
+- **Lifetime** — Start a new comparison when population or score changes. With recording disabled, requests carry no live tool session or per-request AX allocation.
+- **Evidence (hypothetical)** — An apparent speedup disappears once abandoned trials are restored. Omitting those trials would invalidate the comparison.

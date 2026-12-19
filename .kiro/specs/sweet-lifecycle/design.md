@@ -1,5 +1,7 @@
 # Design Document: Sweet Lifecycle
 
+[Architectural review](requirements.md#architectural-review)
+
 ## Overview
 
 ### Purpose and Scope
@@ -105,6 +107,7 @@ sequenceDiagram
 
     LST->>LST: (1) stop listeners, cron dispatch and task fetch (nothing accepts after this; /readyz flips not-ready — LBs stop routing first)
     REQ->>REQ: (2) drain within drain budget (Connection: close / GOAWAY; force-abort stragglers)
+    Note over SCH,ORM: Start one services deadline for steps 3–6
     SCH->>SCH: (3) stop dispatching (in-flight finish or fall to lease semantics)
     EXC->>EXC: (4) stop fetch, finish in-flight with lease renewal, ack/flush
     SVC->>SVC: (5) services stop dependents-first, reverse wave order, services budget
@@ -140,11 +143,19 @@ Wave computation is a comptime topological sort over `depends_on`; a cycle fails
 ```mojo
 struct GracefulShutdownBudgets:
     var drain_ms: UInt32      # requests; default 30_000 [est.]
-    var services_ms: UInt32   # shared across stop waves, default 10_000 [est.]
+    var services_ms: UInt32   # shared across steps 3–6, default 10_000 [est.]
     var flush_ms: UInt32      # observability flush; default 5_000 [est.]
 ```
 
-On expiry of any budget, the force-abort path runs for that phase (R4 Phase 3 for drain; cancel + metric for services, escalate stuck workers to the process supervisor; drop-and-count remainder for flush) and the event is recorded — the shutdown path never raises. Platformatic conflated its stop-request and thread-exit waits in `gracefulShutdown.application` (`runtime.js:3547, 3580`); the split is the R8a §3.1 recommendation adopted here.
+For example, if scheduler and task drain together consume 7 s of a 10 s
+`services` budget, all subsequent stop waves and pool closure share at most
+3 s. Pass the same monotonic deadline down the dependency chain. On expiry,
+cancel outstanding work and count the timeout. Escalate stuck workers to the
+process supervisor without releasing resources still in use.
+
+Request drain uses R4 Phase 3 on expiry. Flush drops and counts the remainder.
+The shutdown path records each expiry without raising. See R8a §3.1 for the
+reason to separate these budgets.
 
 ### Supervision
 
@@ -275,5 +286,5 @@ Auth posture (R6 X7): V1 filesystem permissions on the socket; endpoint allowlis
 - **Primary sources:** `docs/research/08a-platformatic-runtime-data.md` §3.1 (skeleton: states, waves, shutdown ordering, budgets, restart semantics, property list), §3.7 (capability contract verbatim: `create/init/start/stop/build/close` + status-with-events + error semantics incl. `MAX_BOOTSTRAP_ATTEMPTS=5`, restart thresholds, `EADDRINUSE` no-restart, `exitOnUnhandledErrors`), §2 Family 1, §4 risks R1–R3, §5 open questions 2–3; `docs/research/06-runtime-services.md` §D.1–D.5 (adopted skeleton + integration: boot steps 1–7, shutdown steps 1–8, supervision defaults, health endpoints, reload, signals, risks, E7), §6 X6/X7.
 - **Synthesis decisions:** DR-12 (5th package — R10 §8 T-3 resolution recorded: both sources drafted for a separate spec; the 5th package is the evidence-aligned default), DR-13/DR-14 (adjacent amendments — MERGE-B, referenced not applied), DR-03/DR-28 (non-goals/V2), R10 §6 Step 9, R10 §7 risk 13 adjacency.
 - **Open question resolved during merge (recorded per tasking):** none structural. The one judgment call: R6 §D.3's plugin state subset (`registered→init→started→stopping→stopped`) omits `draining`, while services include it — kept as written (plugins never accept work, so a drain state is meaningless for them; consistent with the middleware/plugins split).
-- **Cross-references:** sweet-tasks (drain step 4; SIGQUIT lease semantics), sweet-scheduler (drain step 3), sweet-observability (metrics endpoint; flush budget), sweet-memory (boot step 2 rings; frozen config page tier), http-client-and-logger-enhancement + sweet-api-framework S5 (drain phases referenced — MERGE-B), config amendments C-A3/C-A4/C-A5 (boot step 1, reload — MERGE-B).
+- **Cross-references:** sweet-tasks (drain step 4; SIGQUIT lease semantics), sweet-scheduler (drain step 3), sweet-observability (metrics endpoint; flush budget), sweet-memory (boot step 2 rings; frozen config page tier), the historical http-client-and-logger-enhancement package + sweet-api-framework S5 (drain phases referenced — MERGE-B), config amendments C-A3/C-A4/C-A5 (boot step 1, reload — MERGE-B).
 - **Amended:** stress-test E7a / owner-ratified 2026-11-28 — Signals section now specifies the delivery mechanism: signalfd registered with the reactor loop (backend mapping updated by N1); no default handlers on arbitrary threads; signal block mask configured before worker threads start. Shutdown Sequence step 1 note amended per stress-test E7b (`/readyz` flips not-ready before draining).

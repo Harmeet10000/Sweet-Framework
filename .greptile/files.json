@@ -2,35 +2,63 @@
   "files": [
     {
       "path": "sweet/.specify/memory/constitution.md",
-      "description": "Project constitution v2.1.0 — 13 binding principles (memory ownership and observability are NON-NEGOTIABLE); check every artifact against it"
+      "description": "Binding principles I–XIV, ratification history and amendment rules. Check later decisions before applying research recommendations."
+    },
+    {
+      "path": ".kiro/specs/sweet-api-framework/native-migration.md",
+      "description": "N1 governs shipped dependency boundaries, allowed OS interfaces, verification isolation and release audits."
+    },
+    {
+      "path": ".kiro/specs/sweet-api-framework/mojo-stability.md",
+      "description": "S1 governs API admission, evidence requirements and permitted work while implementation is held."
     },
     {
       "path": "docs/research/11-synthesis-spec-merge-proposal.md",
-      "description": "Decision register DR-01..29 and merge map — ground truth for what was decided and why"
+      "description": "DR-01 through DR-29 and merge map. Check ratification and later supersessions, especially N1.",
+      "scope": [".kiro/specs/**", "docs/research/**", "sweet/.specify/**"]
+    },
+    {
+      "path": "docs/research/09-speckit-constitution-customization.md",
+      "description": "R9 explains the original Spec Kit customization. The live constitution and templates carry later amendments.",
+      "scope": ["sweet/.specify/**", ".kiro/specs/**", "docs/research/09-*"]
     },
     {
       "path": "docs/supported-environments.md",
-      "description": "Supported kernel (6.1+) and sweet↔Mojo pin matrix — D1/D3 decisions; packaging is a named gap, not an oversight"
+      "description": "Linux bootstrap, packaging limits and release matrix. Cross-check compiler claims against pixi.toml and pixi.lock."
     },
     {
       "path": ".kiro/specs/grok-session-transcript.md",
-      "description": "Owner-provided Grok session transcript — unverified leads; its claims require primary-source confirmation before use"
+      "description": "Unverified leads requiring primary-source confirmation.",
+      "scope": ["docs/research/**", ".kiro/specs/**"]
     },
     {
       "path": "docs/research/02-memory-architecture.md",
-      "description": "Memory architecture law: allocation core == free core, four-tier arena model, INV-M1..M8 — the reference for all ownership questions"
+      "description": "Memory architecture rationale for same-core allocation and release, four tiers and INV-M1–M8.",
+      "scope": [".kiro/specs/sweet-memory/**", "src/sweet/memory/**"]
     },
     {
       "path": ".kiro/specs/sweet-memory/requirements.md",
-      "description": "Memory spec requirements incl. Req 8 generation-stamped arena views (INV-M5 mitigation) — reference for any arena/view lifetime question"
+      "description": "Arena lifetimes, including Req 8 generation-stamped views and INV-M5."
     },
     {
       "path": ".kiro/specs/sweet-scheduler/requirements.md",
-      "description": "Scheduler spec incl. Req 11 PG advisory-lock cron leadership (V1) — reference for multi-instance firing semantics"
+      "description": "Req 11 PostgreSQL advisory-lock cron leadership and V1 multi-instance firing semantics.",
+      "scope": [".kiro/specs/sweet-scheduler/**", ".kiro/specs/sweet-tasks/**", "src/sweet/cron/**", "src/sweet/tasks/**"]
     },
     {
       "path": ".kiro/specs/sweet-tasks/requirements.md",
-      "description": "Task-queue spec incl. two-tier enqueue durability contract and SP-4 mini-WAL upgrade path — reference for task durability questions"
+      "description": "Task Req 3 and 13 distinguish publish keys, durable intents, retries and provider outcomes. Check claim latency against expiry.",
+      "scope": [".kiro/specs/sweet-tasks/**", ".kiro/specs/sweet-scheduler/**", ".kiro/specs/sweet-state/**", ".kiro/specs/sweet-events/**", "src/sweet/tasks/**", "src/sweet/cron/**"]
+    },
+    {
+      "path": ".kiro/specs/sweet-auth/design.md",
+      "description": "Section 8.9 defines AUTH-21 execution identity, its lifetime and checks on deferred work.",
+      "scope": [".kiro/specs/sweet-tasks/**", ".kiro/specs/sweet-scheduler/**", ".kiro/specs/sweet-events/**"]
+    },
+    {
+      "path": "docs/research/05-observability.md",
+      "description": "R5 §3.1.3 records the origin of the DR-19 defect IDs. The live ledger that defines them is .kiro/specs/sweet-logger/design.md §12. Check D4 file rewrite and D5 UDP socket lifetime and datagram limits before later waves.",
+      "scope": [".kiro/specs/sweet-logger/**", ".kiro/specs/sweet-observability/**", "src/sweet/logging/**", "tests/**/*log*"]
     }
   ]
 }

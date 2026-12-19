@@ -1,8 +1,10 @@
 # Design: Sweet Plugin System (`sweet-plugins`)
 
+[Architectural review](requirements.md#architectural-review)
+
 **Status:** Normative architecture target; implementation is held by [S1](../sweet-api-framework/mojo-stability.md) and [N1](../sweet-api-framework/native-migration.md).
-**Toolchain target:** Mojo `>=1.2.0,<1.3.0`.
-**Authority:** [Sweet Constitution v3.2.0](../../../sweet/.specify/memory/constitution.md), [Canonical Operation IR](../sweet-api-framework/operation-ir.md), [Sweet Lifecycle](../sweet-lifecycle/design.md), [Sweet Guard](../sweet-guard/design.md), [Sweet Auth](../sweet-auth/design.md), [Sweet Memory](../sweet-memory/design.md), [Diagnostic Catalog](../sweet-agent-experience/diagnostic-catalog.md), and [requirements](requirements.md).
+**Toolchain target:** Mojo `>=1.3.0,<1.4.0`.
+**Authority:** [Sweet Constitution](../../../sweet/.specify/memory/constitution.md), [Canonical Operation IR](../sweet-api-framework/operation-ir.md), [Sweet Lifecycle](../sweet-lifecycle/design.md), [Sweet Guard](../sweet-guard/design.md), [Sweet Auth](../sweet-auth/design.md), [Sweet Memory](../sweet-memory/design.md), [Diagnostic Catalog](../sweet-agent-experience/diagnostic-catalog.md), and [requirements](requirements.md).
 
 ---
 
@@ -50,7 +52,7 @@ Under [S1](../sweet-api-framework/mojo-stability.md) and `STY-12`, plugins NEVER
 
 ### 2.1 Feature / Domain Plugin (Encapsulated by Default — Fastify Pattern)
 ```mojo
-# Illustrative pseudocode (S1-held; not admitted Mojo 1.2)
+# Illustrative pseudocode (S1-held; not admitted Mojo 1.3)
 struct BillingPlugin:
     comptime MANIFEST = PluginManifest(
         name="billing",
@@ -70,7 +72,7 @@ struct BillingPlugin:
 
 ### 2.2 Capability / Service Plugin (Port-Only Export — Safe `fastify-plugin` Replacement)
 ```mojo
-# Illustrative pseudocode (S1-held; not admitted Mojo 1.2)
+# Illustrative pseudocode (S1-held; not admitted Mojo 1.3)
 struct PgPlugin:
     var cfg: PgConfig  # DSN/password fields carry @secret taint
 
@@ -91,7 +93,7 @@ struct PgPlugin:
 
 ### 2.3 Composing an Application (Multi-Version Namespaces & Root Test Doubles)
 ```mojo
-# Illustrative pseudocode (S1-held; not admitted Mojo 1.2)
+# Illustrative pseudocode (S1-held; not admitted Mojo 1.3)
 def build_app(cfg: AppConfig, testing: Bool = False) -> FrozenAppPlan:
     var app = AppPlan(cfg)
     app.use(PgPlugin(cfg.pg))
@@ -137,7 +139,7 @@ Inert metadata lowered into `CanonicalOpIR` (`SSOT-1`) and inspected by `AppPlan
 Aligns with `sweet-lifecycle`'s three-level state machine (`Runtime`, `Service` including `draining`, and `Plugin` subset `registered -> init -> started -> stopping -> stopped`), `MAX_BOOTSTRAP_ATTEMPTS = 5`, Seastar `sharded` whole-service all-core restart (`503` + `restart_window_503_total`), `SIGHUP` clean teardown-and-rebuild, and `GracefulShutdownBudgets { drain_ms, services_ms, flush_ms }`:
 - `init(process_cfg) -> Outcome[ProcessHandle, BootError]` — runs once per wave before worker core activation; reserves process-static/shared slabs. Immediately pushes a `stop_process` entry onto the boot unwind ledger.
 - `start_worker(core_id, mut ctx: WorkerInitCtx) -> Outcome[WorkerService, BootError]` — runs on each pinned worker core *after* `sched_setaffinity`, materializing core-private `!Send` pools/rings with local NUMA first-touch (`sweet-memory`). Immediately pushes `(service_ord, core_id)` onto the boot unwind ledger.
-- `poll_ready(core_id, ref svc: WorkerService) -> Bool` — runs **exclusively on owning `core_id`** on its local `TimerWheel` health tick (respecting `grace_period_ms` and hysteresis; **zero** cross-core `!Send` access). Updates bit `service_ord` (`0..255`) in that core's `InlineArray[Atomic[UInt64], 4]` readiness words (`32 B`/core; fast 1-word check when `S <= 64`). `/readyz` performs pure `< 50 ns` `[design]` `Acquire` atomic word loads + `!sigterm_draining` (`INV-GRD-9`, `0` per-request I/O).
+- `poll_ready(core_id, ref svc: WorkerService) -> Bool` — runs **exclusively on owning `core_id`** on its local `TimerWheel` health tick (respecting `grace_period_ms` and hysteresis; **zero** cross-core `!Send` access). Updates bit `service_ord` (`0..255`) in that core's `Array[Atomic[UInt64], 4]` readiness words (`32 B`/core; fast 1-word check when `S <= 64`). `/readyz` performs pure `< 50 ns` `[design]` `Acquire` atomic word loads + `!sigterm_draining` (`INV-GRD-9`, `0` per-request I/O).
 - `stop_worker(core_id, mut svc: WorkerService, abs_deadline_ns: UInt64)` & `stop_process(mut handle: ProcessHandle, abs_deadline_ns: UInt64)` — infallible (never `raises`), sharing `GracefulShutdownBudgets.services_ms` (`CLOCK_MONOTONIC`). **`stop_worker(core_id, ...)` always executes on owning `core_id`** (`INV-M3` `allocation core == free core`). On budget expiry, lifecycle triggers force-abort, records a timeout metric, and never destroys a resource still in use.
 - **Two-Level Atomic LIFO Partial-Start Unwind:** If `Service` `S_j` in wave `k` fails `start_worker` on core `c` (`0 <= c < N_cores`), `sweet-lifecycle` unwinds in strict LIFO acquisition order:
   1. `S_j.stop_worker` on already-started cores `c - 1 .. 0` (dispatched on each owning core `i`), followed by `S_j.stop_process()`;
@@ -186,7 +188,7 @@ Aligns with `sweet-lifecycle`'s three-level state machine (`Runtime`, `Service` 
 | Lowered routes, error-mapper indices, Tier-A descriptors | Process | `.rodata` (`PROT_READ`) | Process lifetime (`SIGHUP` clean teardown rebuilds) | Shared L1d/L2 `.rodata` (`0` plugin indirection) |
 | `PluginConfig` `@secret` values | Process `KeySlab` | Pinned `MADV_DONTDUMP` (`SWKY`) | Volatile-zeroed on `stop_process` / reload (`INV-AUTH-4`) | Handle-referenced (`0` stack key copies) |
 | `WorkerService` instances (`!Send`) | Owning worker core | Post-`sched_setaffinity` local NUMA slab (`INV-M8`) | `stop_worker` **on owning core** (`INV-M3`) in reverse `(wave, plugin_id)` | Core-local capability-masked `FromRef` (`0` `Arc`/locks) |
-| `core_service_ready_words` (`<= 256` services) | Owning worker core | `32 B` (`InlineArray[Atomic[UInt64], 4]`) | Process lifetime; updated locally by core `TimerWheel` tick | `/readyz` `< 50 ns` `[design]` (`0` per-request I/O) |
+| `core_service_ready_words` (`<= 256` services) | Owning worker core | `32 B` (`Array[Atomic[UInt64], 4]`) | Process lifetime; updated locally by core `TimerWheel` tick | `/readyz` `< 50 ns` `[design]` (`0` per-request I/O) |
 | `semantic-graph.v1.json` plugin projection | CLI / AX tooling | Offline artifact | Never loaded into request workers | `0 B` in `.text.sweet.hot` |
 
 **Hot-Path Equivalence Target:** An application composed across `10` nested `Encapsulated` and `Exported` plugins MUST produce **zero** plugin dispatch frames and `<= 0%` measurable throughput/p99 regression (within the Constitution Principle IV `3%` `wrk2` variance gate) compared to registering the identical flattened `OperationSpec`s directly on root `AppPlan` `[design target]`. Freeze graph compilation runs in deterministic `O(P + E + R)` time (`P` plugins, `E` port edges, `R` routes).
@@ -203,5 +205,5 @@ Aligns with `sweet-lifecycle`'s three-level state machine (`Runtime`, `Service` 
 | `INV-PLG-4` | **Deterministic Diamond-Safe Acyclic Port DAG:** Sibling port visibility is order-independent; `(requires_ports, depends_on_plugins)` is acyclic (`SW102`); `idempotent` diamonds coalesce iff `(name, major, ct_eq(cfg_digest))` match (`SW103`); waves tie-break by `(wave_index, plugin_id)`. | Permuted-registration determinism test + conflicting-config diamond `SW103` falsifier |
 | `INV-PLG-5` | **Total Error-Mapper & `OUT-6` Closure:** Every `Fail(E)` tag binds statically along `route -> ScopeNode* -> root` (`SW201`); `Abort` is never mapped; `defer_hooks` are `SyncFast` infallible (`OUT-6`); total stage+middleware+`defer_hook` ports feed `replay_safe` (`SW208`). | Unmapped-tag `SW201` falsifier + `DbTx`/`DurableEnqueue` `defer_hook` + `allow_0rtt` `SW208` falsifier |
 | `INV-PLG-6` | **Two-Level Reverse-Wave & Owning-Core Partial-Start Unwind:** Services start in `(wave ASC, plugin_id ASC)` and stop in `(wave DESC, plugin_id DESC)` within `services_ms`; failure on core `c` in wave `k` unwinds cores `c-1..0` **on owning cores** (`INV-M3`), `stop_process`, same-wave `S_{j-1}..S_1`, and waves `k-1..0`. | Fault-injected core-`c` `start_worker` failure test + `Lifecycle.tla` refinement check |
-| `INV-PLG-7` | **Pre-Bind `INV-M8` & 256-Slot Readiness Closure:** Sum of all `PluginMemoryBudget` terms fits process/core limits pre-socket, and `<= 256` stateful services map densely into core-local `InlineArray[Atomic[UInt64], 4]` words (`0` cross-core `!Send` reads on `/readyz`). | Over-budget plugin freeze rejection + `> 64`-service readiness bitset test (`65..256` & `257` overflow) |
+| `INV-PLG-7` | **Pre-Bind `INV-M8` & 256-Slot Readiness Closure:** Sum of all `PluginMemoryBudget` terms fits process/core limits pre-socket, and `<= 256` stateful services map densely into core-local `Array[Atomic[UInt64], 4]` words (`0` cross-core `!Send` reads on `/readyz`). | Over-budget plugin freeze rejection + `> 64`-service readiness bitset test (`65..256` & `257` overflow) |
 | `INV-PLG-8` | **Inert `@secret`-Clean `CanonicalOpIR` Discovery:** `sweet plugins graph --json` projects directly from `CanonicalOpIR` (`SSOT-1`) without invoking `init`/`start_worker`, requiring live secrets, or emitting raw `@secret` bytes (`SW205`). | Offline discovery syscall trap + canary-secret redaction assertion |

@@ -406,7 +406,7 @@ class Loop:
         )
         checks.append(
             {
-                "name": "mojo-1.2-vocabulary",
+                "name": "mojo-vocabulary",
                 "passed": not vocab,
                 "detail": "\n".join(vocab) if vocab else "no forbidden pre-1.2 tokens in added spec lines",
             }
@@ -437,7 +437,7 @@ class Loop:
                     **result,
                 }
             )
-        hard = [c for c in checks if c["name"] != "mojo-1.2-vocabulary" or self.config.get("vocab_strict", True)]
+        hard = [c for c in checks if c["name"] != "mojo-vocabulary" or self.config.get("vocab_strict", True)]
         passed = all(c["passed"] for c in hard)
         result = {"passed": passed, "checks": checks, "at": now()}
         self.record(key, {"completed": True, "key": key, "result": result})
@@ -465,7 +465,7 @@ Instructions:
 1. Read the task file and the sources it names.
 2. Produce or update the target artifact(s) so the task is fully satisfied.
 3. Do not edit any other file, do not modify OKF or pre-existing user work, and do not run git commit/stash/reset/clean. No destructive commands.
-4. Use Mojo 1.2 vocabulary if writing spec text: def, (imm)/mut/var/out/deinit/ref, StringSpan, Array, alloc(Layout). Never fn/borrowed/inout/^ transfer/StringSlice/InlineArray.
+4. Use the repository's pinned Mojo vocabulary (the syntax current since Mojo 1.2; the pin is in `pixi.toml`) if writing spec text: def, (imm)/mut/var/out/deinit/ref, StringSpan, Array, alloc(Layout). Never fn/borrowed/inout/^ transfer/StringSlice/InlineArray.
 5. Mark every proposed requirement/invariant/test ID PROPOSED and name its owning spec.
 6. Write the files directly with your tools, then end with a short summary of changes and open questions.
 """
@@ -484,7 +484,7 @@ Apply ONLY accepted fixes for the findings below to the target file(s). Do not a
 Deterministic checks and/or adversarial review findings ({key}):
 {feedback}
 
-Use Mojo 1.2 vocabulary for new/amended spec text. After editing, end with a concise list of what you changed and what you rejected and why.
+Use the repository's pinned Mojo vocabulary (syntax current since Mojo 1.2; see "Toolchain syntax and upgrade obligations" in `.kiro/specs/sweet-api-framework/mojo-stability.md`) for new/amended spec text. After editing, end with a concise list of what you changed and what you rejected and why.
 """
 
     def reviewer_prompt(self, index: int, total: int) -> str:
@@ -518,7 +518,7 @@ Review for:
 - factual claims without exact citations; inference presented as fact; stale/contradicted OKF claims vs revisions/research-and-corrections.md
 - ID collisions across owner specs; PROPOSED markers missing; cross-spec contradictions
 - missing testable acceptance criteria / verification obligations; unstated failure semantics
-- Mojo 1.2 vocabulary violations or S1/N1/ground-truth conflicts
+- pinned Mojo vocabulary violations (pre-1.2 tokens) or S1/N1/ground-truth conflicts
 - scope creep, filler, and anything the task required but the artifact omitted
 
 Return concise markdown findings with severity (blocking/major/minor), exact file:line evidence, and a concrete fix. End with a final line that is exactly `VERDICT: APPROVE` if there are no blocking or major findings, otherwise `VERDICT: CHANGES_REQUIRED`.

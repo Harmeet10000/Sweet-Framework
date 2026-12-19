@@ -3,9 +3,10 @@
   "commentTypes": ["logic", "syntax"],
   "effort": "auto",
   "autoReview": ["open", "push"],
+  "autoApprove": { "enabled": false },
   "summarySection": { "included": true, "collapsible": true, "defaultOpen": true },
   "issuesTableSection": { "included": true, "collapsible": false, "defaultOpen": true },
-  "instructions": "sweet is a batteries-included API framework written in Mojo (pixi-managed; verified stable toolchain is Mojo 1.2.0, 2026-10-22). The bulk of this repository is PLANNING MATERIAL, not code: .kiro/specs/* are engineering specifications and docs/research/* are evidence-backed research reports — review them as engineering documents. The owner chose an external production team as the primary user. Ratified decisions you must treat as ground truth: vendored-C foundation (Flare = design-study reference only, per docs/research/07), kernel 6.1+ only (docs/supported-environments.md), per-request/connection arena memory law with allocation-core==free-core ownership (docs/research/02, .kiro/specs/sweet-memory), PG advisory-lock cron leadership in V1 (.kiro/specs/sweet-scheduler Req 11), NDJSON schema_version + additive-only evolution (.kiro/specs/sweet-observability Req T11), Release & Compatibility policy (constitution Principle XIII). Known intentional states — do NOT flag as new issues: llhttp 1-byte opaque allocation segfault, pool idle-expiry >=/> test disagreement, missing yyjson vendor build, and week2 C-ABI callback flaw are pre-existing defects preserved for the DR-19 fix phase; stale 0.26-era Mojo vocabulary in OLD spec prose is a known deferred audit (flag it only in newly added or amended lines).",
+  "instructions": "Review Sweet's code, specs and research against sweet/.specify/memory/constitution.md and the owning packages in .kiro/specs/README.md. N1 requires shipped features to use Mojo with audited OS interfaces. A Finalized block applies only to its named design decisions. S1 holds implementation and release pending per-API stability evidence. See .kiro/specs/sweet-api-framework/native-migration.md and mojo-stability.md. Check active toolchain claims against pixi.toml (Mojo >=1.3.0,<1.4.0) and pixi.lock. Preserve dated observations. Cite the conflicting contract and changed line. Flag regressions even if an earlier migration recorded a similar defect.",
   "rules": [
     {
       "id": "spec-evidence-citation",
@@ -15,20 +16,32 @@
     },
     {
       "id": "invariant-id-consistency",
-      "rule": "Invariant, requirement, and property IDs (INV-*, Req N, M*, T*, P-*) referenced anywhere in a spec must be defined somewhere, and IDs defined should be used. Flag defined-but-unused and used-but-undefined IDs.",
+      "rule": "Resolve references in their owning package and compare definitions with their use. Flag missing, unused or repurposed IDs. For DR-19 check D1–D12 against the ledger in .kiro/specs/sweet-logger/design.md §12 (origin: docs/research/05-observability.md §3.1.3), including D4 file rewrite and D5 UDP socket lifetime and datagram limits.",
       "scope": [".kiro/**"],
       "severity": "medium"
     },
     {
-      "id": "mojo-120-vocabulary",
-      "rule": "Newly added or amended text must use Mojo 1.2.0 vocabulary: argument conventions (imm)/mut/var/out/deinit/ref, StringSpan, Array, alloc(Layout). Flag 0.26-era spellings (borrowed, inout, the ^ transfer operator, StringSlice, InlineArray) when they appear in new or amended lines.",
-      "scope": [".kiro/**", "src/**"],
+      "id": "mojo-pinned-vocabulary",
+      "rule": "Apply .kiro/specs/sweet-style/requirements.md STY-06 and STY-12 to changed Mojo and normative examples. Check syntax on the pinned toolchain. Distinguish historical examples and explicitly marked pseudocode.",
+      "scope": [".kiro/specs/**", "**/*.mojo"],
       "severity": "medium"
     },
     {
+      "id": "native-runtime-admission",
+      "rule": "Flag shipped foreign runtime dependencies under N1 and implementation without target-specific evidence under S1. Require upstream stable markers for all required APIs, including implicit operations, OS bindings and fallbacks. Distinguish isolated verification tools.",
+      "scope": ["**/*.mojo", ".kiro/specs/**", "pixi.toml", "pyproject.toml"],
+      "severity": "high"
+    },
+    {
       "id": "cross-spec-contradictions",
-      "rule": "Flag contradictions between spec packages (sweet-memory, sweet-observability, sweet-tasks, sweet-scheduler, sweet-lifecycle, mojo-orm, http-client-and-logger-enhancement, sweet-api-framework, sweet-validator): conflicting ownership rules, conflicting timeouts or budgets, conflicting performance targets, conflicting lifecycle semantics.",
+      "rule": "Compare owning specs listed in .kiro/specs/README.md for conflicting ownership, timeouts, budgets, performance targets and lifecycle semantics. Use sweet-logger and sweet-http-client for current contracts. Cite both conflicting sections.",
       "scope": [".kiro/specs/**"],
+      "severity": "high"
+    },
+    {
+      "id": "effect-identity",
+      "rule": "Trace publish scope, accepted intent, downstream effect and attempt separately. Replaying an intent preserves its effect keys. Accepting a new intent after completion under the same publish key must yield independent effects. Flag dispatch after expiry, including expiry during claim or quota waits.",
+      "scope": [".kiro/specs/sweet-tasks/**", ".kiro/specs/sweet-state/**", ".kiro/specs/sweet-events/**"],
       "severity": "high"
     },
     {

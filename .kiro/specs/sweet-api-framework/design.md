@@ -1,5 +1,7 @@
 # Sweet operation and runtime design
 
+[Architectural review](requirements.md#architectural-review)
+
 **Current work.** Follow [S1](mojo-stability.md), [philosophy](philosophy.md), [Canonical Operation IR](operation-ir.md), and the [worker execution model](execution-model.md).
 This design specifies behavior while implementation waits for stable APIs. The compiled
 example below is historical feasibility evidence. Its `Variant`, `isa` and numeric
@@ -124,11 +126,12 @@ See [operation-ir.md](operation-ir.md) for the normative `CanonicalOpIR`, `Outco
 1. **Single-source build-time freeze (`AppPlan.freeze()`):** Normalize method, path segments, named captures, `FromRequestParts` metadata extractors, at-most-one `FromRequest` body consumer (Axum single-body law), Sucrose static field-usage bitmask (Elysia v2: skip query/cookie/body work when unread), ordered middleware, `FromRef`-narrow port edges, `Ref:Rain`-deduplicated `SchemaNode`s (`structural_digest` separated from `doc_digest`), `Exact Mirror` output projections, RFC 9457 Problem Details error mappings, and budgets into ONE immutable `AppPlan`. Derive runtime dispatch, validation, OpenAPI 3.1, JSON Schema, typed client metadata, `CardinalityGuard` route labels, provider waves, test fixtures, AX `semantic-graph.v1.json`, and capability-derived verification obligations from it. Require explicit stable operation IDs. Dense runtime indices are local to a build and never durable IDs.
 2. **Pre-handler contract ergonomics & per-worker `!Send` materialization:** A fluent builder is setup syntax (preferring Elysia v2's contract-before-handler readability). `AppPlan.freeze()` validates the whole graph once; `Runtime.start()` materializes core-private `!Send` `RuntimeContext` instances per worker (Actix-web model) — zero `Arc`, zero cross-core locks on the hot path. No runtime plugin mutations after start.
 3. **Hybrid `.rodata` Router (Static MPH + Flat DFS Radix):** Partition exact static routes into a `.rodata` Minimal Perfect Hash (or length-bucketed SWAR switch) for O(1) dispatch, and parameterized/wildcard routes into a **pointer-free, DFS-packed flat `Array[CompactNode]`** (16 bytes/node = 4 nodes/cache line, `UInt16` child offsets). Match the most specific **complete path** first (literal > nonempty parameter > terminal wildcard). Reject ambiguous shapes, duplicate capture names, and nonterminal wildcards at freeze time (`SW203`). Select method via bitmask; emit `405` + `Allow` for disallowed known methods ([RFC 9110 §15.5.6](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.5.6)). Never fall back to a less specific route after method or validation failure.
+   - At composition use an ordered `List[RouteDecl]` for registration and a `Dict[RouteKey, Int]` only for normalized duplicate lookup. Sort normalized keys before assigning dense frozen indexes. Never expose iteration order or a dense index as a stable operation ID. Freeze to immutable contiguous route records and radix edges. The exact-key path compares the stored key even on a perfect-hash hit. An unknown path must never dispatch to a coincident slot.
 4. **Zero-Dict Captures & 10-Header SWAR Framing Index:** Split raw path from query first. Store captures as bounded `(offset: UInt16, len: UInt16)` spans on the stack; decode numeric params via SWAR straight into registers. Index the exact 10 hot framing/security headers owned by [operation-ir.md](operation-ir.md) (`Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Authorization`, `Content-Type`, `Traceparent`, `Cookie`, `Upgrade`, `Last-Event-ID`) during framing into a fixed 10-slot array + `UInt16` presence bitmask (1-cycle L1 read, zero `Dict`, avoiding the 70-header PHF regression). Reject encoded separators and NUL in path segments by default.
-5. **Profile-Stratified Hybrid Lowering & 2 MiB HugePage Packing (L1i / µop-Cache / iTLB Defense):** Do NOT blindly monomorphize 500–1,000 routes into 4–12 MiB of `.text` (which thrashes the 32 KiB L1i, µop-cache, BTB, and iTLB).
+5. **Profile-Stratified Hybrid Lowering & Optional Hot Text Packing (L1i / µop-Cache / iTLB Defense):** Do NOT blindly monomorphize 500–1,000 routes into 4–12 MiB of `.text` (which thrashes the 32 KiB L1i, µop-cache, BTB, and iTLB).
    - **Tier-A Default (all routes):** Lower `SchemaNode` validation, fused single-pass validate-while-parse JSON decoding, `Exact Mirror` projection, and serialization into compact `.rodata` descriptor tables executed by ONE permanently L1i-resident (`< 4 KiB`) SIMD/SWAR core.
    - **Tier-B Selective Specialization:** Specialize top-K `@hot` or PGO/BOLT-identified routes into direct machine code with pre-baked `.rodata` HTTP header & JSON fragments within a hard `.text.sweet.hot` size budget (default ≤ 1.5 MiB).
-   - **Cold Outlining & HugePage Packing:** Mark RFC 9457 error formatting, schema diagnostics, and slow paths `@noinline` (`.text.sweet.cold`), and back `.text.sweet.hot` with a **2 MiB HugePage** (1 iTLB entry) via explicit `hugetlbfs` opt-in or startup copy into a 2 MiB-aligned anonymous mapping remapped `PROT_READ | PROT_EXEC` ([operation-ir.md](operation-ir.md) §5.3).
+   - **Cold outlining and hot text.** Outline error formatting, diagnostics and other cold paths. Keep ordinary executable mappings as the baseline. A huge-page variant needs [placement and mapping evidence](operation-ir.md#53-hot-text-placement-and-mapping-evidence) before claiming an instruction-cache or translation benefit.
    - Compare direct, compact-index, and stratified lowering at 1–1,000 routes under the [roadmap gate](implementation-roadmap.md).
 
 ## Ownership through a request
@@ -200,6 +203,16 @@ paths and stable order. Exclude timestamps, absolute directories, secrets and in
 Human diagnostics and JSON share the same records. Unknown schema major versions fail
 explicitly. Fix previews never edit a file by default.
 
+**Caller obligations.** Review each new public interface for hidden globals,
+undocumented call order and cleanup left to the caller. Encode ownership and
+finalization in the returned type or scope. For streams and iterators, include
+a case that stops after one item and releases the lease exactly once.
+
+**Generated claims.** Schema validation establishes shape only. Compare generated
+documentation and read-only projections with the authoritative frozen plan and
+its revision. Flag a well-formed but stale operation or an unsupported capability
+claim. Check disclosure permission independently before rendering either surface.
+
 **Example repair.** Start with `users.get → Users → Db` missing. SW101 identifies the
 unprovided Db port and the application root. In production supply the pool there.
 In a unit test replace Users with FixtureUsers, which drops the entire Db edge. Neither
@@ -218,4 +231,12 @@ the actual backend and reason. A diff flags new OS requirements or lost capabili
 
 ## Design limits
 
-The [original design](history/design.md) retains historical sketches from `2efae77`. Its WebSocket and SSE drafts are now superseded by the dedicated, Constitution-v3.2.0-compliant protocol specifications: [sweet-http2](../sweet-http2/design.md), [sweet-http3](../sweet-http3/design.md), [sweet-websocket](../sweet-websocket/design.md), and [sweet-sse](../sweet-sse/design.md). Its sample code, property numbers, and stale 0.26 syntax are retired. Package requirements, [philosophy.md](philosophy.md), [operation-ir.md](operation-ir.md), and [active gates](tasks.md) govern implementation.
+The [original design](history/design.md) retains historical sketches from `2efae77`. Its WebSocket and SSE drafts are now superseded by the dedicated protocol specifications under the [constitution](../../../sweet/.specify/memory/constitution.md) — [sweet-http2](../sweet-http2/design.md), [sweet-http3](../sweet-http3/design.md), [sweet-websocket](../sweet-websocket/design.md), and [sweet-sse](../sweet-sse/design.md). Its sample code, property numbers, and stale 0.26 syntax are retired. Package requirements, [philosophy.md](philosophy.md), [operation-ir.md](operation-ir.md), and [active gates](tasks.md) govern implementation.
+
+## Public module review
+
+Document the owner at acquisition, the valid call sequence and the point of release,
+including exceptions, cancellation and early iterator exit. Require scoped cleanup or
+an explicit transfer for leases, streams and work that outlives a call. Reject an API
+whose correctness depends on a hidden global or an undocumented second call.
+Use the tagged configuration cascade in Req 17.15 for overrides.

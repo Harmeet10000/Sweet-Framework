@@ -5,7 +5,48 @@ An agent changing one endpoint should be able to determine its inputs, possible 
 required capabilities and ownership costs without booting a server. An operator should be
 able to bound its memory use even when clients stop reading.
 
+## Finalized design decisions
+
+A **Finalized** block fixes only the named behavior. The rest of the specifications
+remain drafts. A change to a finalized decision must also update the dependent
+requirements, diagnostic text and acceptance cases that rely on it. No block
+authorizes implementation or certifies a working release.
+
+| Decision | What a reader can rely on |
+|---|---|
+| [N1](sweet-api-framework/native-migration.md) | The boundary between shipped Mojo, platform operations and external tools |
+| [S1](sweet-api-framework/mojo-stability.md) | How a dependency is admitted and when admission must be revisited |
+| [AX-01 through AX-10](sweet-agent-experience/requirements.md) | What a tool must expose, preserve and refuse on behalf of an agent |
+| [RES-05](sweet-resilience/requirements.md) | Which operations may retry sequentially or issue concurrent requests |
+| [DR-19](sweet-logger/tasks.md) | What each logger defect ID means and which fixes come first |
+
+### Owner decisions from the research synthesis
+
+> **Finalized · 2026-12-19** — The owner approved the following twelve decisions
+> in [synthesis order](../../docs/research/okf-swarm/SYNTHESIS.md#master-open-decisions-for-the-owner).
+> For 6, 7 and 10 the approval fixes scope only. The linked contracts own the details.
+
+| No. | Approved decision | Owning section |
+|---|---|---|
+| 1 | Require evidence that detects contract violations. Use coverage to guide investigation. | [Framework Req 21](sweet-api-framework/requirements.md#requirement-21-testing-support) |
+| 2 | Retain permanent package-qualified identities through edits and moves. | [SPEC-RULE-4](#drafting-rules) |
+| 3 | Author criteria once in specs. Derive the trace from those criteria and existing registry relationships. | [V-SPEC-01…03](sweet-verification/requirements.md#contract-trace) |
+| 4 | Server owns authorized file transfer and bounded fallback. | [Static assets](sweet-server/design.md#static-assets) |
+| 5 | Budget for 4 KiB pages. Require E8 evidence for huge-page claims. | [Capacity and evidence](sweet-memory/design.md#capacity-and-evidence-plan) |
+| 6 | Give bounded core-local reuse its own package. Defer distributed adapters. | [Sweet Cache](sweet-cache/requirements.md) |
+| 7 | Delegate passkeys in V1. Defer native WebAuthn, DBSC and the MCP gateway. | [AUTH-16](sweet-auth/requirements.md) and [AX-08](sweet-agent-experience/requirements.md#ax-08--bound-authority) |
+| 8 | Keep provider-specific webhook acceptance and delivery in a standalone package. | [Webhooks](sweet-webhooks/requirements.md) |
+| 9 | Separate event semantics from stream transport. Check compatibility offline across supported releases. | [Events](sweet-events/requirements.md) and [SW215](sweet-api-framework/operation-ir.md#41-published-wire-compatibility--sw215) |
+| 10 | Applications own flags, experiments, entitlements, billing and notification policy. Sweet supplies reusable primitives. | [Application boundaries](#application-boundaries) |
+| 11 | Keep OKF external. Require a verified content digest before relying on the bundle. | [Research and tooling](#research-and-tooling) |
+| 12 | Keep the Bun rewrite skill in Git as a local skill. | [Research and tooling](#research-and-tooling) |
+
 ## Start here
+
+**Toolchain.** [Pixi](../../pixi.toml) and [uv](../../pyproject.toml) require Mojo
+`>=1.3.0,<1.4.0`. The [lock](../../pixi.lock) selects 1.3.0. Check the actual build
+with `pixi run --locked mojo --version`. Measurements and compiler observations
+from 1.2.0 describe that build only. Reproduce them on the lock before relying on them.
 
 **Current priority · design and formal verification.** Apply [S1](sweet-api-framework/mojo-stability.md)
 first. All Mojo implementation is held pending per-API stable markers. Start with the
@@ -21,10 +62,10 @@ Run `bash verification/setup.sh tlc && python3 verification/check.py pipeline` f
 
 | Question | Owning spec | First invariant to check |
 |---|---|---|
-| Why is Sweet architected this way? | [Philosophy](sweet-api-framework/philosophy.md) | The Twelve Laws, Tier-0 vs Tier-1 hardware fast paths, L1i/HugePage frontend budget |
-| What is the 10 µs/req `[design]` lifecycle budget & what comes from Flare? | [Request Lifecycle Perf & Flare Adoption](sweet-api-framework/request-lifecycle-perf.md) | 10-stage pipeline, 4-slot CQE `prefetcht0`, Flare PHF Paradox, Mojo 1.2 stdlib landmines |
+| Why is Sweet architected this way? | [Philosophy](sweet-api-framework/philosophy.md) | The Twelve Laws, Tier-0 vs Tier-1 hardware fast paths, instruction-cache budget and optional hot text placement |
+| What is the 10 µs/req `[design]` lifecycle budget & what comes from Flare? | [Request Lifecycle Perf & Flare Adoption](sweet-api-framework/request-lifecycle-perf.md) | 10-stage pipeline, 4-slot CQE `prefetcht0`, Flare PHF Paradox, stdlib risks identified on Mojo 1.2 |
 | What is the single source of truth for an operation? | [Canonical Operation IR](sweet-api-framework/operation-ir.md) | One `OperationSpec` + `SchemaNode` + closed 3-exit `Outcome[A, E]`, zero shadow manifests |
-| How do engineers & agents debug production hangs, crashes, and tail spikes? | [Debugging & Diagnostics](sweet-debugging/requirements.md) and [design](sweet-debugging/design.md) | Cockburn use cases, Agans 9 rules, Vostokov tagged dumps/flight recorder, Sites `<1%` timeline, Nasser detectors (`SW401..SW409`) |
+| How do engineers & agents debug production hangs, crashes, and tail spikes? | [Debugging & Diagnostics](sweet-debugging/requirements.md) and [design](sweet-debugging/design.md) | Cockburn use cases, Agans 9 rules, Vostokov tagged dumps/flight recorder, Sites `<1%` timeline, Nasser detectors (`SW401..SW411`) |
 | How can an agent understand, change and verify this operation? | [Agent experience](sweet-agent-experience/requirements.md) | One source of facts, versioned diagnostics, conservative impact analysis and replay |
 | What has actually been verified? | [Verification pilots](formal/README.md) and [target index](formal/verification-status.md) | Match evidence to the exact property, bounds and implementation |
 | What may this operation do? | [Framework](sweet-api-framework/design.md) | Declared success, failures and required ports agree with the implementation |
@@ -49,6 +90,96 @@ Run `bash verification/setup.sh tlc && python3 verification/check.py pipeline` f
 | What time is it? | [Scheduler (APScheduler parity)](sweet-scheduler/requirements.md) and [design](sweet-scheduler/design.md) | Intrusive `TimerWheel` + bitmask bucket skipping, full APScheduler trigger algebra, monotonic waits & civil cron |
 | What libraries are queued for 1-to-1 Mojo porting? | [Porting Backlog (`TODO.md`)](../../TODO.md) | `msgspec`, `asyncpg`, `alembic`, `celery`, `faststream`, `flower`, `crawl4ai`, `docling` |
 | What can we explain after cancellation or unknown-unknown failures? | [Observability](sweet-observability/requirements.md) and [design](sweet-observability/design.md) | Low-cardinality `CoreMetrics` + high-cardinality `WideEventSlot`, local tail-biased sampling, `sweet analyze` BubbleUp |
+| Which tenant may see this object or execute this job? | [Tenancy](sweet-tenancy/requirements.md) · [design](sweet-tenancy/design.md) · [tasks](sweet-tenancy/tasks.md) | Derive identity from verified input, preserve scope and reauthorize before effects |
+| Can a caller reuse a read result? | [Cache](sweet-cache/requirements.md) · [design](sweet-cache/design.md) · [tasks](sweet-cache/tasks.md) | Recheck disclosure per reader. Evicting a result preserves the durable effect claim. |
+| Can a committed change be published twice or missed? | [Events](sweet-events/requirements.md) · [design](sweet-events/design.md) · [tasks](sweet-events/tasks.md) | Atomic outbox intent, lease-fenced relay and scoped consumer inbox |
+| What does a successful webhook response promise? | [Webhooks](sweet-webhooks/requirements.md) · [design](sweet-webhooks/design.md) · [tasks](sweet-webhooks/tasks.md) | Authenticate exact bytes and commit recoverable work before acknowledgement |
+| What happens during a mixed-version rollout? | [Lifecycle Req 11](sweet-lifecycle/requirements.md) · [SW215](sweet-api-framework/operation-ir.md) · [ORM Req 67](mojo-orm/requirements.md) | Retain both readers until old traffic and durable work drain |
+| Which queue added latency under load? | [Server transport profiles](sweet-server/design.md#loaded-latency) · [Telemetry M12](sweet-observability/requirements.md) | Report missing observations, backlog and admitted load alongside latency |
+
+## Drafting rules
+
+1. **SPEC-RULE-1.** Name the trigger, responsible boundary and observable response.
+   Timing claims use [Req 18](sweet-api-framework/requirements.md) or remain design targets.
+2. **SPEC-RULE-2.** Name the invalid, duplicate, late or unavailable case and who
+   handles it. Link to the owner where a shared policy already applies.
+3. **SPEC-RULE-3.** For a regression, also state the neighboring behavior that must
+   survive. For example, rejecting a changed webhook payload must preserve the first
+   committed event and still acknowledge an identical redelivery.
+4. **SPEC-RULE-4 · Finalized 2026-12-19.** Qualify every published ID with its
+   package. Use `package/requirement/criterion` for individual criteria, for example
+   `sweet-api-framework/21/5`. Retain labels such as `sweet-auth/AUTH-19`.
+   A move preserves identity, including its original namespace. Append new criteria,
+   tombstone removals, never reuse or renumber IDs, and map split criteria to their
+   predecessor. Give anonymous list items explicit local anchors before reuse.
+   A normative change invalidates linked evidence under V-SPEC-02.
+5. **SPEC-RULE-5.** Distinguish a proposal, an adopted draft, a finalized decision,
+   implementation and evidence. A checked task or generated document cannot promote a
+   claim. [V-SPEC-01…03](sweet-verification/requirements.md) defines the trace contract.
+   A newly proposed lint rule stays advisory until benign and adverse controls exist.
+6. **SPEC-RULE-6 · Finalized 2026-12-19.** Include an architectural review for each
+   significant new or revised contract using the [five mandatory questions](../../sweet/.specify/templates/overrides/spec-template.md).
+   Identify what stays the same, who can act, who owns resources, when retirement
+   is safe and what observation would disprove the contract. Link shared answers,
+   explain inapplicable dimensions and resolve open answers before finalization.
+   See [the cache example](sweet-cache/requirements.md#architectural-review).
+7. **SPEC-RULE-7.** Choose the [requirement language](../../sweet/.specify/templates/overrides/spec-template.md#requirement-language-mandatory)
+   that fits the obligation. Use EARS+ for behavior under a trigger or condition.
+   Use RFC-style BCP 14 for conformance and interoperability. Declare the choice
+   per section when both apply. Keep each obligation under one ID.
+
+## Finding an architectural review
+
+Each active package keeps the five answers in its requirements document under
+**Architectural review**. Follow the references there for contract-specific
+exceptions. Design and task documents link back to the same answers. A proposed
+counterexample describes what would disprove a claim. It supplies no run result.
+Within a package review, local IDs inherit the package namespace unless
+another owner is explicitly named.
+
+| Area | Architectural reviews |
+|---|---|
+| Framework and extensions | [Framework](sweet-api-framework/requirements.md#architectural-review) · [Plugins](sweet-plugins/requirements.md#architectural-review) · [Lifecycle](sweet-lifecycle/requirements.md#architectural-review) · [State](sweet-state/requirements.md#architectural-review) |
+| Connections and streaming | [Server](sweet-server/requirements.md#architectural-review) · [HTTP client](sweet-http-client/requirements.md#architectural-review) · [HTTP/2](sweet-http2/requirements.md#architectural-review) · [HTTP/3](sweet-http3/requirements.md#architectural-review) · [WebSocket](sweet-websocket/requirements.md#architectural-review) · [SSE](sweet-sse/requirements.md#architectural-review) |
+| Resources and execution | [Memory](sweet-memory/requirements.md#architectural-review) · [Scheduler](sweet-scheduler/requirements.md#architectural-review) · [Tasks](sweet-tasks/requirements.md#architectural-review) · [Resilience](sweet-resilience/requirements.md#architectural-review) · [Cache](sweet-cache/requirements.md#architectural-review) |
+| Access and data | [Guard](sweet-guard/requirements.md#architectural-review) · [Auth](sweet-auth/requirements.md#architectural-review) · [Tenancy](sweet-tenancy/requirements.md#architectural-review) · [Validator](sweet-validator/requirements.md#architectural-review) · [ORM](mojo-orm/requirements.md#architectural-review) |
+| Delivery and diagnostics | [Events](sweet-events/requirements.md#architectural-review) · [Webhooks](sweet-webhooks/requirements.md#architectural-review) · [Logger](sweet-logger/requirements.md#architectural-review) · [Observability](sweet-observability/requirements.md#architectural-review) · [Debugging](sweet-debugging/requirements.md#architectural-review) |
+| Tooling and developer experience | [Agent experience](sweet-agent-experience/requirements.md#architectural-review) · [Agent tooling](sweet-agent-tooling/requirements.md#architectural-review) · [Static analysis](sweet-static-analysis/requirements.md#architectural-review) · [Style](sweet-style/requirements.md#architectural-review) |
+| Evidence and simulation | [Formal methodology](formal-verification-methodology/requirements.md#architectural-review) · [Verification](sweet-verification/requirements.md#architectural-review) · [Simulation](sweet-simulation/requirements.md#architectural-review) |
+
+The [superseded combined spec](http-client-and-logger-enhancement/requirements.md)
+remains historical. Use the HTTP client and logger reviews above for live obligations.
+
+<a id="ownership-of-draft-extensions"></a>
+
+## Application boundaries
+
+Apply tenancy wherever a tenant boundary is introduced. Events owns publication semantics independently of
+any future stream adapter. Webhooks owns provider-specific signing and acceptance.
+Loaded latency belongs to the server. Compatibility spans lifecycle, the Operation
+IR, validator and ORM. None requires a second policy catalog.
+
+| Application decision | Framework support |
+|---|---|
+| Flag rules, rollout policy and experiment statistics | [Deterministic evaluation and exposure telemetry](sweet-observability/requirements.md#optional-application-experiment-telemetry) |
+| Billing and subscription policy | [Durable transitions and reconciliation](sweet-webhooks/requirements.md) in the WH-09 application example |
+| Notification recipients, preferences and content | [Scheduling, deduplication and quotas](sweet-tasks/requirements.md#application-delivery-profiles-draft) |
+| Identity provider and approved tool exposure | [Credential eligibility](sweet-auth/requirements.md) and [executor authority](sweet-agent-experience/requirements.md#ax-08--bound-authority) |
+
+## Research and tooling
+
+> **Finalized · 2026-12-19 · Decisions 11 and 12**
+>
+> Use OKF as an external secondary source. An unpinned bundle serves discovery
+> only. For reliance, record its version, verified SHA-256, access date, source
+> document, tier, corrections and primary evidence under the [research convention](../../docs/research/README.md).
+> Keep copies out of the repository. A content pin identifies the material and
+> cannot establish a claim or a measurement.
+>
+> Git versions the [Bun rewrite skill](../../.agents/skills/bun-rust-rewrite/SKILL.md)
+> and its references. Reserve [the skills lockfile](../../skills-lock.json) for
+> external imports. Revisit registration if the skill gains an independently
+> published upstream that Sweet consumes.
 
 ## Reading order when documents disagree
 

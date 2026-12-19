@@ -1,8 +1,8 @@
 # Requirements: Sweet HTTP/3
 
 **Status:** Normative design requirements; implementation held by S1.
-**Toolchain target:** Mojo `>=1.2.0,<1.3.0`.
-**Authority:** Sweet Constitution v3.2.0, especially Principles I–XIV; [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md); [Canonical Operation IR](../sweet-api-framework/operation-ir.md); [Execution Model](../sweet-api-framework/execution-model.md); [Sweet Memory](../sweet-memory/design.md).
+**Toolchain target:** Mojo `>=1.3.0,<1.4.0`.
+**Authority:** Sweet Constitution, especially Principles I–XIV; [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md); [Canonical Operation IR](../sweet-api-framework/operation-ir.md); [Execution Model](../sweet-api-framework/execution-model.md); [Sweet Memory](../sweet-memory/design.md).
 **Scope:** QUIC v1, TLS 1.3 integration, loss recovery/congestion control, QPACK, HTTP/3, and RFC 9220 Extended CONNECT over HTTP/3. RFC 7838 Alt-Svc is the discovery mechanism. Linux is the initial runtime target.
 
 ## 1. Introduction
@@ -206,7 +206,7 @@ This package specifies design and future verification obligations only. It does 
 
 1. Public application behavior SHALL remain derived from the shared `CanonicalOpIR`; transport-specific capability failures SHALL be explicit and typed.
 2. Linux Tier-1 features SHALL be optional and probe-gated; Tier-0 remains the compatibility and correctness reference.
-3. All normative Mojo vocabulary SHALL follow Mojo 1.2.0: `def`, `mut`, `var`, `out`, `deinit`, `^`, `Pointer`, `StringSpan`, `Span[UInt8]`, `Array`, `length`, and `alloc(Layout[...])`. Specs SHALL NOT use deprecated `fn`, `borrowed`, `inout`, `StringRef`, `UnsafePointer`, or `DTypePointer`.
+3. All normative Mojo vocabulary SHALL follow Mojo 1.3.0: `def`, `mut`, `var`, `out`, `deinit`, `^`, `Pointer`, `StringSpan`, `Span[UInt8]`, `Array`, `length`, and `alloc(Layout[...])`. Specs SHALL NOT use deprecated `fn`, `borrowed`, `inout`, `StringRef`, `UnsafePointer`, or `DTypePointer`.
 
 ## 5. Requirement Traceability
 
@@ -227,7 +227,7 @@ This package specifies design and future verification obligations only. It does 
 
 ## 6. Evidence & Traceability
 
-- Sweet Constitution v3.2.0: Principles I (verified vocabulary and S1), II (INV-M1..M8), III–IV (allocation budgets and variance gate), VII (Mojo-only shipped runtime), VIII (protocol-level optimization), IX (evidence precedence), X–XII (debuggability, verification, interface consistency), and XIV (AX).
+- Sweet Constitution: Principles I (verified vocabulary and S1), II (INV-M1..M8), III–IV (allocation budgets and variance gate), VII (Mojo-only shipped runtime), VIII (protocol-level optimization), IX (evidence precedence), X–XII (debuggability, verification, interface consistency), and XIV (AX).
 - Sweet Engineering Philosophy: Laws L2–L4 (one IR, protocol seams, inert description), L5–L6 (core ownership and detach-before-park), L7–L9 (front-end discipline, kernel boundary, bounded work), L10 (honest outcomes), L11 (measurement), and L12 (crypto/parser verification).
 - Canonical Operation IR: operation types, closed `Outcome`, shared transport mapping, capability-derived obligations, diagnostics `SW302`, and S1 hold.
 - Execution Model: nonblocking workers, bounded event turns, independent request completion, timer fairness, and disconnect/capacity semantics.
@@ -236,3 +236,35 @@ This package specifies design and future verification obligations only. It does 
 - Linux platform references for future implementation review: `recvmmsg(2)`, `sendmmsg(2)`, `udp(7)` (`UDP_GRO`, `UDP_SEGMENT`), `socket(7)` (`SO_ATTACH_REUSEPORT_EBPF`, `SO_TXTIME`), and the Linux FQ qdisc documentation. Kernel availability and ABI details are runtime-probed, not assumed.
 - Flare is a design-study and measurement reference only; Constitution DR-02 prohibits treating it as Sweet's implementation foundation. The exact upstream revision and harness configuration MUST be pinned before comparative benchmark claims.
 
+
+### GOAWAY and transport evidence
+
+Stop new request admission on GOAWAY. Server boundaries SHALL be valid
+client-bidirectional stream IDs and never increase. After the initial
+maximum advisory, send the first ID that will not be processed within the
+drain budget. Reject requests at or above that ID. Apply [CLI-08](../sweet-http-client/requirements.md)
+on a fresh connection. Lower incomplete IDs are uncertain.
+
+G-QUIC remains a pending native Mojo study. Require independent peer
+interoperability, loss/reordering, migration, anti-amplification, shutdown
+and fallback traces, bounded memory and matched H2/H3 loaded latency before
+promotion. Apply the [memory matrix](../sweet-memory/design.md#zero-copy-boundary-matrix)
+to datagram leases.
+
+## Architectural review
+
+### Loss recovery (Requirement 3, Requirement 9, Requirement 10, Requirement 11)
+
+- **Identity** — A stream byte range stays the same when retransmission uses a new packet number on the owning QUIC connection.
+- **Authority** — The owner checks timer generation, current deadline and outstanding ranges before scheduling recovery. An ACK can invalidate queued recovery work.
+- **Ownership** — The connection owns recovery records and stream data. The UDP runtime holds submitted batch buffers through kernel retirement.
+- **Lifetime** — Retire recovery data once acknowledged or abandoned with no remaining recovery references. Independently wait for every kernel reference before recycling batch storage.
+- **Evidence (hypothetical)** — A delayed loss timer fires after slot reuse and sends old stream bytes on the replacement connection.
+
+### Discovery and replay (Requirement 6, Requirement 7, Requirement 10)
+
+- **Identity** — The original origin and logical request survive changes of alternative endpoint and racing connection.
+- **Authority** — Recheck alternative validity and origin authentication before relying on a candidate. Check replay safety before early data and reassess request disposition before resending after rejection.
+- **Ownership** — Discovery retains endpoint metadata. Each connection owner retains its handshake and packet state. Selecting a winner transfers request scheduling to that path.
+- **Lifetime** — Expiry removes discovery permission. A losing path stops competing immediately but its timers must be fenced and submitted packets retired before freeing its state.
+- **Evidence (hypothetical)** — A delayed H3 handshake wins after H2 has dispatched and a second copy of an unsafe mutation reaches the origin.

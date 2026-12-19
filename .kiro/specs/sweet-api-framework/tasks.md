@@ -1,5 +1,7 @@
 # Sweet implementation plan
 
+[Architectural review](requirements.md#architectural-review)
+
 Only the checked experiments have evidence here. The [roadmap](implementation-roadmap.md)
 defines release gates. The [original backlog](history/tasks.md) preserves older task IDs
 for research and feature discovery. The unchecked Mojo tasks below are **held** under [Req 27 and S1](mojo-stability.md).
@@ -74,7 +76,7 @@ to each milestone. A prototype run cannot close a product deliverable.
 ## 2. Serve it on one worker (Req 1, 7–9, 13, 17, 19–20, 23–24)
 
 - [ ] Apply logger D4/D5, then D1–3 and D9–12, then D6–8 with regression tests and
-  enabled-level allocation checks. Follow the [logger plan](../http-client-and-logger-enhancement/tasks.md).
+  enabled-level allocation checks. Follow the [DR-19 ledger and wave order](../sweet-logger/tasks.md).
 - [ ] Implement [memory](../sweet-memory/design.md) pools, arenas, budgets and completion
   ownership. Test INV-M1–8, epoch rollover, partial acquisition, stale handles,
   allocation control, cancellation and delayed completions under real I/O.
@@ -96,7 +98,7 @@ to each milestone. A prototype run cannot close a product deliverable.
   and Mojo DNS over UDP and TCP per N1. Prove blocking calls are excluded from reactor workers.
 - [ ] Add PostgreSQL in [ORM order](../mojo-orm/tasks.md), including scoped cursors,
   timeout recovery and pool reset. Pass G-PG-PIPE before opt-in pipelining.
-- [ ] Execute SP-2 and SP-3 or record each fallback per the package gates. Follow
+- [ ] Keep the recorded SP-2 and SP-3 fallbacks until a replacement passes its gate. Follow
   [task](../sweet-tasks/tasks.md) and [scheduler](../sweet-scheduler/tasks.md) plans.
   Test transactional enqueue, ambiguous commit, expired lease, old ack, isolated
   payload, cron leader turnover and cold restart without persisted history.
@@ -113,3 +115,21 @@ to each milestone. A prototype run cannot close a product deliverable.
   profiles and publish the machine, raw runs and variance. Test portable fallback.
 - [ ] Compare routing alternatives and application build costs. Gate SIMD parsing,
   additional protocols, new backends and compiler work per the roadmap.
+
+## Research runs still awaiting evidence
+
+These are [audit](../../../docs/research/FINDINGS-DISPOSITION.md) references
+under the existing gates. They introduce no new release prerequisite. On an
+admitted slice, retain the exact question, draft revision, workload, comparator,
+failure cases and raw result. Record an abandoned comparator separately. A
+fallback decision leaves the original empirical question unanswered.
+
+| Source | Where to pick up the work |
+|---|---|
+| [R2 E1–7](../../../docs/research/02-memory-architecture.md) | Memory owns allocation counts, six misuse cases, route sizing, reset, overload and cross-core release. Coordinate the final buffer comparison with R4 E2 and report lease retention as well as throughput. |
+| [R3 X1–8](../../../docs/research/03-orm-deep-dive.md) | ORM owns hydration, uncontended checkout, identity map, statement replay, tenant isolation, pooler compatibility, authentication support and query-depth limits. Keep [checkout eligibility and recovery](../mojo-orm/tasks.md) separate from the fast-path timing. |
+| [R4 E1–7](../../../docs/research/04-http-transport.md) | Server owns parser variants, receive buffers, SQPOLL and drain. Client owns sync bridging and address racing. Retain QUIC as a later investigation. Under N1 compare native scalar and optimized parsing only. That comparison cannot yield a historical llhttp result. |
+| [R5 E1–8](../../../docs/research/05-observability.md) | Logger owns allocations, stripping, publication, clocks and overload. Observability owns instruments, exposition and tracing. Keep cross-core publication behind E3 even if the single-worker path passes. |
+| [R6 E1–7](../../../docs/research/06-runtime-services.md) and [DR-20 SP-1–3](../../../docs/research/10-toolchain-migration-notes.md) | Scheduler owns wheel choice and cron, tasks own the queue, durability and registry, lifecycle owns freeze and health cost. Link E3/E4 to SP-1/SP-2 where workloads coincide. Keep each criterion visible and count one run once. |
+| [R7 E-F5](../../../docs/research/07-flare-foundation-evaluation.md) | The upstream memory study remains post-V1. DR-02 and N1 retire the other comparisons. |
+| [R8b E8b-1–7](../../../docs/research/08b-platformatic-perf-engineering.md) | Coordinate write batching, database pipelining, CRC, journal growth, dispatch, CI variance and profile export with the owning package. Apply the roadmap's measurement gates before promoting any variant. |

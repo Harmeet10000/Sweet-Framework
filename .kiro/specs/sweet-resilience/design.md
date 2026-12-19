@@ -1,8 +1,10 @@
 # Design: Sweet Resilience (Tenacity + EffectTS `Schedule`)
 
+[Architectural review](requirements.md#architectural-review)
+
 **Status:** Normative architecture target; implementation is held by S1 and N1.
-**Toolchain target:** Mojo `>=1.2.0,<1.3.0`.
-**Authority:** [Sweet Constitution v3.2.0](../../../sweet/.specify/memory/constitution.md), [Canonical Operation IR](../sweet-api-framework/operation-ir.md), [Sweet Memory](../sweet-memory/design.md), [Sweet Scheduler](../sweet-scheduler/design.md), and [requirements](requirements.md).
+**Toolchain target:** Mojo `>=1.3.0,<1.4.0`.
+**Authority:** [Sweet Constitution](../../../sweet/.specify/memory/constitution.md), [Canonical Operation IR](../sweet-api-framework/operation-ir.md), [Sweet Memory](../sweet-memory/design.md), [Sweet Scheduler](../sweet-scheduler/design.md), and [requirements](requirements.md).
 
 ---
 
@@ -61,7 +63,7 @@ Both `RetryBudgetSlot` and `CircuitBreakerSlot` share the same FPU-free monotoni
    - `delta >= 2` (**idle/cold-start jump**): `prev = 0; curr = 0; slot.window_idx = bucket_idx` (prevents 5-minute-old bursts from granting phantom retry budget or tripping stale breakers).
 2. `elapsed_ns = now_ns - (bucket_idx * window_ns)`; `prev_weight_q16 = ((window_ns - elapsed_ns) << 16) // window_ns` (`0..65536`).
 3. `eff_count = UInt64(curr) + ((UInt64(prev) * prev_weight_q16) >> 16)` (safe up to `UInt32.MAX` without `UInt64` overflow).
-4. **Single `RetryBudget` Authority & Strict Admission:** `sweet-resilience` owns the single `RetryBudgetSlot` per `(origin_id | port_id)`. `allowed = max(UInt64(min_floor_per_core), (eff_reqs * UInt64(ratio_bps)) // 10_000)`, admitting a retry/hedge iff strict `eff_retries < allowed` **after** deadline + `Retry-After` feasibility passes, with a freeze-time nested retry-amplification product cap `<= 4` (`RES-12`). Setting `min_floor_per_core = 1` over `10s` (`0.1 retry/s/core`, configurable `0..100`) lets cold-start probes retry transient blips while capping a 64-core box at `<= 6.4 retries/s` during total outage (versus `192 retries/s` under a naive `3/s/core` floor).
+4. **Single `RetryBudget` Authority & Strict Admission:** `sweet-resilience` owns the single `RetryBudgetSlot` per `(origin_id | port_id)`. `allowed = max(UInt64(min_floor_per_core), (eff_reqs * UInt64(ratio_bps)) // 10_000)`, admitting a retry/hedge iff strict `eff_retries < allowed` **after** deadline + `Retry-After` feasibility passes, with a freeze-time nested retry-amplification product cap `<= 4` (`RES-12`). The floor applies independently per core. With 64 active cores a floor of one can authorize 64 near-simultaneous retries at low volume. For a strict ratio set the floor to zero. A fleet ceiling or a partition of it remains an independent hard limit. Do not infer an instantaneous rate bound from the width of a window.
 
 ---
 

@@ -74,9 +74,10 @@ Two synthesis resolutions are encoded normatively here: (a) the task-intent payl
 
 #### Acceptance Criteria
 
-1. THE queue SHALL support an optional `idempotency_key` column with a unique partial index (state not in `done`)
+1. THE queue SHALL scope the optional `idempotency_key` to the verified tenant and queue namespace. Enforce uniqueness for non-null keys while state differs from `done`. Each newly accepted task SHALL receive a distinct durable intent ID, even when a publisher reuses a completed task’s key. Duplicate returns, retries and replay preserve the original intent ID.
 2. WHEN a conflicting insert occurs, THE broker SHALL return `Ok(duplicate)` with the existing task id (publish-side dedup, JetStream `Nats-Msg-Id` precedent)
 3. Publish deduplication SHALL be distinguished from execution safety. On redelivery the same row may run again. Require idempotent handlers or a durable business key enforced atomically with the effect, including downstream APIs where relevant
+4. Before external dispatch persist a stable downstream key per effect. Frame the verified scope, durable intent ID and effect discriminator using [TenantScope framing](../sweet-tenancy/design.md#tenantscope) under TEN-02. Exclude attempt and clock. A reusable publish key alone cannot identify an intent. Preserve any additional business-level uniqueness constraint across separate intents. Persist any returned provider idempotency token securely and reuse it under the same scope on permitted retries. Preserve this mapping through replay and unresolved outcomes. Apply RES-03-G before resending after ambiguity.
 
 ### Requirement 4: Retries
 
@@ -138,6 +139,10 @@ Two synthesis resolutions are encoded normatively here: (a) the task-intent payl
 1. THE executor SHALL enforce per-task-name concurrency caps (apscheduler `max_instances` analog) so one task type cannot starve the pool
 2. THE queue layer SHALL own fairness — not the executor (Celery prefetch-starvation caveat; `rate_limit` is per-worker and the queue must not replicate that confusion)
 
+3. Partition eligible work by tenant and class under explicit capacity limits. Charge claimed, prefetched and unacknowledged work. V1 rotates bounded service shares across eligible tenants without priority fields. V2 priority classes require distinct queues and separately budgeted worker capacity. Where priorities are enabled, reserve a minimum share for lower classes or use bounded aging with deterministic ties. No strict-priority-only policy.
+4. Declare maximum dwell or counted shedding per class. Under sustained saturation by one tenant, an eligible second tenant receives its configured share or an explicit refusal within that bound. Never select work beyond the consumer's safe claim capacity.
+5. Bound the scheduling table itself. Reject new partitions at capacity, without merging tenants or evicting active claims. Export aggregate starvation counters and per-class oldest age, never dynamic tenant labels.
+
 ### Requirement 9: Observability
 
 **User Story:** As an operator, I want queue depth, lease, dead, and lag metrics on per-core cells, so that task-queue health is observable with the same contracts as the rest of the framework.
@@ -148,6 +153,7 @@ Two synthesis resolutions are encoded normatively here: (a) the task-intent payl
 
 1. THE queue SHALL expose queue depth, lease-expired count, dead count, `enqueue_commit_lag_ms`, and per-core executor utilization as metrics per the observability spec (per-core cells, scrape merge)
 2. THE durability-window experiment (R6 E5: p50/p99 `enqueue_commit_lag_ms` at batch sizes 1/8/64 under 10k req/s enqueue load) SHALL be committed and its output documented
+3. Configure bounded alarm windows and thresholds for p99 enqueue commit lag, lease expiry rate and sustained excess of arrivals over successful service. Alert separately on dead-letter growth even at flat depth. Count new dead letters before retention or redrive can hide them. Depth alone cannot establish a stall.
 
 ### Requirement 10: No Result Backend in V1
 
@@ -208,6 +214,11 @@ to the versioned registry so a retired hash cannot silently resolve to another t
 6. EACH queue SHALL declare a durability dial: `flush: local | replicated | survivable`, with the documented failover gap (the last interval before a crash is lost) stated, not hidden (A8b-6.5)
 7. THE consume path SHALL be pull-based over arena-batched fetches with an explicit `min_bytes`/`max_wait` fetch shape (kafka consumer defaults minBytes=1, maxBytes=50 MB, maxWaitTime=5 s are cited starting points [measured defaults, not sweet constants]) and SHALL NOT prefetch beyond the consumer arena's capacity (A8b-6.7)
 
+8. During [deployment skew](../sweet-lifecycle/requirements.md), exercise old and new workers against each supported payload. Resolve the exact schema pin first. Unknown versions or hashes go to quarantine with a reason, without dispatch. Journal recovery may not skip a corrupt record.
+9. Commit the intent, scoped effect identity, immutable fingerprint and [AUTH-21 execution envelope](../sweet-auth/design.md#89-executionidentity-and-independent-freshness-proofs-auth-2021) together. Retry and redelivery preserve the first three and allocate a fresh attempt ID. Re-authorize at claim and before each effect. Quarantine an absent or malformed envelope. Denial is terminal. Unavailable freshness evidence permits bounded waiting only, never an implicit worker grant.
+10. TTL is independent of handler and lease timeouts. Persist expiry against the durable store clock. Return remaining TTL at claim, conservatively anchor it to the worker's monotonic time **before** that round trip, and clamp by the local deadline. Never compare raw monotonic stamps across hosts. Recompute on redelivery. Check before every dispatch and after quota waits. Expiry dead-letters with `expired_before_dispatch` and makes no provider call.
+11. For an ambiguous external effect keep the same identity and reconcile before any further send. Expiring a job cannot erase an uncertain claim. Retain deduplication state through the replay horizon and until ambiguity resolves, whichever is later. If the retained-effect budget fills, stop admitting work that needs it and report saturation. Dead-set eviction cannot free a live effect record. [Events](../sweet-events/requirements.md) owns atomic publication and inbox processing.
+
 ### Requirement 14: Durable Tier Throughput Gate
 
 **User Story:** As an owner, I want the PostgresBroker held to a measured throughput gate with an explicit escape hatch, so that the durable tier's cost is a decision, not a discovery.
@@ -225,9 +236,18 @@ to the versioned registry so a retired hash cannot silently resolve to another t
 1. **Redis / NATS broker adapters** — V2; promoted to V1 only if the Requirement 14 PG-throughput gate fails (DR-28; R6 §7 E2)
 2. **Result backend** — V2 behind a `ResultBackend` trait (Requirement 10)
 3. **Priorities** — V2 (R6 §A.4; Redis n-lists emulation evidence shows the trap to avoid)
-4. **WAL fallback for broker-outage buffering** — V2 (rough_plan_server mmap WAL idea; R8b durable-workflows findings may refine it; R6 §A.4)
+4. **WAL fallback for broker-outage buffering** — V2 (historical mmap WAL proposal in `1109985:docs/rough_plan_server.md`; R8b durable-workflows findings may refine it; R6 §A.4)
 5. **Cross-node worker leases beyond the DB row lock** — V2 (R6 §A.4)
 6. **Temporal-class durable execution** — V3+ study item; the four-service operational weight is the documented reason (R6 §A.1 finding 1)
+
+### Queue progress and cancellation
+
+Apply [M12](../sweet-observability/requirements.md) to intent rings, commit batches,
+ready queues and lease waiters. Record `*_oldest_age_ms` alongside depth, including
+reserved capacity. Under [P-S11](../sweet-scheduler/design.md), detach a cancelled
+waiter once. A cancelled commit waiter supplies no evidence of rollback. Preserve the
+operation ID for later resolution. On shutdown, account for every queued item by
+completion, durable transfer or explicit loss within the owning budget.
 
 ## Non-Functional Requirements
 
@@ -250,7 +270,7 @@ to the versioned registry so a retired hash cannot silently resolve to another t
 
 ### Compatibility
 
-1. THE implementation SHALL compile with Mojo 1.2.0 stable under the ratified pin (constitution Principle I; DR-01): `def`, `(imm)/mut/var/out/deinit/ref`, `Pointer`, `StringSpan`, `alloc(Layout)`, `Array`, `length`
+1. THE implementation SHALL compile with Mojo 1.3.0 stable under the current pin (Principle I, stable channel per DR-01): `def`, `(imm)/mut/var/out/deinit/ref`, `Pointer`, `StringSpan`, `alloc(Layout)`, `Array`, `length`
 2. THE envelope SHALL be version-tagged for rolling upgrades (`version u16`; R8a T1 discipline)
 3. The durable tier SHALL run on PostgreSQL via the mojo-orm native wire transport (mojo-orm A5)
 
@@ -264,3 +284,47 @@ to the versioned registry so a retired hash cannot silently resolve to another t
 - **Primary sources:** `docs/research/06-runtime-services.md` §A.1–A.5 (findings, comparison, spec draft requirements 1–10, V1 slice, risks) and §6 X1/X5 (risk register); `docs/research/08b-platformatic-perf-engineering.md` §3.3 (A8b-5 produce path, A8b-6 journal & recovery, A8b-7 wire discipline).
 - **Synthesis decisions:** DR-10 (new spec, at-most-once caveat normative), DR-20 (SP-3 freeze gate), DR-28 (Redis/NATS + result backend + WAL deferrals with triggers), R10 §8 T-2 (payload placement resolution — encoded as Requirement 11 and design.md TaskIntent), R10 §8 T-5 (commit-batcher rename), R10 §7 risks 7 (durability window — this spec is the named owner), R10 §6 Steps 2 and 9 (spike gate; implementation ordering: timer wheel → broker).
 - **Cross-references:** sweet-memory (INV-M3 ownership law; Block_Pool overflow path), sweet-scheduler (delayed retries park on the per-core timer wheel), sweet-lifecycle (worker drain budgets; admin-socket dead-set endpoints), sweet-observability (M5/M9 gauge and self-metric contracts), mojo-orm amendments A5/A8 (native wire transport, pool checkout — MERGE-B).
+
+## Application delivery profiles (draft)
+
+> **Finalized · 2026-12-19 · Decision 10.** Applications choose notification
+> content, recipients and preferences. Sweet supplies durable scheduling,
+> deduplication, rate limits and reconciliation for uncertain delivery.
+
+**Payloads.** Reject payloads exceeding the queue's byte cap before commit. An
+application may explicitly replace a larger payload with a bounded immutable
+reference under the [events contract](../sweet-events/requirements.md). Store
+and authorize the object first, cover the replay horizon and reclaim orphaned
+objects if enqueue fails. A missing reference never counts as a completed job.
+
+**Notifications.** The application owns recipients, preferences, suppression and
+channel adapters. Within this profile, persist one intent and expand it into distinct
+recipient/channel effects. Deduplicate by scoped intent, recipient and channel through
+the retry window. Recheck preferences, authority, TTL, channel size and quotas before
+delivery. Record suppression without exposing recipient details. Use RES-14 with
+bounded attempts and explicit delivered, failed, suppressed, expired and uncertain
+outcomes. Distinguish provider acceptance from proof of recipient delivery.
+
+Aggregate digest windows in durable storage. Atomically seal a window and commit its
+outgoing intent with a single dedupe key. A crash before sending must leave it
+recoverable. Only an explicitly loss-tolerant at-most-once class may use volatile
+aggregation. At capacity defer within TTL or shed with a counted reason. No
+framework-owned notification service or channel SDK is required.
+
+## Architectural review
+
+### Delivery (Requirements 3, 4, 6.1–6.3, 13.10)
+
+- **Identity** — Task identity survives redelivery. Each claim advances the lease generation.
+- **Authority** — Atomically compare task ID, generation and active lease on renew, ack and fail. Check TTL separately from cooperative deadlines.
+- **Ownership** — The store owns claim state. The worker owns the running attempt and its local resources.
+- **Lifetime** — Lease lapse permits redelivery. Keep old attempt storage until its handler and delayed users finish, even after the store rejects its ack.
+- **Evidence (hypothetical counterexample)** — After a second claim, a late first ack removes the newer claim.
+
+### Payload transfer (Requirements 2, 11.1–11.5, 12)
+
+- **Identity** — The header and copied payload describe the same intent across the handoff.
+- **Authority** — Validate wire bounds before copying and resolve offsets only against the owning slot or block.
+- **Ownership** — The producer copies into the ring or uses its own overflow block and copies into receiver storage before handoff.
+- **Lifetime** — Release producer overflow after copy. Reuse the slot only once the consumer has finished reading or taken its own copy for delayed processing.
+- **Evidence (hypothetical counterexample)** — A delayed consumer sees different payload bytes after the enqueueing request resets.

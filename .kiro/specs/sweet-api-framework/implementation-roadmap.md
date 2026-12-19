@@ -1,5 +1,7 @@
 # Sweet implementation roadmap
 
+[Architectural review](requirements.md#architectural-review)
+
 [S1](mojo-stability.md) controls current work across every milestone. **Design and
 external verification only** until an individual slice is admitted. Start with runtime
 ownership and the [socket-free protocol](execution-model.md), then framework contracts
@@ -21,7 +23,7 @@ The clean-build audit gates release. Keep old libraries out of every fallback.
 | 4. Scale on evidence | Per-core ownership and bounded queues, independent io_uring adapter, accept and dispatch comparisons | Mixed-load gate below, no cross-core frees, no missed completions, recorded overload recovery |
 | Later | Alternative protocols, backends and compiler work | Each proposal names a current bottleneck, compatibility test, fallback and measurable win |
 
-**Dependencies.** Preserve DR-19 logger fix order after the migration. Finish memory ownership
+**Dependencies.** After migration and S1 admission, follow [DR-19](../sweet-logger/tasks.md) starting with D4 file append and D5 UDP socket lifetime and size limits. Finish memory ownership
 before enabling borrowed parser views. Start with minimal lifecycle, clocks and telemetry
 in the first slice, then finish the package contracts as their consumers land. Use
 nonblocking sockets with level-triggered epoll as the first Mojo reactor. Direct Linux
@@ -101,7 +103,7 @@ serialization, enabled telemetry and framework error paths. Track application an
 runtime use separately and report end-to-end totals. Compare process RSS with the memory
 ledger. Pooled reservation and active slices of that same pool count once.
 
-**Dispatch, L1i frontend & parked-I/O cost.** Compare a direct handwritten route, hybrid `.rodata` MPH + flat-radix index, Profile-Stratified Hybrid Lowering (Tier-A L1i-resident `< 4 KiB` descriptor core + Tier-B selective `@hot` specialization packed into a 2 MiB HugePage `.text.sweet.hot`), and full monomorphization at **1, 10, 100, 500, and 1,000 routes** (each with a 5-field schema + auth). Include late hits, shared prefixes, misses, method mismatch and uniform versus skewed traffic. Record clean build time, one-handler edit time, peak compiler RSS, `.text.sweet.hot` size, L1i/µop-cache/BTB/iTLB misses via `perf stat`, and 10,000-concurrent parked `PendingSlot` worker RSS (`B-IR-1..B-IR-4` in [operation-ir.md](operation-ir.md)). Keep the simplest implementation meeting the target. Reject a faster microbenchmark if full-load p99, 500-route L1i behavior, or compile/edit cost regresses without an explicit measured tradeoff.
+**Dispatch, L1i frontend & parked-I/O cost.** Compare a direct handwritten route, hybrid `.rodata` MPH + flat-radix index, Profile-Stratified Hybrid Lowering (Tier-A L1i-resident `< 4 KiB` descriptor core + Tier-B selective `@hot` specialization in `.text.sweet.hot` on base pages and separately with confirmed large-page backing where available), and full monomorphization at **1, 10, 100, 500, and 1,000 routes** (each with a 5-field schema + auth). Include late hits, shared prefixes, misses, method mismatch and uniform versus skewed traffic. Record clean build time, one-handler edit time, peak compiler RSS, `.text.sweet.hot` size, L1i/µop-cache/BTB/iTLB misses via `perf stat`, and 10,000-concurrent parked `PendingSlot` worker RSS (`B-IR-1..B-IR-4` in [operation-ir.md](operation-ir.md)). Keep the simplest implementation meeting the target. Reject a faster microbenchmark if full-load p99, 500-route L1i behavior, or compile/edit cost regresses without an explicit measured tradeoff.
 
 **DX and AX.** From a clean checkout add one route, replace its repository in a test,
 then remove a provider and introduce an unmapped error. Require one declaration, zero

@@ -1,5 +1,7 @@
 # Semantic diffs, architecture lint and verification selection
 
+[Architectural review](requirements.md#architectural-review)
+
 Build typed directed edges from consumers to dependencies. Distinguish declaration,
 middleware order, schema, provider, scope, ownership, capability, import, evidence and
 test edges. Each edge carries a source range, target profile and derivation. Name each

@@ -1,5 +1,7 @@
 # Implementation Plan: Sweet State (XState v5 + EffectTS Statechart Engine)
 
+[Architectural review](requirements.md#architectural-review)
+
 **[S1](../sweet-api-framework/mojo-stability.md) & [N1](../sweet-api-framework/native-migration.md) · implementation held.**
 
 ### Phase 0 — `.rodata` `MachineTable` Compiler & Static Analyzer

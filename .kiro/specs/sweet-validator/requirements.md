@@ -564,7 +564,7 @@ Sweet Validator serves as a critical security and data integrity layer for both 
 8. THE Validator SHALL support automatic OpenAPI schema generation from validation schemas
 9. THE Validator SHALL use Sweet's Arena allocator for zero-allocation validation
 10. FOR ALL validated requests, invalid requests SHALL be rejected before handler invocation
-11. THE Validator SHALL wire to the framework's comptime route metadata and the pipeline error-mapper conventions (master Req 5/Req 14 as amended: middleware pipeline + plugin-scoped error mappers); validation failures SHALL map to the ROP `ValidationError` taxonomy (rough_plan_blitz Phase 2/3), not an ad-hoc error shape — **Amended:** 08a T8 V-2 / DR-21
+11. THE Validator SHALL wire to the framework's comptime route metadata and the pipeline error-mapper conventions (master Req 5/Req 14 as amended: middleware pipeline + plugin-scoped error mappers); validation failures SHALL map to the ROP `ValidationError` taxonomy (historical `1109985:docs/rough_plan_blitz.md`, Phases 2–3), not an ad-hoc error shape — **Amended:** 08a T8 V-2 / DR-21
 
 ### Requirement 32: Mojo ORM Field Validation Integration
 
@@ -893,6 +893,12 @@ In the Pydantic Settings profile, use [S1–S5](design.md#settings) for source p
 9. WHEN migration fails, THE Validator SHALL provide diff showing incompatibility
 10. FOR ALL schema migrations, round-trip migration SHALL preserve semantic meaning (migrate(migrate(x, v1→v2), v2→v1) ~= x)
 
+11. Migration transforms a model. Wire compatibility requires the original bytes to remain readable without that transformation.
+12. Published schemas declare `backward` (new reads old), `forward` (old reads new), `full` (both) or `none` (isolated new lineage only). [SW215](../sweet-api-framework/operation-ir.md) checks every supported historical version.
+13. Declare `reject | ignore | preserve` for unknown fields. Reject yields a value-blind 422 on HTTP or typed rejection offline. Ignore is limited to optional extensions. Preserve retains unknown encoded fields byte-for-byte within explicit byte and count caps. Fail on ambiguity, duplicate aliases, overflow or unsupported required versions. Never forward unknown fields as trusted input.
+14. Check required presence before applying defaults. A successful parse establishes structure only. Resolve references, policy and authority independently before effects.
+15. Codec views expire with their cursor and input epoch. Copy retained data into bounded owned storage before release or suspension. At freeze require the alignment and lifetime proof in the Operation IR. A retained unknown field follows the same rule.
+
 ### Requirement 51 · Behavioral compatibility
 
 Target the entire stable v2 public behavior of Pydantic 2.12.5 and Pydantic Settings 2.12.0 in Mojo. The [port contract](design.md) governs compatibility mode where 1–50 differ. Each public export, option, method and documented submodule behavior needs a named Mojo equivalent, ownership rule, differential case and status. Count unsupported and missing behavior explicitly. Python import or ABI compatibility is outside the runtime contract. Keep the strict Sweet wire profile selectable and disclose each difference.
@@ -974,8 +980,26 @@ to decide whether a specialization ships.
 
 ### Maintainability
 
-1. THE Validator SHALL achieve 90%+ code coverage with unit tests
+1. Report line and branch coverage against the investigation targets in [framework Req 21](../sweet-api-framework/requirements.md). Gate releases on distinguishing contract evidence.
 2. THE Validator SHALL provide property-based tests for all constraint types
 3. THE Validator SHALL include comprehensive API documentation
 4. THE Validator SHALL follow semantic versioning for releases
 5. THE Validator SHALL maintain compatibility test suite for schema evolution
+
+## Architectural review
+
+| Question | Decoding and reuse (Req 35, 37, 47, 54) |
+|---|---|
+| Identity | Match schema structural digest and exact input bytes. Resolve aliases to a single field ordinal even when wire spellings differ. |
+| Authority | Freeze admits only pure eligible schemas to memoization. Run declared external checks only after successful local validation and independently of any prior request. |
+| Ownership | Input storage backs borrowed spans. The core owns bounded cache slots and returns an owned or arena copy. Transfer owned inputs to delayed checks. |
+| Lifetime | Expiry or schema replacement ends reuse. Release input after its last borrow, slots after copies finish and delayed inputs after the operation stops accessing them. |
+| Evidence (hypothetical) | Force two different inputs into one hash bucket. Returning the first result for the second would violate Req 47.3. |
+
+| Question | Settings reload (Req 52, 54.5–54.6) |
+|---|---|
+| Identity | Each immutable generation binds validated values to per-leaf source provenance. |
+| Authority | Use only permitted source ports and declared precedence on every reload. Publish only a fully validated candidate. |
+| Ownership | The loader owns pinned descriptors and candidate bytes. Atomic publication hands the snapshot to readers. Diagnostics retain redacted provenance. |
+| Lifetime | On failed reload retain the current generation. Close descriptors after outstanding reads finish and retire superseded secret storage only after the last reader releases it. |
+| Evidence (hypothetical) | Interrupt a nested secret read while an old reader is pinned. A mixed generation or raw secret in the failure report would violate the contract. |

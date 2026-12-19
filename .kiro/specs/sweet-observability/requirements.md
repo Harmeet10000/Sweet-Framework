@@ -2,13 +2,13 @@
 
 ## Introduction
 
-This document specifies the metrics, tracing, and canonical wide-event requirements for the sweet framework: a compile-time metric registry with per-core metric cells merged at scrape, the CardinalityGuard against label explosion, the admin `/metrics` endpoint in Prometheus text format, W3C Trace Context parsing with zero allocation, deterministic head sampling, arena-owned span records, per-core span rings, NDJSON V1 export through the logging pipeline, and **Component W** — arbitrarily-wide canonical structured request events (`WideEvent`) with zero-alloc local tail-biased target-rate sampling, event-driven SLO classification, and offline BubbleUp-style dimension-diffing (`sweet analyze`) adapted from Charity Majors, Liz Fong-Jones & George Miranda (*Observability Engineering*). The binding constraint is inherited from the research program: **observability must never break the zero-alloc hot path** (R5 preamble; Constitution v3.2.0 Principles II, III, V).
+This document specifies the metrics, tracing, and canonical wide-event requirements for the sweet framework: a compile-time metric registry with per-core metric cells merged at scrape, the CardinalityGuard against label explosion, the admin `/metrics` endpoint in Prometheus text format, W3C Trace Context parsing with zero allocation, deterministic head sampling, arena-owned span records, per-core span rings, NDJSON V1 export through the logging pipeline, and **Component W** — arbitrarily-wide canonical structured request events (`WideEvent`) with zero-alloc local tail-biased target-rate sampling, event-driven SLO classification, and offline BubbleUp-style dimension-diffing (`sweet analyze`) adapted from Charity Majors, Liz Fong-Jones & George Miranda (*Observability Engineering*). The binding constraint is inherited from the research program: **observability must never break the zero-alloc hot path** (R5 preamble; Constitution Principles II, III, V).
 
 The spec supersedes master-spec Req 24's eight bullets (Req 24 becomes a pointer at the amendment pass, mirroring the pointer pattern; R10 §3.3 OBS-1) and integrates three refinements ratified in the synthesis: R8a §3.6 observability configuration rules (sampler enum fail-loud, noise filters, instance identity at scrape-merge, boot-time-only label changes), R8b F-L6 subscriber-gated heavy tracing, and R8b A8b-9 dev-mode profiling surface (design.md, Component P). OTLP export and in-process cross-service distributed tail sampling are explicit non-goals with triggers (R5 §3.2 non-goals; DR-28).
 
 **Source precedence:** house-format encoding of `docs/research/05-observability.md` §3.2 (R5), approved for merge by R10 §3.0 item N2 / decision DR-09. Metric invariants are canonically namespaced `INV-OBS-M1..M5` (disjoint from `sweet-memory` `INV-M1..M8`), and ring-transport invariants map to `sweet-logger` `INV-LOG-1..10` (superseding research-draft `INV-L1..L6`). Additive requirements `W1–W6`, invariants `INV-W1..W6`, and properties `P-W1..P-W6` extend `M1–M11` and `T1–T11`.
 
-**S1 Stability & Implementation Hold (Constitution v3.2.0 Principle I):** All Mojo implementation of these requirements is held under [S1](../sweet-api-framework/mojo-stability.md) pending Modular `@stable` API marker inventory on the ratified `mojo >=1.2.0,<1.3.0` pin. Wire schemas, invariants, sampling math, and offline CLI contracts remain normative now.
+**S1 Stability & Implementation Hold (Constitution Principle I):** All Mojo implementation of these requirements is held under [S1](../sweet-api-framework/mojo-stability.md) pending Modular `@stable` API marker inventory on the current `mojo >=1.3.0,<1.4.0` pin. Wire schemas, invariants, sampling math, and offline CLI contracts remain normative now.
 
 ## Glossary
 
@@ -57,7 +57,7 @@ The spec supersedes master-spec Req 24's eight bullets (Req 24 becomes a pointer
 
 1. WHEN a counter is incremented on a core, THE Core_Metrics cell SHALL perform a local (non-atomic when the cell is core-private) integer add
 2. THE Scrape SHALL merge per-core counters using the descriptor's aggregation (default sum)
-3. THE merged counter series SHALL equal the total events recorded within one scrape interval (property P-M1)
+3. THE merged counter series SHALL equal the total events recorded within one scrape interval (property P-OBS-M1)
 
 ### Requirement M3: Latency Histograms
 
@@ -151,7 +151,7 @@ The spec supersedes master-spec Req 24's eight bullets (Req 24 becomes a pointer
 #### Acceptance Criteria
 
 1. THE committed benchmarks SHALL measure: counter increment ns, histogram record ns, gauge read ns at scrape, exposition bytes and render time for the full registry
-2. THE property tests SHALL verify P-M1 (sum of per-core counters equals recorded events), P-M2 (histogram bucket counts sum to `_count`), and P-M3 (0 heap allocations in record paths, measured)
+2. THE property tests SHALL verify P-OBS-M1 (sum of per-core counters equals recorded events), P-OBS-M2 (histogram bucket counts sum to `_count`), and P-OBS-M3 (0 heap allocations in record paths, measured)
 3. THE exact allocation counter SHALL run as a CI regression gate on the reference workload (R8b A8b-9.4; DR-22)
 4. A CI test SHALL assert the registry's total series count stays within the M8 caps (R5 R-08 mitigation)
 
@@ -167,6 +167,13 @@ The spec supersedes master-spec Req 24's eight bullets (Req 24 becomes a pointer
 2. WHEN an unknown sampler name is configured, THE framework SHALL fail loudly at boot (fail-loud on unknown; R8a §3.6.1)
 3. THE HTTP metric RED aggregation SHALL exclude OPTIONS and HEAD methods by default (`exclude_methods`); route exclusion SHALL be configurable (`exclude_routes`)
 4. WHEN the mapping from an OTEL sampler name to sweet's trace-id-ratio model is undefined (e.g., `parentbased_*`, which presumes ambient parents sweet does not have), THE framework SHALL reject it at boot with the reason documented (R8a §5.6)
+
+### Requirement M12: Denominators and cost
+
+1. Publish counts for offered, accepted, completed, rejected, aborted and timed-out work over aligned windows and selectors. Show in-flight changes and the count and rate excluded by every success filter. Unexplained offered-to-accepted loss above 1% makes a performance comparison inconclusive.
+2. Merge compatible histogram buckets before computing percentiles. For sampled events weight by inverse inclusion probability. Reject comparisons missing counts or sampling provenance. Never average per-core percentiles or sum overlapping stages. Use elapsed critical-path time.
+3. Every bounded queue publishes depth, drops, oldest eligible age (`*_oldest_age_ms`) and observation validity. Zero on a known empty queue, unknown on missing observation. Track time in reservation and delayed state separately. A queue stuck at depth one must show increasing age.
+4. On the reference workload report events/request, bytes/event, producer p99 time, sink lag and drops. Separate enqueue work from collection. Require a repeatable A/A control and the Req 18 variance gate. Flag cost regressions above 3% on like-for-like runs, with explicit absolute budgets for zero baselines. Record changes to level, sampling, encoder or destination. Use authorized predeclared controls or Req 17 drain/restart for frozen settings.
 
 ### Requirement T1: Trace Context Struct
 
@@ -301,11 +308,17 @@ The spec supersedes master-spec Req 24's eight bullets (Req 24 becomes a pointer
 4. WHEN the NDJSON wire format changes (including `schema_version` increments and deprecation announcements), THE change SHALL be release-noted per the Release & Compatibility policy: per-release changelog entry, migration notes, and upgrade guide
 5. THE `schema_version` field SHALL be the first field considered by the serializer when rendering a record, so ingest pipelines can dispatch on it before interpreting the rest of the payload
 
+### Requirement T12: Identity and latency across handoffs
+
+1. Keep the route's build-table `op_id` distinct from the logical effect's scoped `operation_id` and a fresh `attempt_id` per execution, hedge, retry and redelivery. Preserve the effect identity through durable handoff. Derive distinct linked identities for distinct effects of one event. An attempt count cannot identify parallel executions.
+2. Propagated trace fields supply correlation only. Reestablish authority, tenant, idempotency scope, cancellation and deadlines at each trust boundary. Emit safe opaque identifiers in access-controlled records only, never raw keys or metric labels. Apply TEN-07 and AUTH-15 to security events even when ordinary traces are sampled out.
+3. In the same W1 slot capture applicable identities, build fingerprint, operation schema version and cache namespace at acceptance and compare them at completion. Keep the T11 record format version separate. An unmatched request or a rejection before effect creation has no effect identity. Use explicit absence. Record the final attempt and bounded counts in the request slot, with individual attempt IDs on their spans or durable execution records. Flag inconsistent transitions. Separate `admission_queue_us` from pool acquisition, service and attributed `offcpu_wait_us`. Track `span_completeness` and a missing-stage mask. Missing observations cannot be recorded as zero. Account for field bytes in the existing slot budget before enabling a projection.
+
 ### Requirement W1: Canonical Arbitrarily-Wide Structured Request Events (`WideEvent`)
 
 **User Story:** As an engineer or coding agent debugging a production anomaly, I want one rich, canonical structured event emitted per completed request instead of scattered log lines, so that all request, transport, auth, database, cache, memory, and outcome context is correlated in a single zero-alloc record.
 
-**Source:** Majors, Fong-Jones & Miranda (*Observability Engineering*, Ch. 5–7); [request-lifecycle-perf.md](../sweet-api-framework/request-lifecycle-perf.md) Stage 10; Constitution v3.2.0 Principles II, V, XIV.
+**Source:** Majors, Fong-Jones & Miranda (*Observability Engineering*, Ch. 5–7); [request-lifecycle-perf.md](../sweet-api-framework/request-lifecycle-perf.md) Stage 10; Constitution Principles II, V, XIV.
 
 #### Acceptance Criteria
 
@@ -351,7 +364,7 @@ The spec supersedes master-spec Req 24's eight bullets (Req 24 becomes a pointer
 
 **User Story:** As a developer or coding agent investigating a tail-latency spike or error burst, I want an offline pure-Mojo CLI analyzer that ranks every wide-event dimension by divergence between baseline and anomaly cohorts, so that root-cause dimensions surface automatically without runtime worker overhead.
 
-**Source:** Majors et al. (*Observability Engineering*, Ch. 8 "BubbleUp"); Constitution v3.2.0 Principles VII (pure Mojo) & XIV (AX).
+**Source:** Majors et al. (*Observability Engineering*, Ch. 8 "BubbleUp"); Constitution Principles VII (pure Mojo) & XIV (AX).
 
 #### Acceptance Criteria
 
@@ -376,7 +389,7 @@ The spec supersedes master-spec Req 24's eight bullets (Req 24 becomes a pointer
 
 **User Story:** As a framework developer and service author, I want wide-event instrumentation, `@secret` redaction, sampling weighting, and SLI classification verified in automated tests and CI gates, so that observability stays coupled to feature correctness rather than bolted on after an incident.
 
-**Source:** Majors et al. (*Observability Engineering*, Ch. 14); Constitution v3.2.0 Principles XI, XIV.
+**Source:** Majors et al. (*Observability Engineering*, Ch. 14); Constitution Principles XI, XIV.
 
 #### Acceptance Criteria
 
@@ -432,7 +445,7 @@ The spec supersedes master-spec Req 24's eight bullets (Req 24 becomes a pointer
 
 ### Reliability
 
-1. THE seqlock snapshot SHALL never block the hot path longer than the bounded retry budget; skipped cores SHALL be counted (P-M4)
+1. THE seqlock snapshot SHALL never block the hot path longer than the bounded retry budget; skipped cores SHALL be counted (P-OBS-M4)
 2. THE metrics/tracing/wide-event subsystems SHALL degrade by dropping-and-counting, never by blocking or raising into the request path (`INV-T5`, `INV-W5`)
 
 ### Security
@@ -443,7 +456,7 @@ The spec supersedes master-spec Req 24's eight bullets (Req 24 becomes a pointer
 
 ### Compatibility
 
-1. THE implementation SHALL compile with Mojo 1.2.0 stable under the ratified pin (Constitution v3.2.0 Principle I; DR-01), subject to the S1 stability hold (`mojo-stability.md`)
+1. THE implementation SHALL compile with Mojo 1.3.0 stable under the current pin (Principle I, stable channel per DR-01), subject to the S1 stability hold (`mojo-stability.md`)
 2. THE exposition format SHALL be Prometheus text (OpenMetrics-compatible), parseable by standard tooling
 3. THE trace context SHALL conform to W3C Trace Context (traceparent) including the Level 2 validation rules
 4. THE `WideEvent` NDJSON wire format SHALL obey T11 (`schema_version` first, additive-only evolution, deprecation windows)
@@ -461,4 +474,49 @@ The spec supersedes master-spec Req 24's eight bullets (Req 24 becomes a pointer
 - **Synthesis decisions:** DR-09 (new spec; Req 24 becomes pointer — the pointer edit itself is MERGE-B), DR-22 (profiling surface), DR-23 (benchmark methodology gates referenced by M10), DR-28 (OTLP V2 + trigger; tail sampling out-of-process).
 - **Cross-references:** observability risk R-08 (cardinality) is R10 §7 risk 11 with M8 as mitigation; shutdown flush behavior (rings drained within the `flush` budget) is owned by the sweet-lifecycle spec; `CanonicalOpIR` (`operation-ir.md` §3.2–3.3) supplies `op_id`, `@secret` redaction bitmaps, `build_fingerprint`, `code_digest`, and SLO budgets; `request-lifecycle-perf.md` Stage 7 & Stage 10 govern `PendingSlot` park survival and wide-event exit emission.
 - **Amended (2026-11-28):** stress-test D4 / owner-ratified 2026-11-28 — added Requirement T11 (NDJSON stream schema versioning: `schema_version` on every log and sampled-span record; additive-only evolution with deprecation windows; release-noted wire-format changes per the Release & Compatibility policy, stress-test D6).
-- **Amended (2026-12-13):** Integrated *Observability Engineering* (Charity Majors, Liz Fong-Jones & George Miranda — Ch. 2, 5–8, 12–14, 17) as Component W (`W1–W6`, `INV-W1..W5`, `UC-OBS-1`, `UC-OBS-2`), preserving 100% of existing `M1–M11`, `T1–T11`, `Component P`, `INV-M1..M4`, `INV-T1..T5`, `INV-L1..L6`, and `CardinalityGuard` contracts under Constitution v3.2.0 and S1 hold.
+- **Amended (2026-12-13):** Integrated *Observability Engineering* (Charity Majors, Liz Fong-Jones & George Miranda — Ch. 2, 5–8, 12–14, 17) as Component W (`W1–W6`, `INV-W1..W5`, `UC-OBS-1`, `UC-OBS-2`), preserving 100% of existing `M1–M11`, `T1–T11`, `Component P`, `INV-M1..M4`, `INV-T1..T5`, `INV-L1..L6`, and `CardinalityGuard` contracts under Constitution and S1 hold.
+
+## Optional application experiment telemetry
+
+> **Finalized · 2026-12-19 · Decision 10.** Applications own rollout policy,
+> experiment design and statistical decisions. Sweet supplies deterministic
+> evaluation, stable assignment and distinct exposure telemetry.
+
+When emitting experiment records, declare the owner, hash version, flag identity, subject-key
+definition, stale bound, fallback and audited kill-switch propagation bound.
+Bucket deterministically across restarts from the versioned flag and scoped subject.
+Changing the subject definition requires a new flag identity. Record a bounded reason
+(targeting, bucket, default, missing configuration or fail-safe) without raw subjects.
+
+Record assignment and actual exposure separately, linked by a stable allocation ID.
+Deduplicate retransmissions per event kind and occurrence. Require exposures for
+treatment analysis and apply the predeclared sample-ratio check to eligible
+assignments first. Missing or skewed samples withhold the verdict. A duplicate exposure
+cannot increase the treatment count. Removal of an expired flag must preserve behavior.
+These conventions require no framework-owned experiment service.
+
+## Architectural review
+
+### Effect correlation (T11, T12.1–T12.3, M8)
+
+- **Identity** — A scoped operation ID survives retries. Each attempt gets a fresh ID. The route ID belongs to the build.
+- **Authority** — Reestablish tenant, authority, cancellation and deadlines at each trust boundary. Trace fields confer no permission.
+- **Ownership** — The request slot holds bounded summaries. Spans or durable records retain individual attempt IDs.
+- **Lifetime** — Copy correlation into owned handoff records before request retirement. Late attempts cannot mutate a completed request slot.
+- **Evidence (hypothetical counterexample)** — Two concurrent hedges share one attempt ID and their durations cannot be separated.
+
+### Wide events (W1–W3, T10)
+
+- **Identity** — One request slot accumulates fields through the final sampling decision.
+- **Authority** — Apply redaction before capture, check subscriber interest for heavy tracing and decide tail promotion at exit.
+- **Ownership** — The worker owns the slot and publishes retained bytes into its ring for the flusher.
+- **Lifetime** — Release the slot after copy or counted drop. Keep published ring bytes until consumption, including during a sink stall.
+- **Evidence (hypothetical counterexample)** — When the ring fills, dropped events leave slots occupied and subsequent requests exhaust the pool.
+
+### Optional experiment telemetry (Decision 10)
+
+- **Identity** — A versioned flag and scoped subject determine a stable assignment. Distinguish assignment from exposure even when both share an allocation ID.
+- **Authority** — Applications control targeting, kill switches and statistical decisions. Check the active flag version and propagation bound when recording the reason for a decision.
+- **Ownership** — The application defines the population. Telemetry owns bounded records and deduplicates by kind and occurrence without recording raw subjects.
+- **Lifetime** — Expiry ends eligibility for new allocations. Preserve fallback behavior on removal and keep old observations tied to their original population.
+- **Evidence (hypothetical)** — Assign a visitor who leaves before exposure. Counting the visitor as treated, or counting a retransmitted exposure twice, would bias the result.

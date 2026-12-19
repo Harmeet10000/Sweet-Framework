@@ -2,7 +2,7 @@
 
 **Status:** Normative design target; implementation is held by S1 and N1.
 **Scope:** Sweet Runtime, Offline CLI, and Admin UDS.
-**Authority:** Sweet Constitution v3.2.0; [Canonical Operation IR](../sweet-api-framework/operation-ir.md); [Request Lifecycle Performance](../sweet-api-framework/request-lifecycle-perf.md); [Sweet Memory](../sweet-memory/design.md); [Deterministic Replay](../sweet-agent-experience/deterministic-replay.md).
+**Authority:** Sweet Constitution; [Canonical Operation IR](../sweet-api-framework/operation-ir.md); [Request Lifecycle Performance](../sweet-api-framework/request-lifecycle-perf.md); [Sweet Memory](../sweet-memory/design.md); [Deterministic Replay](../sweet-agent-experience/deterministic-replay.md).
 **Evidence precedence:** Sweet research and established `.kiro` specifications take precedence over generic defaults. The five primary books named in Evidence & Traceability ground design choices; the book citations are not claims of independent benchmark results.
 
 ## 1. Purpose, Scope, and Normative Language
@@ -322,10 +322,12 @@ THE detector registry SHALL assign stable codes and bounded evidence to the foll
 | `SW403` | HTTP/2 stream or connection flow-control starvation, or TCP head-of-line stall |
 | `SW404` | Long-running DB transaction pinning a session arena, MVCC growth, or DB pool |
 | `SW405` | Over-wide `SELECT *` / hydration relative to the operation's `Exact Mirror` response projection |
-| `SW406` | Retry of a non-idempotent operation without an `Idempotency-Key` |
+| `SW406` | Retry, hedge or early data outside the frozen replay policy, including a present key with an expired or mismatched claim |
 | `SW407` | Worker imbalance or sticky-connection skew across cores, including measured 27–32% `SO_REUSEPORT` hotspot evidence where it occurs; this range is a diagnostic signature, not an assumed universal baseline |
 | `SW408` | Delayed-ACK plus Nagle 40 ms ping-pong signature / `TCP_NODELAY` or `TCP_QUICKACK` mismatch |
 | `SW409` | Reactor single-turn stall above configured threshold; default threshold **500 µs** `[design]` |
+| `SW410` | CPU quota pressure correlated with latency. Distinguish ancestor-only throttling and unknown evidence. |
+| `SW411` | Producer saturation versus off-core sink backlog under a fixed offered load. |
 
 1. WHEN a detector fires, THE diagnostic record SHALL include stable code, operation/transport where known, evidence, threshold, confidence/limitations, and bounded remediation; it SHALL exclude secret values.
 2. THE detector thresholds, enablement, and evidence source SHALL be explicit and revision-bound.
@@ -362,7 +364,7 @@ THE detector registry SHALL assign stable codes and bounded evidence to the foll
 | Replay events and test substitutes | Offline replay job | Job completion | No live provider access; owned bounded inputs only |
 | `StringSpan` and `Span[UInt8]` diagnostic views | Source buffer owner and epoch | Source buffer return/reset | Never escape the source epoch; copy-out before durable storage |
 
-Every allocation is on its owning core or in an offline tool process; no diagnostic pointer crosses cores. All resource-owning values follow the established Mojo 1.2.0 ownership conventions (`def`, `mut`, `var`, `out`, `deinit`, `^`, `Pointer`, `StringSpan`, `Span[UInt8]`, `Array`, `length`, and `alloc(Layout[...])`). No request arena is an SQE target.
+Every allocation is on its owning core or in an offline tool process; no diagnostic pointer crosses cores. All resource-owning values follow the established Mojo 1.3.0 ownership conventions (`def`, `mut`, `var`, `out`, `deinit`, `^`, `Pointer`, `StringSpan`, `Span[UInt8]`, `Array`, `length`, and `alloc(Layout[...])`). No request arena is an SQE target.
 
 ## 5. Allocation & Zero-Copy Strategy
 
@@ -435,7 +437,7 @@ This package specifies behavior and data contracts only. It authorizes no Mojo i
 | Richard L. Sites, *Understanding Software Dynamics* | Fixed-width core timeline, queueing/tail analysis and five root categories | DBG-03, design §§3, 7 |
 | Yehonathan Sharvit, *Data-Oriented Programming*, Ch. 6 and Ch. 11 | Explicit data projections and deterministic debugging without reflection or attached debugger | DBG-01..04, design §§2–3 |
 | Hussein Nasser, *Root Cause* | Stable backend detector registry for classic connection, transaction, projection, retry, balance and latency failures | DBG-10, design §5 |
-| Sweet Constitution v3.2.0 | Mojo 1.2.0 vocabulary, INV-M1..M8, variance, observability, S1/N1, AX and evidence standards | §§4–9 |
+| Sweet Constitution | Mojo 1.3.0 vocabulary, INV-M1..M8, variance, observability, S1/N1, AX and evidence standards | §§4–9 |
 | `.kiro/specs/sweet-api-framework/operation-ir.md` | Single frozen source for middleware, ports, budgets and wire mappings | DBG-01, DBG-05 |
 | `.kiro/specs/sweet-api-framework/request-lifecycle-perf.md` | Ordered pipeline, event and Flight Recorder integration | DBG-03..04 |
 | `.kiro/specs/sweet-memory/design.md` | Ownership table, pool/arena lifetimes, budgets and diagnostics safety | DBG-11 |
@@ -443,3 +445,29 @@ This package specifies behavior and data contracts only. It authorizes no Mojo i
 | `.kiro/specs/sweet-observability/requirements.md` and `design.md` | Core-local records, event correlation, bounded dimensions and no-allocation constraints | DBG-03, DBG-06 |
 
 All thresholds in this package are explicitly labeled `[design]` unless an authoritative cited spec already defines them. The 64 KiB recorder, 4,096 records, 16-byte trace record, `<1%` timeline cost, 10-instruction record, and 500 µs stall threshold are requested design targets, not measured claims.
+
+### DBG-05 measurement extension
+
+Drive an open-loop offered rate and compare against an A/A control under M12. Flag
+closed-loop spike measurements for coordinated omission. Align admission, pool wait
+and service windows with waiters, oldest wait, distinct completions and timeouts.
+Attribute stalls only to the affected operation. Distinguish cancellation while waiting
+from cancellation while holding a permit. Missing detector sources yield unknown.
+
+## Architectural review
+
+### Live inspection (DBG-03, DBG-08, DBG-11)
+
+- **Identity** — Core, slot and generation distinguish successive occupants in a wait chain.
+- **Authority** — Validate every reference before following it. Mark incomplete evidence when a consistent snapshot cannot be obtained.
+- **Ownership** — The subsystem owns live slots. Admin owns bounded snapshot copies.
+- **Lifetime** — Copy allowed fields before the source epoch ends. Release response storage after its last reader. Offline decoders can use only captured data.
+- **Evidence (hypothetical counterexample)** — Slot reuse during inspection links a pending operation to an unrelated new connection.
+
+### Session evidence (DBG-02, DBG-05, DBG-06)
+
+- **Identity** — Build fingerprint, code digest and seed provenance bind a reproduction to a revision.
+- **Authority** — Check capture policy before recording and revision compatibility before attributing a replay result.
+- **Ownership** — The recorder supplies bounded redacted copies. The finalized bundle owns immutable ordered evidence.
+- **Lifetime** — Recycle source records after copy or counted omission. Finalization closes mutation, so late records cannot repair an incomplete bundle in place.
+- **Evidence (hypothetical counterexample)** — After overflow, a delayed append changes the finalized hash chain and the bundle reports complete.

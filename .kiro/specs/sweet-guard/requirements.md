@@ -2,7 +2,7 @@
 
 **Status:** Normative design target; implementation is held by S1 and N1.
 **Scope:** Pure-Mojo ports of `slowapi` (rate limiting) + `fastapi-guard` (IP allow/block, penetration/abuse detection, security headers, CORS, CSRF), **plus** production criteria neither library fulfills (eviction-hardened GCRA across `SO_REUSEPORT` cores & distributed Redis/PG stores, `/64`-canonicalized IPv6 perimeter, cache-poisoning-proof CORS/CSRF, crash-safe tenant-scoped `Idempotency-Key` deduplication, trusted-proxy enforcement, and fixed `CanonicalOpIR` perimeter lowering).
-**Authority:** Sweet Constitution v3.2.0; [Canonical Operation IR](../sweet-api-framework/operation-ir.md); [Sweet Memory](../sweet-memory/design.md); [Sweet Auth](../sweet-auth/requirements.md); [Sweet Scheduler](../sweet-scheduler/design.md); [Sweet Resilience](../sweet-resilience/requirements.md).
+**Authority:** [Sweet Constitution](../../../sweet/.specify/memory/constitution.md); [Canonical Operation IR](../sweet-api-framework/operation-ir.md); [Sweet Memory](../sweet-memory/design.md); [Sweet Auth](../sweet-auth/requirements.md); [Sweet Scheduler](../sweet-scheduler/design.md); [Sweet Resilience](../sweet-resilience/requirements.md).
 
 ---
 
@@ -13,13 +13,14 @@
 2. **4-Way Cache-Line Set-Associative Table + Debt-Pinned Eviction (`INV-M8`):** Replaces open-addressed tombstone tables and unbounded Python dicts with 64-byte-aligned 4-way buckets (`4 × 16 B = 1 cache line`) that never allocate, never grow probe chains, and **monotonically preserve minimum bucket `TAT` debt on collision** so attackers cannot flood random spoofed keys to evict their own rate-limit penalty.
 3. **IPv6 `/64` Prefix Canonicalization & CGNAT-Safe Abuse Controls:** Normalizes IPv4-mapped IPv6 (`::ffff:0:0/96`) to IPv4 and masks global IPv6 clients to their `/64` routing prefix before rate-limiting or banning (closing the `2^64` single-subnet rotation bypass), while replacing blunt CGNAT-hostile IP blackholes with progressive tarpits that spare authenticated `VerifiedPrincipal` sessions.
 4. **Fixed 8-Stage Lowered Perimeter Pipeline:** Compiles proxy extraction, IP/volumetric shields, `OPTIONS` preflight, error-preserving CORS/security headers, Auth, CSRF, principal GCRA, and single-pass hashed `Idempotency-Key` claims into **one non-negotiable `AppPlan.freeze()` order**, making middleware-ordering CVEs unrepresentable.
-5. **Crash-Safe, Principal-Scoped `Idempotency-Key` Store:** Binds `(principal_scope_hash, op_id, key, request_hash)` with bounded response caps, `@secret`/`Set-Cookie` strip rules, lease-based crash recovery (or atomic same-SQL-transaction commit), and zero-`VACUUM` time-partitioned TTL cleanup.
+5. **Principal-scoped idempotency.** One scoped key identifies a claim. A stored fingerprint detects conflicting payloads. See GRD-05 for recovery and retention.
 
 ---
 
 ## 2. EARS Requirements (`GRD-01`..`GRD-10`)
 
 1. **GRD-01 (Rate Limiting — `slowapi` Parity, Overflow-Safe GCRA & `LimitScope`):**
+   - Derive authenticated tenant buckets with TEN-02 framing. A shared pre-auth IP limit cannot replace tenant partitioning.
    - THE guard SHALL support per-route, per-principal, and global rate limits (`N/second`, `N/minute`, `N/hour`, burst allowance, cost-weighted tokens `1 <= cost <= max_cost`) using **GCRA** (default) or Token Bucket over `CLOCK_MONOTONIC` nanoseconds (`now_ns`), emitting IETF `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, and `Retry-After` headers on `429 Too Many Requests`.
    - GCRA updates SHALL use **saturating 64-bit integer arithmetic** (`saturating_mul` / `saturating_add`) so large `cost` values or long emission intervals never wrap `UInt64`, and SHALL NOT advance stored `tat_ns` on rejected (`429`) requests (preventing infinite `Retry-After` runaway under client retry loops).
    - To prevent `SO_REUSEPORT` `N`-core multiplication, every limit SHALL execute under an explicit `LimitScope`:
@@ -49,12 +50,14 @@
      2. **Session-Bound `__Host-` Token Gate:** Require `__Host-` cookie prefix (`Secure; Path=/; no Domain` in prod mode, blocking subdomain cookie-tossing) + `SameSite=Lax|Strict`, and verify a session-bound `sweet.auth` `CsrfToken` (`TokenPurpose.CsrfToken`) using compiler-fenced constant-time `ct_eq`.
 
 5. **GRD-05 (Crash-Safe, Principal-Scoped `Idempotency-Key` Store):**
+   - Apply [§4.3](design.md#43-durable-handoff-and-disclosure) to outbox, relay and webhook handoffs. Preserve logical IDs across retries, commit deduplication with local effects and retain evidence through all allowed replay windows. An AUTH-19 mismatch blocks stored disclosure without releasing a claim.
    - WHEN an operation declares `IdempotencyContract(header="Idempotency-Key", ttl=24h)`, `AppPlan.freeze()` SHALL require an authenticated principal extractor unless `PublicIdempotency(ip_scoped=True)` is explicitly declared, and SHALL verify `max_cached_response_bytes <= reply_cap_bytes` (default `64 KiB`).
-   - At runtime—strictly **after** Authentication, CSRF, Rate Limiting, and Phase-2 Schema Validation succeed—THE guard SHALL validate wire `Idempotency-Key` (`1 <= len <= 255` visible ASCII `0x21..0x7E`, else `400 Bad Request`), compute streaming `request_hash = BLAKE2b-256(method || 0x00 || raw_path_and_query || 0x00 || content_type || 0x00 || raw_body)` during single-pass body read, and atomically claim `(principal_scope_hash, op_id, key, request_hash)` where `principal_scope_hash = BLAKE2b-256(tenant_id || 0x00 || subject_id)`:
-     - Concurrent live in-flight (`now < locked_until`) -> `409 Conflict` (`IdempotencyInProgress`) with `Retry-After: 1`,
-     - Same scoped key + mismatched `request_hash` -> `422 Unprocessable Entity` (`IdempotencyKeyMismatch`),
-     - Same scoped key + `Completed` (`now < expires_at`) -> replay stored `(status_code, content_type, safe_headers, body_bytes)` with `Idempotency-Replayed: true` without invoking the handler.
-   - **Secret Hygiene & Failure/Crash Semantics:** Stored responses SHALL strip `Set-Cookie`, `WWW-Authenticate`, and `@secret`-tainted headers; responses exceeding `max_cached_response_bytes` SHALL NOT silently truncate. On `5xx`, `429`, or `Outcome::Abort` prior to commit, an infallible `OUT-6` `defer_hook` SHALL immediately release the `InProgress` slot (`FailedRetryable`). Every `InProgress` claim SHALL carry a bounded lease (`locked_until = now + max(2 * deadline_ms, 30s)`); same-database `mojo-orm` handlers SHALL commit the `Completed` record in the **same SQL transaction** as domain writes, while PostgreSQL storage SHALL use time-range partitioning reaped via O(1) `DROP TABLE` (`sweet-scheduler`) to eliminate `DELETE`/`VACUUM` bloat.
+   - During the bounded body read, compute the fingerprint below. Only after authentication, CSRF, rate limiting, validation and authorization succeed may the guard access the claim store. Validate the wire `Idempotency-Key` (`1 <= len <= 255` visible ASCII `0x21..0x7E`, else `400 Bad Request`), bind `request_hash = BLAKE2b-256(method || 0x00 || raw_path_and_query || 0x00 || content_type || 0x00 || raw_body)` during single-pass body read, and atomically claim `(principal_scope_hash, op_id, key)`. Bind tenant, issuer, authentication scheme and subject or API-key identity as in [design §4.1](design.md#41-formal-fenced-idempotency-state-machine). For an explicitly public operation use its declared trusted client scope. Store `request_hash` on the claim and compare it before any state-dependent response. Including the hash in the unique key would let a changed payload execute twice.
+     - A matching live request (`now < locked_until`) returns `409 Conflict` (`IdempotencyInProgress`) with `Retry-After: 1`.
+     - A different fingerprint on the same scoped key returns `422 Unprocessable Entity` (`IdempotencyKeyMismatch`).
+     - Same scope and fingerprint + `Completed` (`now < expires_at`) after rechecking current authorization -> replay stored `(status_code, content_type, safe_headers, body_bytes)` with `Idempotency-Replayed: true` without invoking the handler.
+   - **Recovery.** Fence all completion, takeover and release operations by the full scoped key and current `lease_epoch`. Use `locked_until = now + max(2 * deadline_ms, 30s)`. Allow release only after establishing that no effect escaped and any domain writes rolled back. A timeout, lost response, expired lease or failure status alone cannot establish this. Keep unresolved external effects `Indeterminate` until reconciliation. Refuse re-execution even after expiry. For same-database operations commit the result and domain writes together or roll back both.
+   - **Stored results.** Strip `Set-Cookie`, `WWW-Authenticate` and secret headers. Never truncate a result to fit the cap. An uncacheable outcome after a possible effect must still block duplicate execution. Retention cleanup must preserve live and unresolved claims.
 
 6. **GRD-06 (Trusted-Proxy & `PROXY v2` Client IP Extraction):**
    - THE guard SHALL extract client IP strictly by walking `X-Forwarded-For` hops **right-to-left** (across all `X-Forwarded-For` header lines per RFC 9110 §5.3) only when the immediate TCP peer matches `trusted_proxy_cidrs`, stopping at the **rightmost untrusted valid IP**; if `trusted_proxy_cidrs` is unset or the TCP peer is untrusted, `X-Forwarded-For` and `Forwarded` SHALL be ignored completely.
@@ -64,11 +67,30 @@
    - Every `429`, CIDR/auto-ban rejection, CORS/CSRF rejection, proxy-header violation, and idempotency hit/conflict/mismatch/lease-recovery SHALL increment bounded core-local `sweet_guard_*` counters (`0` dynamic label cardinality) and stamp `guard_decision` + `guard_rule_id` on the request's `WideEvent` without logging raw `Idempotency-Key` secrets, cookies, or `Authorization` tokens (`SW205` `@secret` law).
 
 8. **GRD-08 (Zero-I/O Health Probes & Internal-By-Default Metrics / OpenAPI):**
+   - Follow lifecycle Req 8 for readiness and admission. Missing, stale or failed required state and draining SHALL publish not-ready before refusing ordinary work. Keep probes available through drain while the listener is active.
    - `/healthz` and `/readyz` (`sweet-health`) SHALL serve pre-baked `.rodata` responses in `< 50 ns` backed by an atomic provider-readiness bitmask (updated asynchronously by `sweet-scheduler`) plus the K8s `SIGTERM` drain latch—executing **zero per-request DB/network I/O** so probe floods cannot amplify into backend outages.
    - In `EnvMode.Prod`, `/metrics` and `/_sweet/openapi*` (JSON + Scalar/Swagger UI) SHALL bind exclusively to a dedicated admin/loopback listener or enforce `InternalNetworkOnly` CIDRs / `Bearer` scrape authentication by default; exposing either publicly in `Prod` without explicit `allow_public_metrics=True` / `allow_public_openapi=True` SHALL fail `AppPlan.freeze()`.
 
 9. **GRD-09 (Fixed Perimeter Lowering & Freeze-Time Safety Gate):**
-   - `AppPlan.freeze()` SHALL lower all guard policies into a single fixed 8-stage perimeter pipeline (`TrustedProxy -> IpShield & OPTIONS Preflight -> Error-Safe CORS/SecHeaders -> Auth & Revocation -> CSRF -> Principal GCRA & Coarse Bitsets -> Bounded Body + Hash -> AuthzContract + Scoped Idempotency`) rather than user-ordered middleware layers, and SHALL reject invalid configurations (wildcard+credentials CORS, `"null"` origin, regex origin/UA rules, `CookieAuth` mutations without CSRF, unauthenticated `IdempotencyContract` without `PublicIdempotency`, `GET`/`HEAD` routes with `IdempotencyContract`, or `Hedge` paired with `IdempotencyContract`-only mutations per `SW208`) before startup.
+   - `AppPlan.freeze()` SHALL lower all guard policies into a single fixed 8-stage perimeter pipeline (`TrustedProxy -> IpShield & OPTIONS Preflight -> Error-Safe CORS/SecHeaders -> Auth & Revocation -> CSRF -> Principal GCRA & Coarse Bitsets -> Bounded Body + Hash -> AuthzContract + Scoped Idempotency`) rather than user-ordered middleware layers, and SHALL reject invalid configurations (wildcard+credentials CORS, `"null"` origin, regex origin/UA rules, `CookieAuth` mutations without CSRF, unauthenticated `IdempotencyContract` without `PublicIdempotency`, `GET`/`HEAD` routes with `IdempotencyContract`, or any `Hedge` without `replay_safe = True`, even with an `IdempotencyContract`, per `SW208`) before startup.
 
 10. **GRD-10 (Adversarial Perimeter & Differential Verification Gate):**
     - Before leaving S1/N1 hold, `sweet-guard` SHALL pass property-based and adversarial fuzz suites covering: 4-way GCRA bucket flood monotonicity (verifying zero active-debt reset under `10^7` random key collisions), `UInt64` `cost * emission_interval_ns` saturation, multi-line `X-Forwarded-For` right-to-left spoofing vectors, IPv4-mapped IPv6 & `/64` prefix canonicalization, CORS subdomain/cache-poisoning vectors, CSRF `ct_eq` constant-time checks, and deterministic `sweet-simulation` worker-crash fault injection over `Idempotency-Key` leases.
+
+## Architectural review
+
+### Perimeter and debt (GRD-01, GRD-02, GRD-03, GRD-06)
+
+- **Identity** — The trusted peer chain determines the canonical client address. The configured limit scope determines which requests share debt.
+- **Authority** — Check peer trust before accepting forwarded identity on each request. Reassess debt at admission and before eviction.
+- **Ownership** — The perimeter resolves identity. The configured limiter store retains the scope's accounting state across requests.
+- **Lifetime** — Rejection ends this request's access. Closing its socket leaves debt intact. Evict only once debt has cleared and no active update can still target the entry.
+- **Evidence (hypothetical)** — Fill a set with colliding keys while a client owes debt and the same client immediately regains a full burst.
+
+### Claim recovery and disclosure (GRD-05)
+
+- **Identity** — The full scoped key identifies one claim across lease epochs. A changed fingerprint conflicts with that claim.
+- **Authority** — Complete perimeter checks before lookup and recheck current authorization before replay. Fence completion, release and takeover by scoped key and current lease epoch.
+- **Ownership** — The store retains the fingerprint, effect evidence and safe result. A worker holds only the current lease. Durable relays preserve the logical effect ID.
+- **Lifetime** — Lease expiry permits recovery evaluation. Release requires proof of no effect. Result expiry ends disclosure but cleanup must preserve live or unresolved claims and evidence through every allowed replay window.
+- **Evidence (hypothetical)** — A worker crashes after the effect commits and a replacement treats lease expiry as proof of no effect, producing a second charge.

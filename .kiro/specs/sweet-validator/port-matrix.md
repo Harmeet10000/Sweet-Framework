@@ -1,5 +1,7 @@
 # Pinned API coverage ledger
 
+[Architectural review](requirements.md#architectural-review)
+
 Every entry starts **pending**. This is a port specification. No entry represents a completed Mojo API. Use the [behavior contract](design.md) for semantics and the [reference inventory](../../../verification/differential/pydantic/surface.json) for exact names. Count shared names under each export path. An exported name and an option with the same spelling carry separate obligations.
 
 The stable identifier of an entry is the pinned package, namespace and member. Record the Mojo symbol and its public import path, input and output profiles, effect requirements, ownership, diagnostic mapping, known divergence and evidence on promotion. V7 needs a migration rule even where Python semantics have no native analogue.

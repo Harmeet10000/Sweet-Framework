@@ -4,7 +4,7 @@
 
 This document specifies the functional and non-functional requirements for sweet's memory ownership and allocation architecture. It defines one arena primitive instantiated at four allocation tiers (process-static, per-core pooled, connection-lifetime, request-lifetime), per-core Block/Slot pools, the ownership law (**allocation core == free core**), io_uring buffer lifetime rules, view discipline, and budget-based backpressure. The spec supersedes the scattered memory treatments in the master spec (Model 3, Req 7/9.6), the mojo-orm ArenaAllocator section, and the memory portions of the rough plans; those become pointers at the amendment pass (R2 §3.6).
 
-The architecture targets a zero-allocation request hot path as an SLO, not a slogan: every hot-path allocation site draws from a budgeted pool or arena, framework reservations are derivable from configuration constants, and use-after-reset violations fail loudly in debug builds. All code vocabulary targets Mojo 1.2.0 stable (constitution Principle I; ratified pin `mojo = ">=1.2.0,<1.3.0"`, DR-01, applied on disk per R10 §1).
+The architecture targets a zero-allocation request hot path as an SLO, not a slogan: every hot-path allocation site draws from a budgeted pool or arena, framework reservations are derivable from configuration constants, and use-after-reset violations fail loudly in debug builds. All code vocabulary targets Mojo 1.3.0 stable (constitution Principle I; current pin `mojo = ">=1.3.0,<1.4.0"`, stable channel per DR-01, superseding the R10 §1 version).
 
 **Source precedence:** this document is the house-format encoding of `docs/research/02-memory-architecture.md` §3 (R2), approved for merge by R10 §3.0 item N1 / decision DR-07. Source requirement and invariant IDs (INV-M1..M8, P-M1..P-M8) are preserved for traceability.
 
@@ -46,7 +46,7 @@ The architecture targets a zero-allocation request hot path as an SLO, not a slo
 3. WHEN a request completes, fails, or is cancelled, THE Request_Arena SHALL be reset by the reactor's request runner — the single owner of that arena — via one shared completion path
 4. After connection close and retirement of all operations using its storage, THE Connection_Arena SHALL be reset and its Blocks SHALL return to the owning core's Block_Pool
 5. THE framework SHALL NOT permit a request arena to be reset by any component other than its registered owner (INV-M2)
-6. Because Mojo 1.2 ASAP destruction drops local `var` bindings immediately after their last lexical mention rather than at scope exit, THE request runner SHALL explicitly pin `Request_Arena` and receive-slab leases across extraction, handler execution, and serialization, and SHALL detach `ParkSafe` state (`<= 256 B`, `SW106`) into a `Pending_Slot` and reset `Request_Arena` immediately before any async I/O wait (Law L6, INV-M2, INV-M5)
+6. Because [Mojo lifetimes](https://mojolang.org/docs/manual/values/) extend through the last use, including uses through live references, but can end before scope exit, THE request runner SHALL explicitly pin `Request_Arena` and receive-slab leases across extraction, handler execution, and serialization, and SHALL detach `ParkSafe` state (`<= 256 B`, `SW106`) into a `Pending_Slot` and reset `Request_Arena` immediately before any async I/O wait (Law L6, INV-M2, INV-M5)
 7. `Request_Arena` and `Connection_Arena` SHALL initialize with zero backing Blocks (acquiring Block 0 lazily on first allocation so stack-only `GET`/auth-reject/error paths consume zero Blocks), and `Connection_Arena` SHALL release all retained Blocks to `Block_Pool` when an idle keep-alive connection has zero unread bytes, zero active borrows, and zero in-flight kernel operations (INV-M6)
 
 ### Requirement 2: Arena Primitive
@@ -80,7 +80,7 @@ The architecture targets a zero-allocation request hot path as an SLO, not a slo
 3. WHEN data crosses cores, it SHALL be transferred as an owned value or copied into receiver-owned storage; no pointer into sender-owned pools SHALL cross a core boundary
 4. WHEN a component must destroy a value on its home core, THE framework MAY provide Foreign_Box whose `deinit` enqueues the owned pointer onto the home core's return ring; V1 default SHALL be unused (transfer owned values or copy bytes instead)
 5. 64-byte alignment SHALL be mandatory only for per-core pool/ring/metric hot fields (heads, tails, counters), `HotConnMeta`, and Block base addresses; THE framework SHALL NOT 64-byte-align individual request allocations, and Block start offsets SHALL apply a deterministic 64-byte L1d cache-set color offset `((block_idx & 7) * 64)` to prevent set-0 conflict-miss storms across concurrent arenas
-6. Each worker thread SHALL `mmap` (2 MiB-aligned) and physically pre-fault its own per-core slab reservation *after* `sched_setaffinity` pins the worker to its target CPU core (securing local NUMA physical pages via Linux first-touch in V1 without `mbind`, eliminating hot-path minor page faults, and avoiding runtime THP direct-compaction stalls), flanked on both ends by `PROT_NONE` guard pages
+6. Each worker thread SHALL `mmap` (2 MiB-aligned) and physically pre-fault its own per-core slab reservation *after* `sched_setaffinity` pins the worker to its target CPU core, flanked on both ends by `PROT_NONE` guard pages. Budget for 4 KiB pages on the reference host. Verify actual placement, backing and fault rates.
 7. `Block_Pool` and `Slot_Pool` free lists SHALL be stored out-of-band as dense `UInt32` index stacks — NEVER as raw intrusive `next` pointers inside reusable payload memory — so buffer overflows or stale writes cannot corrupt allocator control flow or forge arbitrary pointers
 
 ### Requirement 4: Reactor Buffer Lifetimes
@@ -95,7 +95,7 @@ The architecture targets a zero-allocation request hot path as an SLO, not a slo
 2. WHEN a CQE consumes a provided buffer (`IORING_CQE_F_BUFFER`), a sans-I/O conservation ledger (`return_buf == has_buf`) SHALL govern every completion arm — including error, cancelled, and stale-generation CQEs — retaining the buffer only while live borrowers or unread pipelined bytes exist and returning it to the ring exactly once so leaked buffers never cause `-ENOBUFS` wedges
 3. WHEN an SQE references an application buffer, THE buffer SHALL be allocated from the Connection_Arena or a pool — never the Request_Arena — and SHALL track both `inflight_sqes` and `pending_zc_notifs`. For `IORING_OP_SEND_ZC` / `SENDMSG_ZC`, THE buffer SHALL NOT be retired on the primary bytes-sent CQE (`IORING_CQE_F_MORE`) and SHALL remain pinned until the kernel's `IORING_CQE_F_NOTIF` DMA-unmap notification CQE arrives (`inflight_sqes == 0 and pending_zc_notifs == 0`, INV-M4, P-M11)
 4. WHEN the buffer ring is exhausted, THE reactor SHALL count the `-ENOBUFS` completion and apply the admission policy of Requirement 6 — THE reactor SHALL NOT silently retry
-5. Each operation SHALL retain storage in `Retiring_Quarantine` (off the pool free list) through its terminal completion and all required `IORING_CQE_F_NOTIF` release notifications; an acknowledgement of a separate `IORING_OP_ASYNC_CANCEL` SQE NEVER releases the target operation's buffer. Every pooled async handle and 64-bit `io_uring` `user_data` (`(op:8b | gen:32b | slab_idx:24b)`) SHALL carry a non-zero **32-bit** `UInt32` generation (`0` reserved as invalid, eliminating the 655 ms 16-bit LIFO ABA wraparound at 100k req/s) checked in every build, and slots reaching `0xFFFFFFFF` SHALL quarantine before wrap if any reference remains in flight (P-M7, P-M11)
+5. Each operation SHALL retain storage in `Retiring_Quarantine` (off the pool free list) through its terminal completion and all required `IORING_CQE_F_NOTIF` release notifications; an acknowledgement of a separate `IORING_OP_ASYNC_CANCEL` SQE NEVER releases the target operation's buffer. Every pooled reactor handle and 64-bit `io_uring` `user_data` (`(op:8b | gen:32b | slab_idx:24b)`) SHALL carry a non-zero **32-bit** `UInt32` generation (`0` reserved as invalid, eliminating the 655 ms 16-bit LIFO ABA wraparound at 100k req/s) checked in every build, and slots reaching `0xFFFFFFFF` SHALL quarantine before wrap if any reference remains in flight (P-M7, P-M11)
 6. The baseline Mojo epoll reactor SHALL read directly into bounded worker-owned receive slots (ending with a 64-byte zeroed `SIMD_Tail_Pad`). Retain unread suffixes and live borrows. Advance cursors only by bytes actually transferred. Keep unsent bytes across short writes and ignore readiness for recycled generations.
 
 ### Requirement 5: View Discipline
@@ -153,7 +153,7 @@ The architecture targets a zero-allocation request hot path as an SLO, not a slo
 2. WHEN release checks are enabled, THE Arena SHALL retain checked allocation arithmetic and bounds checks; debug instrumentation SHALL compile to zero cost in release builds
 3. WHEN canary corruption is detected between adjacent allocations at reset, THE Arena SHALL report the fault with both allocation sites
 4. WHEN debug leak-check runs at connection close, THE pool high-water mark SHALL be compared against its steady-state value to detect handler leaks (P-M1)
-5. THE spec's guarantee table SHALL distinguish compile-time-detected misuse from runtime-detected misuse per Experiment E2 results; claims not proven at 1.2.0 SHALL be labeled version-dependent
+5. THE spec's guarantee table SHALL distinguish compile-time-detected misuse from runtime-detected misuse per Experiment E2 results; claims not proven on the locked compiler SHALL be labeled version-dependent
 6. Arena-backed views SHALL carry generation stamps `(arena_id, epoch)` validated on use in debug builds (slotmap generational-handle pattern) **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28
 7. Debug view stamp validation (distinct from mandatory asynchronous delivery generations) SHALL be compiled out / branchless in release builds (zero overhead) **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28
 8. IF a stale view is used after reset THEN debug builds SHALL fail deterministically with an actionable diagnostic naming the arena and the view's epoch vs the arena's current epoch **Amended:** stress-test risk-mitigation / owner-approved 2026-11-28
@@ -193,8 +193,8 @@ The architecture targets a zero-allocation request hot path as an SLO, not a slo
 
 ### Compatibility
 
-1. THE implementation SHALL compile with Mojo 1.2.0 stable under the ratified pin `>=1.2.0,<1.3.0` (DR-01; constitution Principle I: `def`, `(imm)/mut/var/out/deinit/ref`, `Pointer`, `StringSpan`, `alloc(Layout)`, `Array`, `length`)
-2. Provided buffer rings and multishot recv SHALL require Linux kernel ≥ 5.19 (R10 §3.3 S1 feature-probe list); the reactor's feature probe SHALL degrade to the epoll fallback path below that
+1. THE implementation SHALL compile with Mojo 1.3.0 stable under the current pin `>=1.3.0,<1.4.0` (stable channel per DR-01, constitution Principle I: `def`, `(imm)/mut/var/out/deinit/ref`, `Pointer`, `StringSpan`, `alloc(Layout)`, `Array`, `length`)
+2. Follow the [server feature matrix](../sweet-server/design.md#42-accept-strategies). Probe provided buffer rings and multishot receive separately. Before accepting work, select epoll in automatic mode or reject a required unsupported combination. Keep the same buffer-retirement guarantees on every backend.
 3. THE arena implementation SHALL wrap `std.memory` behind a single import point (`sweet.memory`) so pin bumps are one-file reviews (R2 R-M6)
 
 ### Maintainability
@@ -202,3 +202,31 @@ The architecture targets a zero-allocation request hot path as an SLO, not a slo
 1. THE allocation-counting harness (R2 E1) SHALL be a committed, standing CI gate for P-M5
 2. THE cross-core-free audit (R2 E6) SHALL be a committed, standing regression gate for INV-M3
 3. THE arena misuse probe (R2 E2) results SHALL be recorded in this spec's honest-guarantee table and revisited at every pin bump
+
+### Lifetime and capacity safeguards (Requirements 3–6)
+
+1. Apply the [zero-copy boundary matrix](design.md#zero-copy-boundary-matrix) across every protocol. Before submission reserve retained storage against both connection and worker byte caps derived from the boot pool ledger, locked-memory and socket metadata limits. If either reservation fails, use bounded copying, pause or shed per pool policy. Refund only on definitive release, including after cancel or close. Never count a send return, CQE or release as peer receipt.
+2. Per worker report submitted calls and bytes, notified bytes, copied and unknown outcomes, pinned bytes, notification backlog and oldest age. Count stuck notifications as potential leaks, stop new pins and retain quarantine until safe retirement.
+3. For each reusable handle document usable generations, maximum same-slot recycle rate, maximum stale-reference lifetime and reuse fence. Reserve zero for invalid internal handles and inactive leases. Reject all-zero inputs before indexing or freeing. Wire ID zero follows its protocol. Before wrap quarantine until every reference including queued work is fenced, otherwise retire permanently and count capacity loss.
+4. Each bounded pool SHALL declare its full behavior at freeze (fail, shed, pause with deadline or explicitly budgeted spill), recovery watermark, owner and counter. Count quarantined slots and bytes by reason, oldest age, reserved, committed and resident bytes per worker. Keep free pages within the boot reservation for reuse until teardown. Per-request return to the OS is a non-goal. At sustained RSS pressure reduce admission and report the cause.
+5. Scoped scratch MAY use O(1) mark/restore within one block. Bind a LIFO mark to owner, arena, epoch, block and cursor. Reject cross-block growth, new cleanup obligations, secret writes, double restore and escaping borrows. Invalidate rewound views independently of earlier live views. Reset invalidates every mark. Use ordinary arena cleanup for general allocations.
+6. At freeze require a lifetime, alignment and bounds proof or checked decoding plan for each borrowed field. Before view creation check the backing lease, actual address alignment and offset ≤ verified length, size ≤ length − offset including checked element multiplication. Copy unaligned values into aligned storage or reject. Debug access after release or restore SHALL fail even after address reuse.
+7. Map only immutable, size-verified sources through a lease covering every reader. Prohibit in-place truncation or overwrite (including private mappings, which can fault with SIGBUS). Account for page tables, VMA limits and splits, and unmap shootdowns. Mapping, cache hints and initial page population do not establish residency or serving readiness.
+
+## Architectural review
+
+### Borrowed views (Requirements 2, 5, 9)
+
+- **Identity** — A view names bytes within one arena and epoch. An address can recur across requests.
+- **Authority** — Check provenance, epoch and bounds before access. Reset invalidates all old views.
+- **Ownership** — The request owns arena bytes. A delayed consumer takes an owned copy before reset.
+- **Lifetime** — Finish borrowers or copy out before reset. Wipe secret storage before reuse on every exit.
+- **Evidence (hypothetical counterexample)** — After timeout and address reuse, a delayed view reads the next request's header.
+
+### Reactor storage (Requirement 4.2–4.6)
+
+- **Identity** — The operation, slab index and generation identify a submission across cancellation.
+- **Authority** — Reject stale completions for application dispatch while still accounting for each consumed buffer.
+- **Ownership** — The reactor returns a provided buffer exactly once after borrowers and unread bytes clear. The connection or pool backs submitted sends.
+- **Lifetime** — Keep cancelled storage quarantined through terminal completion and every required notification. Both in-flight and pending notification counts must reach zero.
+- **Evidence (hypothetical counterexample)** — A cancel acknowledgement puts a send buffer back on the free list while its DMA notification is pending.

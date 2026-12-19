@@ -4,6 +4,7 @@
 *.o
 *.a
 *.so
+__pycache__/
 
 # IDE
 .vscode/

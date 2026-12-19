@@ -35,10 +35,10 @@ build/sweet check --json
 ### Hello World
 
 > **Note:** This is the current V1 surface — the week2-style `HttpServer` slice
-> (`src/sweet/server/http.mojo`) on Mojo 1.2.0. The high-level `Application`
+> (`src/sweet/server/http.mojo`) on Mojo 1.3.0 (421b1046). The high-level `Application`
 > builder is specified but not implemented yet; this is the minimal example
 > that actually works today. Handlers return `Result[HttpResponse, Error]`
-> (Railway Oriented Programming), and Mojo 1.2 requires `main()` to delegate
+> (Railway Oriented Programming), and the current Mojo compiler requires `main()` to delegate
 > framework errors through a `run_*() raises Error` helper.
 
 ```mojo
@@ -80,7 +80,7 @@ See [Getting Started Guide](docs/getting-started.md) for detailed instructions.
 
 ## Architecture and performance
 
-The [implementation roadmap](.kiro/specs/sweet-api-framework/implementation-roadmap.md) defines proof, correctness and performance gates for the proposed components. Linux x86-64 and locked Mojo 1.2 are the current bootstrap target. See [supported environments](docs/supported-environments.md) for compatibility.
+The [implementation roadmap](.kiro/specs/sweet-api-framework/implementation-roadmap.md) defines proof, correctness and performance gates for the proposed components. Linux x86-64 and locked Mojo 1.3.0 (421b1046), constrained to `>=1.3.0,<1.4.0` by `pixi.toml`, are the current bootstrap target. See [supported environments](docs/supported-environments.md) for compatibility.
 
 ## Documentation
 

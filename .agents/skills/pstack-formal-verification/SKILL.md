@@ -14,7 +14,7 @@ Cache: `${XDG_CACHE_HOME:-$HOME/.cache}/sweet-formal` (no sudo, no global toolch
 | TLA+ tools / TLC | 1.7.4 (TLC 2.19) | Interleavings, temporal obligations, crash boundaries, protocol state machines, fairness/liveness under stated bounds |
 | Lean 4 + Lake | 4.22.0 | Arithmetic over arbitrary sizes, inductive structures, preservation, explicit cost functions, axiom-audited theorems |
 | Z3 | 4.15.4 | Fixed-width arithmetic/allocation/layout witnesses and counterexamples |
-| Mojo (pixi) | 1.2.0 (2016d0cd) | Native replay fixtures: compiler/API/implementation-specific behavior |
+| Mojo (pixi) | the release `pixi.lock` selects (`pixi run --locked mojo --version`; 1.3.0 `421b1046` when checked on 2026-12-19) | Native replay fixtures: compiler/API/implementation-specific behavior |
 | Python harness | 3.11+ | `verification/check.py`, `.kiro/specs/formal/check.py`, simulation, mutation controls |
 
 Provision or repair with:

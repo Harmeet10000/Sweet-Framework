@@ -1,8 +1,8 @@
 # Requirements: Sweet Server Runtime Shell
 
 **Status:** Normative design requirements; Mojo implementation held by S1.
-**Toolchain target:** Mojo `>=1.2.0,<1.3.0`.
-**Authority:** Sweet Constitution v3.2.0; [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md); [Execution Model](../sweet-api-framework/execution-model.md); [Canonical Operation IR](../sweet-api-framework/operation-ir.md); [Sweet Lifecycle](../sweet-lifecycle/requirements.md); [Sweet Memory](../sweet-memory/design.md); [Research](research.md).
+**Toolchain target:** Mojo `>=1.3.0,<1.4.0`.
+**Authority:** Sweet Constitution; [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md); [Execution Model](../sweet-api-framework/execution-model.md); [Canonical Operation IR](../sweet-api-framework/operation-ir.md); [Sweet Lifecycle](../sweet-lifecycle/requirements.md); [Sweet Memory](../sweet-memory/design.md); [Research](research.md).
 **Scope:** Endpoint configuration, listeners and transports, connection admission and limits, connection lifetime deadlines, connection feature pipeline, protocol handoff, graceful shutdown/lame duck, multi-worker supervision, and server observability. Protocol framing, routing, schemas, and lifecycle orchestration are owned elsewhere and referenced, not redefined.
 
 ## 1. Introduction
@@ -66,13 +66,15 @@ The runtime is thread-per-core per [Requirement 9](../sweet-api-framework/requir
 
 1. THE supervisor SHALL bind all configured listeners after configuration freeze and service readiness prerequisites, and SHALL arm accept only when the application is ready to process work per [Sweet Lifecycle](../sweet-lifecycle/requirements.md).
 2. EACH endpoint SHALL use a nonblocking listening socket with configurable `backlog`, `SO_REUSEADDR` policy, optional `SO_REUSEPORT`, TCP `TCP_NODELAY`/`TCP_QUICKACK` policy, and optional inherited descriptor (`fd`) support.
-3. THE accept strategy SHALL be selectable per installation/config: `reuseport` distribution across workers (default where supported) or supervisor-bound shared descriptor (including inherited `fd`), and SHALL be recorded in admin status.
+3. THE accept strategy SHALL be selectable per installation/config: `reuseport` distribution across workers (initial choice where supported, pending the DR-29 comparison) or supervisor-bound shared descriptor (including inherited `fd`), and SHALL be recorded in admin status.
 4. Tier-1 SHALL use `io_uring` multishot accept with fixed-file indices when probed and enabled, preserving Tier-0 semantics; Tier-0 SHALL use nonblocking `accept`/`accept4`.
 5. WHEN accept returns a transient error, THE worker SHALL retry within a bounded turn budget and back off exponentially (design target 5 ms → 1 s cap) without blocking the reactor or spinning.
 6. WHEN accept fails due to descriptor/resource exhaustion (`EMFILE`, `ENFILE`, `ENOBUFS`, `ENOMEM`), THE runtime SHALL enter a typed degraded state, pause admission on that endpoint, report a stable diagnostic, and resume with probe/backoff rather than terminating the worker or silently dropping connections.
 7. WHEN accept fails persistently due to a fatal listener error, THE worker SHALL report the failure and stop that endpoint without corrupting unrelated endpoints or live connections.
 8. A bound listener SHALL be closed on all startup-failure and shutdown paths; no path SHALL leak descriptors across worker restart or reload.
 9. `sweet-server` SHALL support TCP and Unix domain stream listeners; datagram listeners for HTTP/3 SHALL bind and validate through the same endpoint model and hand packets to the `sweet-http3` adapter.
+10. Keep `SO_INCOMING_CPU` an explicit opt-in. Report whether the requested affinity was applied. Do not infer support from `SO_REUSEPORT` or change the accept strategy silently.
+11. An optional completion backend SHALL leave SQPOLL disabled unless requested. Reject an unavailable required capability before accepting work. In automatic mode report the fallback and its reason. See [selection and probes](design.md#42-accept-strategies).
 
 ### Requirement 4: Transport Abstraction and Protocol Dispatch
 
@@ -149,9 +151,10 @@ The runtime is thread-per-core per [Requirement 9](../sweet-api-framework/requir
 3. UPGRADED `Duplex`/`ServerStream` connections SHALL be tracked and notified with their protocol-appropriate shutdown message before force-close at their configured shorter grace, rather than being left open or silently dropped at deadline.
 4. THE drain SHALL use monotonic absolute deadlines and SHALL continue servicing connections and timers throughout the drain; the worker SHALL NOT drop a connection state while it is still completing drain work.
 5. WHEN the process receives a shutdown signal (`SIGINT`/`SIGTERM`), THE supervisor SHALL begin drain via the lifecycle sequence and SHALL stop accepting before completing application/service shutdown; signal handlers SHALL be minimal and defer work to the server/lifecycle loop.
-6. THE server SHALL support lame-duck behavior: accepted workers/connections keep serving during the configured lame-duck window while listeners are closed, with handlers/streams able to observe drain state through a read-only context flag where the operation contract permits.
+6. THE server SHALL support lame-duck behavior: workers finish only previously admitted work on existing connections during the configured lame-duck window while listeners are closed, with handlers/streams able to observe drain state through a read-only context flag where the operation contract permits.
 7. AFTER Phase 3, THE server SHALL finalize all remaining connections, flush configured server diagnostics/metrics, and report one terminal shutdown summary; no path SHALL block indefinitely waiting for peer close.
 8. FORCED termination SHALL close descriptors and release resources deterministically; no drain path SHALL abandon an in-flight protocol state machine mid-update or double-finalize a connection.
+9. Repeated shutdown requests SHALL join the same drain without extending deadlines or repeating notifications, cleanup or summaries. Every admitted request SHALL end once in a response or recorded abort. At forced abort fence all new writes, including callbacks and queued suffixes. Late completions may only retire outstanding leases.
 
 ### Requirement 10: Multi-Worker Supervision and Worker Lifecycle
 
@@ -192,10 +195,12 @@ The runtime is thread-per-core per [Requirement 9](../sweet-api-framework/requir
 **User story:** As a performance engineer, I want the server shell to stay outside the critical-path budget, so that end-to-end targets remain achievable.
 
 1. Tier-0 SHALL use bounded nonblocking sockets and level-triggered epoll with optimistic inline send and `EPOLLOUT` armed only on partial write, per the execution model.
-2. Tier-1 SHALL probe and enable `io_uring` multishot accept, provided-buffer receive, and submission batching only when the kernel/feature gate passes, preserving Tier-0 semantics and fallback.
+2. Tier-1 SHALL probe and enable `io_uring` multishot accept, provided-buffer receive, and submission batching only when both kernel support and the [driver policy gate](design.md#driver-contract) pass. Report observable seccomp and LSM policy, delegation constraints and unknowns. Preserve Tier-0 semantics and fallback.
 3. THE server shell's steady-state per-request overhead SHALL be measured separately from protocol parsing, routing, and handler execution, and reported with syscalls, allocations, and cache/instruction footprint per [Requirement 18](../sweet-api-framework/requirements.md).
 4. CONNECTION admission, slot lookup, and deadline checks SHALL be bounded O(1) with no heap allocation and no cross-core lock on the local path.
 5. SCALING efficiency across worker cores, accept distribution balance, and drain latency SHALL be measured and reported per the roadmap profiles; measured results SHALL distinguish server overhead from protocol/application cost.
+6. Apply the [driver contract](design.md#driver-contract) before admission and the [loaded latency protocol](design.md#loaded-latency) to transport comparisons. When a turn exhausts its budget with work still ready, requeue the generation-tagged connection once for a later turn without waiting for another edge. Recheck generation and backpressure on dispatch. Readiness establishes neither framing nor completion.
+7. The server owns static-asset transfer after routing and authorization. Apply the [asset rules](design.md#static-assets) and [memory release fences](../sweet-memory/design.md#zero-copy-boundary-matrix) to every adapter.
 
 ### Requirement 14: Non-Goals and Explicit Boundaries
 
@@ -226,3 +231,29 @@ The runtime is thread-per-core per [Requirement 9](../sweet-api-framework/requir
 | 12 | Fault handling and resource safety | §13, §14 | Execution Model; Memory LAW; `INV-M1..M8` |
 | 13 | Performance and measurement | §13 | Request Lifecycle Perf; Req 18; roadmap profiles |
 | 14 | Non-goals and boundaries | §15 | Spec ownership map |
+
+## Architectural review
+
+### Admission and handoff (Requirement 3, Requirement 5, Requirement 8)
+
+- **Identity** — The accepting core, slot and generation identify one admitted connection across protocol selection and descriptor reuse.
+- **Authority** — The worker checks endpoint acceptance and capacity at admission, then checks generation and connection state before handing bytes to the selected adapter.
+- **Ownership** — The worker retains the descriptor, arena and capacity charge. The adapter receives a lease over that connection.
+- **Lifetime** — Failed dispatch ends the lease. Close once, settle outstanding I/O and adapter references, then reset storage and return capacity. Reject stale callbacks by generation.
+- **Evidence (hypothetical)** — After failed negotiation and descriptor reuse, a late handshake timeout closes the next client's connection.
+
+### Drain (Requirement 6, Requirement 9, Requirement 10)
+
+- **Identity** — Each worker tracks the connections admitted before its listener stopped accepting.
+- **Authority** — Lame duck closes admission. The owner rechecks the drain deadline and live slot on each delayed wake before allowing continued work.
+- **Ownership** — The supervisor coordinates shutdown. Workers retain their listeners, deadline records and live transports through cleanup.
+- **Lifetime** — Deadline expiry forces remaining work to stop. Worker teardown waits for accept and connection operations to retire and timers to lose access to worker state.
+- **Evidence (hypothetical)** — An accept completes after admission closes and the active count rises during drain.
+
+### Static file transfer (Requirement 13.7)
+
+- **Identity** — The authorized lease pins the opened inode and byte range across pathname replacement.
+- **Authority** — Routing selects the resource. Auth and Guard grant access before the server accepts the [file lease](design.md#static-assets).
+- **Ownership** — One ordered writer owns the lease and output offset. Advance only by actual progress, including across a buffered fallback.
+- **Lifetime** — Cancellation stops further submissions. Keep the lease through outstanding file operations and the corresponding buffer references through transport release. Keep the published inode immutable even after the final application send.
+- **Evidence (hypothetical)** — Send 4096 bytes of an 8192-byte range before `ENOSYS`. Restarting buffered transfer at byte zero would duplicate the first half.
