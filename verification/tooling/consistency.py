@@ -6,17 +6,8 @@ from pathlib import Path
 from urllib.parse import unquote
 
 LIMIT = 200
-RETIRED = frozenset(
-    {
-        # Superseded 2026-12-13 and kept, not deleted. Its requirements.md says
-        # "Retain this file for historical traceability" and its tasks.md says
-        # "execute against the upgraded authoritative specifications".
-        # `.kiro/specs/README.md` links it only as a historical spec, so no
-        # registry row may own an invariant there. A name may outlive its
-        # directory: this set is never checked against the tree.
-        "http-client-and-logger-enhancement",
-    }
-)
+# Keep historical names reserved even when their archives move.
+RETIRED = frozenset({"http-client-and-logger-enhancement"})
 LOCKED = re.compile(
     r"/([\w-]+)/[\w-]+/mojo(?:-(compiler|python))?-(\d[^\s/]*)-([^\s/]+)\.conda"
 )
@@ -100,7 +91,7 @@ def inside(parsed, have):
 
 
 def toolchain(root):
-    """pixi.toml range, pixi.lock build, pyproject.toml mirror and check.py agree."""
+    """The Pixi range, locked Mojo build and compiler marker agree."""
     found = []
     pixi = lines(root / "pixi.toml")
     line = spec = None
@@ -152,10 +143,6 @@ def toolchain(root):
                 f"pixi.lock:{first}: locked Mojo {releases[0]} lies outside the"
                 f" pixi.toml:{line} range {spec!r}"
             )
-    for n, mirror in pep508(lines(root / "pyproject.toml"), "mojo"):
-        if mirror.replace(" ", "") != (spec or "").replace(" ", ""):
-            other = f"pixi.toml:{line} {spec!r}" if line else "pixi.toml [dependencies]"
-            found.append(f"pyproject.toml:{n}: Mojo requirement {mirror!r} differs from {other}")
     check = lines(root / "verification/check.py") or []
     for n, text in enumerate(check, 1):
         if MARKER.search(text):
@@ -169,24 +156,6 @@ def toolchain(root):
             " pixi.lock; call locked_mojo_version()"
         )
     return found
-
-
-def pep508(text, name):
-    """Yield (line, specifier) for each PEP 508 `name` in `[project].dependencies`."""
-    array = False
-    for n, line in table(text, "project"):
-        if re.match(r"\s*dependencies\s*=\s*\[", line):
-            array = True
-        if array:
-            for quoted in re.findall(r"[\"']([^\"']+)[\"']", line):
-                found = re.fullmatch(
-                    r"\s*([A-Za-z0-9][-\w.]*)\s*(?:\[[^\]]*\])?\s*([^;]*?)\s*(?:;.*)?",
-                    quoted,
-                )
-                if found and found[1].lower() == name:
-                    yield n, found[2]
-            if "]" in line:
-                array = False
 
 
 def owners(root):
@@ -212,11 +181,8 @@ def owners(root):
 
 
 def specs(root):
-    """Live spec prose: no `history/` directory and no session transcript."""
-    for path in sorted((root / ".kiro/specs").rglob("*.md")):
-        parts = path.relative_to(root / ".kiro/specs").parts
-        if "history" not in parts and path.name != "grok-session-transcript.md":
-            yield path
+    """The specification tree excludes archived research and transcripts."""
+    yield from sorted((root / ".kiro/specs").rglob("*.md"))
 
 
 def patterns(root):
@@ -317,10 +283,14 @@ def broken(root, path):
 
 
 def docs(root):
-    """`docs/**/*.md` except the immutable research reports."""
+    """Live guides and the archive index. Preserve historical citations as written."""
     for path in sorted((root / "docs").rglob("*.md")):
-        if path.relative_to(root / "docs").parts[0] != "research":
-            yield path
+        section = path.relative_to(root / "docs").parts[0]
+        if section == "research":
+            continue
+        if section == "history" and path != root / "docs/history/README.md":
+            continue
+        yield path
 
 
 def local_links(root):
@@ -334,10 +304,10 @@ def local_links(root):
 
 def link_counts(root):
     """Broken links in areas deliberately not gated. Informational, not violations."""
-    history = [p for p in sorted((root / ".kiro/specs").rglob("*.md")) if "history" in p.parts]
     research = sorted((root / "docs/research").rglob("*.md"))
+    history = sorted((root / "docs/history").glob("*/*.md"))
     return {
-        ".kiro/specs/**/history": sum(1 for p in history for _ in broken(root, p)),
+        "docs/history": sum(1 for p in history for _ in broken(root, p)),
         "docs/research": sum(1 for p in research for _ in broken(root, p)),
     }
 

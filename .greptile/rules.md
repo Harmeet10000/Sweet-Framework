@@ -18,7 +18,7 @@ a historical observation, a proposed design, a tested behavior and a release cla
   overloads, generated calls and OS bindings. A passing build is insufficient.
   Design, formal work and observation of existing artifacts may continue.
 - Compare active compiler claims with `pixi.toml` and the resolution in
-  `pixi.lock`. Check `pyproject.toml`, the README and the
+  `pixi.lock`. Check derived claims in the README and the
   [environment matrix](../docs/supported-environments.md) for drift.
   Separate the Linux x86-64 epoll bootstrap from optional io_uring requirements.
   Preserve explicitly dated compiler observations.
@@ -27,6 +27,14 @@ a historical observation, a proposed design, a tested behavior and a release cla
   `^` or `StringSlice` solely because they appear in older material.
 
 ## Specifications and evidence
+
+- Apply [SPEC-REF-01…05](../.kiro/specs/sweet-static-analysis/requirements.md#specification-references).
+  Treat governing requirements, evidence, provenance and navigation separately.
+  Flag delegated obligations, dangling owners and unsupported release claims.
+  Keep legitimate evidence links. Include affected inbound references on moves.
+- Check evidence against the actual failure mode. Require local and integration
+  cases where applicable. A policy decision can have no formal claim.
+  Keep unexecuted controls and missing results visible.
 
 - Treat the external OKF bundle as a secondary lead, never as proof. For every
   OKF-derived claim use the `OKF-T0…T4` tiers and mandatory `okf_usage` record

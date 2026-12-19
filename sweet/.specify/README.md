@@ -1,48 +1,24 @@
-# Spec Kit lifecycle and version policy
+# Drafting Sweet specifications
 
-## Version and upgrade policy
+The [constitution](memory/constitution.md) governs the project. Start at the
+[spec index](../../.kiro/specs/README.md) and edit the owning package directly.
+Spec Kit generation, prompts and extension updates were retired on 2026-12-19.
+There is no second feature tree under `sweet/specs/`.
 
-The constitution is the binding source for language and dependency policy. A
-compiler or dependency upgrade is a reviewed change: update the declared pin and
-lock data together, record the target and compatibility impact, and review
-release notes and affected APIs before relying on the new version. Do not infer a
-supported version range from an old draft or an audit snapshot. Record unresolved
-compatibility questions as explicit blockers rather than claiming migration
-success.
+| Destination in `.kiro/specs/<package>/` | Working template |
+|---|---|
+| requirements.md | [Specification](templates/overrides/spec-template.md) |
+| design.md | [Design plan](templates/overrides/plan-template.md) |
+| tasks.md | [Tasks](templates/overrides/tasks-template.md) |
+| Review against the same criteria | [Checklist](templates/checklist-template.md) |
 
-### Spec Kit CLI
+Update existing sections in place. Preserve the five architectural questions,
+the choice of EARS and RFC language, and stable IDs. A scope decision can
+leave design details open. Record those gaps alongside the decision.
 
-Use the exact reviewed `specify` release and source revision recorded in the feature
-plan. Where no baseline is recorded, select and record it in a supervised cycle
-before regenerating shared files. Do not track a floating latest version. On upgrade,
-compare generated output in isolation, preserve all three overrides, check the
-checklist sections against the constitution and require a no-change constitution
-pass before adoption. Record any changed defaults, review and rollback version.
-Start with a bounded feature before applying the cycle to a systems change.
-
-## Spec Kit cycle
-
-Use the repository's configured Spec Kit templates and workflow registry for
-feature work. The cycle is specification, plan, task breakdown, implementation,
-and review against the constitution. Keep generated artifacts with the feature
-and cite evidence for decisions. A template is guidance for producing a reviewable
-artifact; it does not itself ratify a policy, approve a change, or prove that a
-cycle has passed. Do not claim a supervised cycle or successful gate without a
-recorded artifact and evidence.
-
-## Architectural review
-
-Use the [Sweet spec override](templates/overrides/spec-template.md) for the five
-mandatory questions. Preserve them on template upgrades. The plan links to the
-answers and the [checklist](templates/checklist-template.md) reviews them under
-CHK023–024. The same [drafting rules](../../.kiro/specs/README.md#drafting-rules)
-apply to package specifications written directly in Kiro.
-
-## Requirement language
-
-Use the [template guidance](templates/overrides/spec-template.md#requirement-language-mandatory)
-to select EARS+ for behaviors, RFC-style BCP 14 for conformance rules, or
-both for distinct sections. Preserve the choice and CHK025–026 on upgrades.
+When the compiler changes, update the Pixi manifest and lock together. Review
+affected APIs, record the target and migration impact and reopen S1 admission.
+Historical evidence keeps its original compiler and scope.
 
 ## Threat model template
 

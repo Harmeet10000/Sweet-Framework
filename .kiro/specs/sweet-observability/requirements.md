@@ -481,6 +481,10 @@ The spec supersedes master-spec Req 24's eight bullets (Req 24 becomes a pointer
 > **Finalized · 2026-12-19 · Decision 10.** Applications own rollout policy,
 > experiment design and statistical decisions. Sweet supplies deterministic
 > evaluation, stable assignment and distinct exposure telemetry.
+>
+> The [telemetry cases](#optional-experiment-telemetry-decision-10) still
+> need a trace with one assignment and no exposure, followed by an exposed
+> subject whose duplicate exposure leaves the treatment count unchanged.
 
 When emitting experiment records, declare the owner, hash version, flag identity, subject-key
 definition, stale bound, fallback and audited kill-switch propagation bound.

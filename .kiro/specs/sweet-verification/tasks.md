@@ -13,3 +13,8 @@ below, including spikes, waits for per-API stable evidence.
 - [ ] Bind every registered claim to exact symbols, freshness, per-claim observations and non-vacuity evidence. Fail on a surviving mutation.
 - [ ] Exercise the CI workflow on a clean runner. Add cross-platform, static archive, late-load and benchmark gates before enabling release.
 - [x] Add both a positive witness and a failing control to the PR profile. Attach the changed input digest, exact observation, command and remaining release gaps.
+
+## Evidence selection and coverage
+
+- [ ] For [V-EVID-01…02](requirements.md#evidence-by-failure-mode) map a local boundary, a cross-adapter failure and a durable effect to the required forms of evidence. Preserve planned, unavailable, stale and observed outcomes separately.
+- [ ] For V-SPEC-01…03 show that removing an integration case leaves a visible gap even when local coverage stays constant. Include a policy criterion without a formal invariant in the denominator.

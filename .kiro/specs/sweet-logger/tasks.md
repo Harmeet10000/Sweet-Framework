@@ -6,13 +6,15 @@
 
 ## Finalized 2026-12-19 (Asia/Kolkata) — DR-19 defect identities and order only
 
-After migration and a working basic client, follow [the live DR-19 ledger](design.md#12-dr-19-regression-ledger) in this order. [R5 §3.1.3](../../../docs/research/05-observability.md) and [the original tasks](../http-client-and-logger-enhancement/tasks.md) record the sources of the identifiers.
+After migration and a working basic client, follow [the live DR-19 ledger](design.md#12-dr-19-regression-ledger) in this order. [R5 §3.1.3](../../../docs/research/05-observability.md) and [the original tasks](../../../docs/history/http-client-and-logger-enhancement/tasks.md) record the sources of the identifiers.
 
 1. **Wave 1** — D4 file append, D5 persistent UDP socket and datagram cap.
 2. **Wave 2** — D1 worker allocation, D2 SPSC queue, D3 background flusher, D9 real clock, D11 TRACE level, D12 source location, D10 test-only sink retention.
 3. **Wave 3** — D6 file rotation, D7 suffix masking, D8 sampling.
 
 These IDs and their sequence are the only finalized content here. No defect is marked fixed and no implementation gate is lifted.
+[Wave 1](#wave-1--persistent-sinks) still needs integrated evidence for
+D4 append preservation and D5 socket lifetime and datagram limits.
 
 ## Draft implementation and acceptance plan
 

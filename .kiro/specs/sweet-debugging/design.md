@@ -35,7 +35,7 @@ error[SW208]: Retry policy attached to non-replay-safe operation `orders.create`
   = docs: `sweet explain SW208`
 ```
 
-> **Phasing Note:** Post-mortem CLI tools (`sweet doctor`, `sweet analyze`, `sweet replay --seed <S>`) are formally specified here and tracked in [`TODO.md` Tier 4](../../../TODO.md) for a later implementation phase.
+> **Phasing Note:** Post-mortem CLI tools (`sweet doctor`, `sweet analyze`, `sweet replay --seed <S>`) are formally specified here and tracked in [the unscheduled porting backlog](../porting-backlog.md) for a later implementation phase.
 
 ## 2. Architecture and Module Interfaces
 

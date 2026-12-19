@@ -10,6 +10,10 @@
 > controls disclosure. [Observability](../sweet-observability/requirements.md)
 > owns instrumentation conventions. [HTTP Client](../sweet-http-client/requirements.md)
 > retains HTTP caching semantics.
+>
+> The [read contract](#read-contract) still needs the
+> [CACHE-01/02 and CACHE-03/06 cases](tasks.md) for a revoked reader on a
+> shared load and retired bytes held by a lease after eviction.
 
 The contracts below are a draft. [N1](../sweet-api-framework/native-migration.md)
 and [S1](../sweet-api-framework/mojo-stability.md) apply. No uncached operation

@@ -2,10 +2,11 @@
 
 [Architectural review](requirements.md#architectural-review)
 
-Only the checked experiments have evidence here. The [roadmap](implementation-roadmap.md)
-defines release gates. The [original backlog](history/tasks.md) preserves older task IDs
-for research and feature discovery. The unchecked Mojo tasks below are **held** under [Req 27 and S1](mojo-stability.md).
-No package checklist, spike or milestone overrides this hold.
+The [roadmap](implementation-roadmap.md) defines release gates. The [archived
+tasks](../../../docs/history/sweet-api-framework/tasks.md) preserve old identifiers.
+All Mojo implementation remains **held** under [Req 27 and S1](mojo-stability.md).
+Checked items record scoped observations of earlier artifacts. No package checklist,
+spike, finalized decision or milestone overrides admission.
 
 ## Active design and formal work
 
@@ -14,7 +15,36 @@ No package checklist, spike or milestone overrides this hold.
 - [ ] Extend the protocol model with EOF during each phase, chunk/trailer limits and half-close. Keep the prefix, ordering and progress obligations distinct.
 - [ ] Bound live bytes across slots, pending output, retained bodies, scratch and queues. Specify the overload action before every acquisition.
 - [ ] Map each users.get exit to an owned value, typed failure, cleanup trace and public projection. Check totality before selecting a representation.
-- [ ] Review released API markers for the smallest candidate closure. Record evidence and owner in S1 before moving any held task to active work.
+- [ ] Use the [first slice candidate](mojo-stability.md#first-slice-candidate)
+  for the future S1 review of HTTP/1.1 framing and readiness. Record the admission
+  decision separately from any refinement result. No implementation is cleared.
+
+## Build order
+
+The numbered milestones describe user-visible outcomes. Waves order the dependencies
+of each outcome. Never start wave k+1 until each prerequisite from wave k needed
+for that slice has S1 admission, a clean locked build, evidence that detects the
+specified failure and a clean quick check under the [verification contract](../sweet-verification/requirements.md).
+Unrelated optional features stay deferred. Record status and evidence in the owning
+package's tasks. Use [style](../sweet-style/requirements.md), [architecture checks](../sweet-static-analysis/requirements.md)
+and [N1](native-migration.md) across all waves.
+
+| Wave | Scope in dependency order | Evidence needed by consumers |
+|---|---|---|
+| 0 | Framework results and private platform calls, memory pools and generational handles | Reject double consumption, stale handles, allocation overflow and forbidden dependencies. |
+| 1 | [State transitions](../sweet-state/requirements.md), scheduler wheel, then cron and job slots | Reject stale completions and mailbox overflow. Exercise cancellation, timer cascades and calendar boundaries. |
+| 2 | Observability, debugging and bounded log transport | Demonstrate clock ordering, wrap safety, secret omission and counted drops. Keep the client-dependent [DR-19](../sweet-logger/tasks.md) fixes separate. |
+| 3 | Validator and settings, lifecycle and plugins, operation IR, router, OpenAPI and offline inspection | Reject malformed inputs, conflicting bindings and startup leaks. Compare dispatch with the declaration. |
+| 4 | Resilience, guard, authentication and one HTTP/1.1 worker | Exercise expiry, admission, authorization, fragmented input, short writes, graceful drain and profiles A and C. |
+| 5 | HTTP client and DNS, PostgreSQL, durable tasks, WebSocket and SSE | Check lease ownership, recovery, redelivery, upgrade boundaries and profile B against real services. |
+| 6 | Optional acceleration, TLS, additional auth mechanisms, HTTP/2 and HTTP/3 | Apply the [roadmap gates](implementation-roadmap.md#freeze-gates-and-choices) separately, including baseline comparison, capability probes and interoperability. |
+| 7 | Integrated simulation and agent tooling, tenancy, events and webhooks, optional cache | Exercise tenant isolation, publication and replay across stores. Check the uncached path and cold-start recovery. |
+
+Use statecharts for cancellable phases and keep byte parsing independent of statechart dispatch.
+Begin AX and evidence work at the first relevant milestone. Enforce tenancy at the first
+tenant boundary. Integrate events after tasks and state, webhooks after events and the
+client, and cache after memory, tenancy, authority and telemetry. The
+[porting backlog](../porting-backlog.md) confers no place in this sequence.
 
 ## Agent experience across milestones (Req 22, 26)
 
@@ -40,6 +70,9 @@ to each milestone. A prototype run cannot close a product deliverable.
 
 - [ ] Apply Req 26 and [N1](native-migration.md) throughout milestones 0–4. Start the
   dependency inventory, minimal pinned build and ABI checks before changing adapters.
+- [ ] Reproduce the vendor-free build from a clean snapshot including all replacement
+  sources. Compare the installed command with the lock and bind reports to the
+  revision, toolchain and shipped package. Preserve local edits in reference checkouts.
 
 - [x] Compile a typed handler against two providers. Reject a wrong provider and an
   undeclared failure. Check optimized object code and status parity with a reference.
@@ -55,7 +88,12 @@ to each milestone. A prototype run cannot close a product deliverable.
 
 - [ ] Define the closed result interface with constructors, exhaustive fold, map and
   and_then. Prevent inconsistent tag and payload construction. Test move-only payloads
-  and size before selecting a representation. Bridge legacy raises at entry only.
+  and size before selecting a representation. Keep the result live across explicit
+  cleanup and consume it exactly once. Bridge legacy raises at entry only.
+- [ ] Use the [operation IR](operation-ir.md) for every projection. Avoid an unrelated
+  `Operation` type. Map validator behavior for each field. Change the ID limit and
+  require schema, dispatch and diagnostics to change together. Remove the Users
+  provider and expect a named failure before any socket bind.
 - [ ] Compile the [users.get example](design.md) from one typed declaration. Add a
   provider graph with build-time cycle paths, scope checks, deterministic waves and
   explicit overrides. Compile a missing-port and wrong-error example. Keep SP-1 deferred.
@@ -75,8 +113,15 @@ to each milestone. A prototype run cannot close a product deliverable.
 
 ## 2. Serve it on one worker (Req 1, 7–9, 13, 17, 19–20, 23–24)
 
-- [ ] Apply logger D4/D5, then D1–3 and D9–12, then D6–8 with regression tests and
-  enabled-level allocation checks. Follow the [DR-19 ledger and wave order](../sweet-logger/tasks.md).
+- [ ] Map admission, outcome, partial writes, release and retirement to the
+  [request model](../../../verification/tla/Request.tla). Distinguish bytes sent
+  synchronously from a buffer retained by a completion backend. Report the first
+  divergent generation or duplicate cleanup. For `INV-FRAME`, `INV-HTTP`,
+  `INV-READY` and `INV-WRITE`, link the [registry](../../../verification/registry/invariants.json)
+  predicate to a production symbol, witness, failing control and input digest. Block
+  release on missing required evidence. Selected observations do not prove refinement.
+- [ ] Exercise the worker with bounded local logging and enabled-level allocation
+  checks. Record missing sink evidence independently of request processing.
 - [ ] Implement [memory](../sweet-memory/design.md) pools, arenas, budgets and completion
   ownership. Test INV-M1–8, epoch rollover, partial acquisition, stale handles,
   allocation control, cancellation and delayed completions under real I/O.
@@ -96,6 +141,9 @@ to each milestone. A prototype run cannot close a product deliverable.
 
 - [ ] Complete bounded outbound calls, origin pools, absolute deadline, replay controls
   and Mojo DNS over UDP and TCP per N1. Prove blocking calls are excluded from reactor workers.
+- [ ] Once migration and a working basic client are established, follow the
+  [DR-19 ledger and wave order](../sweet-logger/tasks.md). Retain failing controls
+  for each defect and repeat the worker profiles with the intended sinks enabled.
 - [ ] Add PostgreSQL in [ORM order](../mojo-orm/tasks.md), including scoped cursors,
   timeout recovery and pool reset. Pass G-PG-PIPE before opt-in pipelining.
 - [ ] Keep the recorded SP-2 and SP-3 fallbacks until a replacement passes its gate. Follow
@@ -112,7 +160,8 @@ to each milestone. A prototype run cannot close a product deliverable.
 
 - [ ] Validate ownership interleavings against a concurrency model and real traces.
   Compare independent reactors and listener strategies. Run all four performance
-  profiles and publish the machine, raw runs and variance. Test portable fallback.
+  profiles and publish the machine, raw runs, failures, agent evaluations and variance.
+  Test portable fallback.
 - [ ] Compare routing alternatives and application build costs. Gate SIMD parsing,
   additional protocols, new backends and compiler work per the roadmap.
 

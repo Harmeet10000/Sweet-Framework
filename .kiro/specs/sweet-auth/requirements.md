@@ -115,6 +115,9 @@ Authorization obeys five additional structural laws:
 
 17. **AUTH-16 (Declarative Ergonomics, Organizations & Session-First Identity):**
     - **Finalized · 2026-12-19 · Decision 7.** Delegate passkey login to the identity provider in V1. Defer native WebAuthn assertions, DBSC registration and refresh, and an [MCP gateway](../sweet-agent-experience/requirements.md#ax-08--bound-authority). Never infer strong assurance from fallback or recovery cookies. Require explicit credential-class eligibility for sensitive actions and deny unknown classes.
+      AUTH-16 still needs a paired authorization case. Hold the principal and
+      sensitive action fixed, then replace an eligible provider credential with
+      a recovery cookie and record the denial.
     - Resource→action statements, roles, role hierarchies, and organization/tenant memberships SHALL be declarable in Mojo and lowered at freeze to the core; runtime tuple write APIs SHALL support bounded role/membership/grant changes with typed validation, audit events, and version token return.
     - Organization/tenant membership and roles SHALL bind to the verified session/tenant context; client-supplied tenant/org IDs SHALL NOT be trusted without matching the verified principal. Session IDs SHALL rotate on login and privilege change per AUTH-04. Client-side capability checks are advisory only; the server SHALL evaluate every protected request.
     - Sweet's product boundary SHALL remain authentication verification plus authorization decisions. Sweet SHALL NOT implement a full identity provider, login UI, admin console, or arbitrary policy plugin runtime; rare external identity flows delegate to an IdP per AUTH-04.

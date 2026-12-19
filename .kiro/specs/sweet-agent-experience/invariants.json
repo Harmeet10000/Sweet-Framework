@@ -1,7 +1,7 @@
 {
   "version": 1,
   "invariants": [
-    {"id":"INV-M5","owner":"sweet-memory","source":"sweet-memory/requirements.md","claim":"A borrowed view cannot outlive its buffer epoch.","diagnostic":"SW104","check":"python3 .kiro/specs/formal/check.py arena","evidence":"abstract epoch theorem only","control":"preserve epoch across reset"},
+    {"id":"INV-M5","owner":"sweet-memory","source":"sweet-memory/requirements.md","claim":"A borrowed view cannot outlive its buffer epoch.","diagnostic":"SW104","check":"python3 verification/check.py arena","evidence":"abstract epoch theorem only","control":"preserve epoch across reset"},
     {"id":"AX-WAITER","owner":"sweet-api-framework","source":"sweet-api-framework/design.md","claim":"A completion can only reach its original waiter generation.","diagnostic":"SW501","check":"python3 .kiro/specs/sweet-agent-experience/experiments/verify.py","evidence":"bounded model and isolated Mojo replay","control":"ignore generation on delivery"},
     {"id":"AX-PORT","owner":"sweet-api-framework","source":"sweet-api-framework/design.md","claim":"Each required port has a unique compatible provider.","diagnostic":"SW101","check":"pixi run --locked python .kiro/specs/experiments/verify.py","evidence":"graph and compiler fixtures only","control":"remove Db"},
     {"id":"AX-FAILURE","owner":"sweet-api-framework","source":"sweet-api-framework/requirements.md","claim":"Every exposed failure has a wire mapping.","diagnostic":"SW201","check":"pixi run --locked python .kiro/specs/experiments/verify.py","evidence":"unmapped middleware fixture only","control":"remove Denied mapping"}

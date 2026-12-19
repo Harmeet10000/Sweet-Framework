@@ -15,24 +15,24 @@ Cache: `${XDG_CACHE_HOME:-$HOME/.cache}/sweet-formal` (no sudo, no global toolch
 | Lean 4 + Lake | 4.22.0 | Arithmetic over arbitrary sizes, inductive structures, preservation, explicit cost functions, axiom-audited theorems |
 | Z3 | 4.15.4 | Fixed-width arithmetic/allocation/layout witnesses and counterexamples |
 | Mojo (pixi) | the release `pixi.lock` selects (`pixi run --locked mojo --version`; 1.3.0 `421b1046` when checked on 2026-12-19) | Native replay fixtures: compiler/API/implementation-specific behavior |
-| Python harness | 3.11+ | `verification/check.py`, `.kiro/specs/formal/check.py`, simulation, mutation controls |
+| Python harness | 3.11+ | `verification/check.py`, simulation, mutation controls |
 
 Provision or repair with:
 
 ```bash
-bash .kiro/specs/formal/setup.sh tlc     # TLA+ jar (SHA-256 checked)
-bash .kiro/specs/formal/setup.sh lean    # Lean 4.22.0 (~394 MB archive)
-bash .kiro/specs/formal/setup.sh z3      # Z3 4.15.4
-bash .kiro/specs/formal/setup.sh all
-python3 .kiro/specs/formal/check.py doctor
+bash verification/setup.sh tlc     # TLA+ jar (SHA-256 checked)
+bash verification/setup.sh lean    # Lean 4.22.0 (~394 MB archive)
+bash verification/setup.sh z3      # Z3 4.15.4
+bash verification/setup.sh all
+python3 verification/check.py doctor
 ```
 
 `doctor` passing means tools exist — nothing more. Never commit the cache.
 
 ## Canonical entry points (read these first)
 
-- `.kiro/specs/formal/README.md` — smallest relevant command per target, failure triage, agent handoff.
-- `.kiro/specs/formal/verification-status.md` — what is specified / model-checked / proved / replayed today, per target, with bounds.
+- `verification/README.md` — smallest relevant command per target, failure triage, agent handoff.
+- `verification/verification-status.md` — what is specified / model-checked / proved / replayed today, per target, with bounds.
 - `.kiro/specs/formal-verification-methodology/design.md` — evidence contract and method selection.
 - `.kiro/specs/formal-verification-methodology/requirements.md` — component → method assignment matrix.
 - `.kiro/specs/sweet-verification/requirements.md` — gate rules (reject skipped/stale/admitted).

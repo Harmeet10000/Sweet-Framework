@@ -1,9 +1,11 @@
 # Requirements: Sweet Structured Logger ("Photon v2")
 
+**Provenance.** The [archived logger requirements](../../../docs/history/http-client-and-logger-enhancement/requirements.md) explain the original numbering. The live ledger and tasks own current obligations.
+
 **Status:** Draft requirements. Only the [DR-19 defect IDs and order](tasks.md) are finalized. Implementation is held by S1 and N1.
 **Scope:** Core-local deferred-formatting structured logging frontend, off-core flusher with bounded timestamp reordering, pre-baked child-logger context, sampling, backtrace ring, sinks, and integration with `sweet-observability` (`WideEvent`) and `sweet-debugging` (`FlightRecorder`).
-**Authority:** [Sweet Constitution](../../../sweet/.specify/memory/constitution.md); [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md); [Canonical Operation IR](../sweet-api-framework/operation-ir.md); [Request Lifecycle Performance](../sweet-api-framework/request-lifecycle-perf.md); [Sweet Memory](../sweet-memory/design.md); [Sweet Observability](../sweet-observability/requirements.md); [Sweet Debugging](../sweet-debugging/requirements.md); [historical logger requirements](../http-client-and-logger-enhancement/requirements.md) 10–15, 17, 20, 22, 24, 26–28 and the [DR-19 sequence](tasks.md) ([live ledger](design.md#12-dr-19-regression-ledger)).
-**Evidence precedence:** Sweet research and established `.kiro/specs/` contracts take precedence over generic defaults. References to Uber Zap, Quill, NanoLog, fmtlog, Pino, and Rust `tracing` are design-study anchors, not runtime dependencies or proof of Sweet performance.
+**Authority:** [Sweet Constitution](../../../sweet/.specify/memory/constitution.md); [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md); [Canonical Operation IR](../sweet-api-framework/operation-ir.md); [Request Lifecycle Performance](../sweet-api-framework/request-lifecycle-perf.md); [Sweet Memory](../sweet-memory/design.md); [Sweet Observability](../sweet-observability/requirements.md); [Sweet Debugging](../sweet-debugging/requirements.md); [DR-19 sequence](tasks.md) ([live ledger](design.md#12-dr-19-regression-ledger)).
+**Evidence.** The owning specifications define behavior. Research records rationale. References to Uber Zap, Quill, NanoLog, fmtlog, Pino, and Rust `tracing` are design-study anchors, not runtime dependencies or proof of Sweet performance.
 
 ---
 

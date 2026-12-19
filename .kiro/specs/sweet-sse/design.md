@@ -4,7 +4,7 @@
 
 **Status:** Normative architecture specification (Draft pending owner review) · **Toolchain:** Mojo `>=1.3.0,<1.4.0` ([S1](../sweet-api-framework/mojo-stability.md) holds Mojo implementation; [N1](../sweet-api-framework/native-migration.md) requires pure-Mojo runtime and libraries).
 **Authority:** Realizes [sweet-sse/requirements.md](requirements.md) under [Sweet Constitution](../../../sweet/.specify/memory/constitution.md), [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md), [Canonical Operation IR](../sweet-api-framework/operation-ir.md), [Execution Model](../sweet-api-framework/execution-model.md), and [Sweet Memory](../sweet-memory/design.md).
-**Supersession:** Replaces Component 14 in [history/design.md](../sweet-api-framework/history/design.md) (lines 1010–1200).
+**Supersession:** Replaces Component 14 in [archived design](../../../docs/history/sweet-api-framework/design.md) (lines 1010–1200).
 
 ---
 
@@ -510,6 +510,6 @@ All measurements obey **Constitution Principle IV**: open-loop load generation, 
 ## 14. Evidence & Traceability
 
 - **Internal specifications:** [sweet-sse/requirements.md](requirements.md); [Constitution](../../../sweet/.specify/memory/constitution.md); [philosophy.md](../sweet-api-framework/philosophy.md) (Laws L1–L12); [operation-ir.md](../sweet-api-framework/operation-ir.md) (§3–§8); [execution-model.md](../sweet-api-framework/execution-model.md); [sweet-memory/design.md](../sweet-memory/design.md) (`INV-M1..M8`); [sweet-scheduler/design.md](../sweet-scheduler/design.md) (`TimerWheel`); [sweet-lifecycle/design.md](../sweet-lifecycle/design.md) (3-budget shutdown); [sweet-observability/design.md](../sweet-observability/design.md) (`CoreMetrics`, `CardinalityGuard`, `INV-LOG-1..10`, `T1..T9`); [mojo-stability.md](../sweet-api-framework/mojo-stability.md) (S1); [native-migration.md](../sweet-api-framework/native-migration.md) (N1).
-- **Superseded historical artifact:** [history/design.md](../sweet-api-framework/history/design.md) Component 14 (lines 1010–1200).
+- **Superseded historical artifact:** [archived design](../../../docs/history/sweet-api-framework/design.md) Component 14 (lines 1010–1200).
 - **External primary sources:** WHATWG HTML Living Standard §9.2; RFC 9112 §7.1; RFC 9113 §8.2.2; RFC 9114 §4.2; RFC 9457; Flare design-study reference (DR-02, `docs/research/07-flare-foundation-evaluation.md`, `flare/http/sse.mojo` cross-wire streaming, lone-CR injection defense, and `EPOLLOUT` idle-spin analysis); Elysia 1.4.28/2.0 pull-based streaming backpressure.
 - **Async Header & `ReplayRing` Lifetime Closures (`INV-M4`):** Async `io_uring`/`SEND_ZC` SSE chunks use slot-pinned `HeadroomSlab` headers (never stack headers), and `ReplayRing` entries live in refcounted immutable slabs overwritten **only** when `refcount == 0`.

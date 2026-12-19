@@ -12,6 +12,8 @@ Read the [design](design.md) and [acceptance tasks](tasks.md). The [evidence con
 > the owning specifications. Join them to the [existing invariant index](../../../verification/registry/invariants.json)
 > and derive the trace, including criteria without links. A criterion can require
 > several kinds of evidence without having a formal invariant.
+> V-SPEC-01…03 still require a complete trace and an observation that editing
+> one criterion invalidates its dependent results while preserving unrelated ones.
 
 - **V-SPEC-01.** For each normative criterion expose a stable package-qualified ID,
   source anchor, owner, distinguishing obligation IDs, scope and explicit gap reason
@@ -27,6 +29,39 @@ Read the [design](design.md) and [acceptance tasks](tasks.md). The [evidence con
   alone supplies no result. Preserve the five evidence classes and report gaps beside
   them, including the missing fraction of the denominator. Each claim may link to
   multiple evidence records and each record may support multiple claims.
+
+## Evidence by failure mode
+
+> **Finalized · 2026-12-19 · Evidence selection only**
+> [Principle XI](../../../sweet/.specify/memory/constitution.md) and
+> [framework 21.7–12](../sweet-api-framework/requirements.md#requirement-21-testing-support)
+> govern this choice. V-SPEC-01…03 record scope and gaps. This decision
+> supplies no missing result or checked refinement.
+
+**V-EVID-01.** For each changed criterion, identify a failure, an observation
+that distinguishes it and a nearby case that must keep working. Combine rows
+when a feature crosses boundaries. Record the reason for any exclusion.
+
+| Failure | Evidence required before claiming the relevant behavior |
+|---|---|
+| Wrong local decision, limit or error | Targeted unit cases at the boundary, including equality and the adjacent case |
+| Mismatch between modules or external systems | Integration against the actual adapter and an observed interaction across the boundary |
+| Authorization, durable effect, scarce lease or irreversible loss | The independent contract, real integration and end-to-end paths required by framework 21.8–9 |
+| Illegal transition, reordered completion, stale owner | State property or model, adversarial traces and a control that violates the property. Bind production observations separately to claim correspondence |
+| Cancellation or partial failure | Inject the failure while a resource is held. Observe cleanup count, delivered effects and the surviving owner |
+| Allocation, throughput or latency regression | Specified workload, counters or distribution, target, comparison and the applicable variance gate |
+| Documentation or policy drift | Trace a representative decision to its live criterion. Demonstrate which conflicting interpretation review would reject |
+
+**V-EVID-02.** Drafting records planned evidence and pending obligations. On
+execution, record the revision, assumptions, scope and actual outcome for each
+obligation. An unexecuted plan, green review check or aggregate coverage value
+cannot discharge a missing case. Observe pre-admission artifacts separately.
+Only a checked refinement establishes the implementation proof class.
+
+For the [first candidate](../sweet-api-framework/mojo-stability.md#first-slice-candidate)
+trace framing and readiness independently. A correct parser cannot establish
+safe slot reuse. An old readiness notification must leave the replacement
+connection's write offset unchanged.
 
 ## New candidate test obligations
 

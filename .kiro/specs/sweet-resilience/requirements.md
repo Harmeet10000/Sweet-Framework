@@ -9,6 +9,11 @@
 > [SW208](../sweet-api-framework/operation-ir.md) rejects unsafe policies at freeze.
 > Body replay, transport limits, deadlines and budgets remain independent checks.
 > Other resilience requirements and tuning parameters are drafts.
+>
+> [Tasks 0.2–0.3](tasks.md) still need a contract-only operation that
+> passes the retry gate, fails the hedge gate and stops on an uncertain
+> external commit. [`INV-REPLAY`](../../../verification/registry/invariants.json)
+> covers consumed bodies only.
 
 **Status:** Normative design target; implementation is held by S1 and N1.
 **Scope:** Composable, type-safe, zero-allocation retry, backoff, jitter, budget, bulkhead, circuit-breaker, and hedging primitives for Mojo operations.

@@ -1,6 +1,6 @@
 # Research: Sweet Server Runtime Shell
 
-**Status:** Research synthesis grounding the `sweet-server` spec.
+**Evidence only.** [Requirements](requirements.md) govern this package. Research synthesis grounding the `sweet-server` spec.
 **Toolchain target:** Mojo `>=1.3.0,<1.4.0`.
 **Primary sources:** Kestrel (ASP.NET Core) official options/endpoints/hosting docs; Uvicorn settings and server-behavior docs; Go `net/http` package documentation and server source; Rust `hyper`, `axum::serve`, `tower`, and `tokio` graceful-shutdown documentation.
 **Related Sweet specs:** [Execution Model](../sweet-api-framework/execution-model.md), [Sweet Lifecycle](../sweet-lifecycle/requirements.md), [Sweet HTTP/2](../sweet-http2/design.md), [Sweet HTTP/3](../sweet-http3/design.md), [Sweet WebSocket](../sweet-websocket/design.md), [Sweet SSE](../sweet-sse/design.md), [Sweet Observability](../sweet-observability/design.md), [Sweet Memory](../sweet-memory/design.md), [Request Lifecycle Perf](../sweet-api-framework/request-lifecycle-perf.md).

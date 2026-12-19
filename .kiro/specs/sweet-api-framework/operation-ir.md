@@ -3,7 +3,7 @@
 [Architectural review](requirements.md#architectural-review)
 
 **Status:** Normative architecture specification · **Toolchain:** Mojo `>=1.3.0,<1.4.0` ([S1](mojo-stability.md) holds Mojo implementation; [N1](native-migration.md) requires pure-Mojo runtime and tooling).
-**Authority:** Resolves the multi-source-of-truth fracture documented in [session-audit.md](../session-audit.md) (§2) and implements **Law 1, Law 2, Law 4, Law 6, and Law 7** of [philosophy.md](philosophy.md).
+**Authority:** Gives route, schema and agent metadata a shared operation declaration and implements **Law 1, Law 2, Law 4, Law 6, and Law 7** of [philosophy.md](philosophy.md).
 
 ---
 
@@ -219,7 +219,9 @@ Adopted from Elysia v2 and Constitution Principle XII:
 ### 4.1 Published wire compatibility · SW215
 
 > **Finalized · 2026-12-19 · Decision 9.** Gate publication on an offline comparison against immutable schema
-> exports from every supported release.
+> exports from every supported release. SW215 still needs paired observations of
+> a compatible addition and an incompatible removal against the same baseline.
+> Publication remains blocked when required comparison evidence is missing.
 
 Freeze compares every exported event, webhook, error, admin, HTTP and codec schema
 against the immutable, digest-pinned schema exports of supported releases. Key the
@@ -326,6 +328,6 @@ Under [S1](mojo-stability.md), **all Mojo implementation of `CanonicalOpIR` and 
 
 ## 10. Evidence & Traceability
 
-- **Audit & gaps resolved:** [session-audit.md](../session-audit.md) (§2 three sources of truth & broken `Result`, §3 AX gap, §11 manual `targets.json`), [src/sweet/core/result.mojo](../../../src/sweet/core/result.mojo), [src/sweet/ax/manifest.mojo](../../../src/sweet/ax/manifest.mojo), [src/sweet/server/http.mojo](../../../src/sweet/server/http.mojo), [experiments/endpoint.mojo](../experiments/endpoint.mojo).
+- **Bootstrap observations:** [src/sweet/core/result.mojo](../../../src/sweet/core/result.mojo), [src/sweet/ax/manifest.mojo](../../../src/sweet/ax/manifest.mojo), [src/sweet/server/http.mojo](../../../src/sweet/server/http.mojo), [experiments/endpoint.mojo](../experiments/endpoint.mojo).
 - **Philosophy & framework basis:** [philosophy.md](philosophy.md) (Laws L1, L2, L4, L6, L7), Axum `0.8.9` (`FromRequestParts`/`FromRequest`/`FromRef`), Actix-web `4.x` (per-worker `!Send` factories), Elysia v2 `2.0.0-rc.4` (`Ref:Rain`, `Exact Mirror`, Sucrose, RFC 9457, AOT dry-run), EffectTS (`<A, E, R>`, `Exit`, `Layer`, `Scope`), Bakhvalov (*Performance Analysis and Tuning on Modern CPUs* — TMA L1i/µop-cache/iTLB/HugePages).
 - **Cross-linked package owners:** [sweet-memory](../sweet-memory/design.md), [sweet-validator](../sweet-validator/design.md), [sweet-lifecycle](../sweet-lifecycle/design.md), [sweet-observability](../sweet-observability/design.md), [sweet-agent-experience](../sweet-agent-experience/operation-manifest.md), [sweet-http2](../sweet-http2/design.md), [sweet-http3](../sweet-http3/design.md), [sweet-websocket](../sweet-websocket/design.md), [sweet-sse](../sweet-sse/design.md).

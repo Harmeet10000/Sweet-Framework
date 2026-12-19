@@ -6,6 +6,10 @@
 > and inbox semantics, and consumer deduplication. Future stream adapters own
 > transport. [SW215](../sweet-api-framework/operation-ir.md#41-published-wire-compatibility--sw215)
 > governs published schemas.
+>
+> [Scenarios 3 and 7](tasks.md#required-acceptance-scenarios) still need
+> to exercise acknowledgement loss under OBX-04/07 and the EVT wire checks
+> independently of any stream adapter.
 
 Draft for Mojo 1.3.0. [N1](../sweet-api-framework/native-migration.md) applies.
 All implementation work waits for [S1](../sweet-api-framework/mojo-stability.md)

@@ -8,9 +8,9 @@ below, including spikes, waits for per-API stable evidence.
 
 ## Start here
 
-Read the [runbook](../formal/README.md), locate the task in the [12-target index](../formal/verification-status.md)
+Read the [runbook](../../../verification/README.md), locate the task in the [12-target index](../../../verification/verification-status.md)
 and apply the [evidence contract](design.md). Paths are repository-relative. Run
-`python3 .kiro/specs/formal/check.py doctor` after setup. A checked subtask denotes
+`python3 verification/check.py doctor` after setup. A checked subtask denotes
 only the stated artifact. CI, deeper proofs and implementation mappings remain separate.
 
 **Start with ownership.** Follow the [normative execution order](requirements.md#component-verification-assignment). Task numbers below preserve references to the original backlog. Task 20 starts in phase 1 and spans several targets.
@@ -23,12 +23,12 @@ only the stated artifact. CI, deeper proofs and implementation mappings remain s
 
 | Tasks | Files to create or extend | Completion check |
 |---|---|---|
-| 1–5 | `.kiro/specs/formal/{setup.sh,check.py,verification-status.md}`, `.github/workflows/verification.yml` | Run setup, doctor and all and require failing CI fixtures before enabling merge gates |
-| 6 | [Ring](../formal/tla/Ring.tla), [Publication](../formal/tla/Publication.tla), their configs and [adapter](../formal/replay/queue.mojo) | `python3 .kiro/specs/formal/check.py ring` plus separate future concurrent implementation evidence |
-| 7 | [HttpBoundary](../formal/tla/HttpBoundary.tla), [config](../formal/tla/HttpBoundary.cfg) and [native projection](../formal/replay/http.mojo) | `python3 .kiro/specs/formal/check.py http` plus the framing cases above |
-| 8 | [Arena](../formal/lean/Sweet/Arena.lean) and [audit](../formal/lean/Audit.lean) | `python3 .kiro/specs/formal/check.py arena` with each new theorem inventoried and a failing mutation |
-| 10–20 | Exact paths in the [target index](../formal/verification-status.md) | Register each new command in `check.py` with a required success and a specific expected failure. Run it and `all`. A command missing its target must fail |
-| 22–24 | [Runbook](../formal/README.md), [design](design.md), [index](../formal/verification-status.md) | Follow documented commands in a clean checkout and compare observations |
+| 1–5 | `verification/{setup.sh,check.py,verification-status.md}`, `.github/workflows/verification.yml` | Run setup, doctor and all and require failing CI fixtures before enabling merge gates |
+| 6 | [Ring](../../../verification/tla/Ring.tla), [Publication](../../../verification/tla/Publication.tla), their configs and [adapter](../../../verification/replay/queue.mojo) | `python3 verification/check.py ring` plus separate future concurrent implementation evidence |
+| 7 | [HttpBoundary](../../../verification/tla/HttpBoundary.tla), [config](../../../verification/tla/HttpBoundary.cfg) and [native projection](../../../verification/replay/http.mojo) | `python3 verification/check.py http` plus the framing cases above |
+| 8 | [Arena](../../../verification/lean/Sweet/Arena.lean) and [audit](../../../verification/lean/Audit.lean) | `python3 verification/check.py arena` with each new theorem inventoried and a failing mutation |
+| 10–20 | Exact paths in the [target index](../../../verification/verification-status.md) | Register each new command in `check.py` with a required success and a specific expected failure. Run it and `all`. A command missing its target must fail |
+| 22–24 | [Runbook](../../../verification/README.md), [design](design.md), [index](../../../verification/verification-status.md) | Follow documented commands in a clean checkout and compare observations |
 
 ## Additional bounded evidence
 
@@ -42,7 +42,7 @@ only the stated artifact. CI, deeper proofs and implementation mappings remain s
 ### Phase 0: Infrastructure Setup
 
 - [x] 1. Set up verification repository structure
-  - [x] 1.1 Create `.kiro/specs/formal/{tla,lean,replay}`. Generate ignored reports at runtime. Keep guides beside the pilots.
+  - [x] 1.1 Create `verification/{tla,lean,replay}`. Generate ignored reports at runtime. Keep guides beside the pilots.
     - _Requirements: 8.1, 8.2, 8.3, 8.4_
   - [x] 1.2 Record all 12 targets with evidence and missing implementation work in `verification-status.md`
     - _Requirements: 8.7_
@@ -61,7 +61,7 @@ only the stated artifact. CI, deeper proofs and implementation mappings remain s
     - Log cached result hashes for audit
     - _Requirements: 7.6, 7.8_
 
-  - [x] 2.3 Create [TLA+ error report template](../formal/failure-report.md)
+  - [x] 2.3 Create [TLA+ error report template](../../../verification/failure-report.md)
     - Include execution trace format
     - Add state space reduction guidance for timeouts
     - _Requirements: 13.1, 13.3_
@@ -84,7 +84,7 @@ only the stated artifact. CI, deeper proofs and implementation mappings remain s
     - _Requirements: 7.7_
 
 - [ ] 4. Create coverage tracking infrastructure
-  - [x] 4.1 Implement [coverage tracker](../formal/summarize.py)
+  - [x] 4.1 Implement [coverage tracker](../../../verification/summarize.py)
     - Calculate specification, proof, and mapping coverage percentages
     - Generate Markdown coverage report
     - Update `verification-status.md` automatically
@@ -206,7 +206,7 @@ only the stated artifact. CI, deeper proofs and implementation mappings remain s
     - _Requirements: 6.1_
 
 - [ ] 11. Implement Radix_Trie_Router Lean 4 proofs
-  - [x] Prove exact registration, sibling preservation and bounded node visits for the [uncompressed byte trie](../formal/lean/Sweet/Router.lean). Run `python3 verification/check.py router`. The compressed router, route precedence and target implementation cost remain open.
+  - [x] Prove exact registration, sibling preservation and bounded node visits for the [uncompressed byte trie](../../../verification/lean/Sweet/Router.lean). Run `python3 verification/check.py router`. The compressed router, route precedence and target implementation cost remain open.
   - [ ] 11.1 Create Lean 4 specification module
     - Define `RadixTrie` structure with route nodes
     - Define route registration and lookup operations

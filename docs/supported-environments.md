@@ -2,29 +2,39 @@
 
 ## 1. OS and runtime
 
-The matrix documents the compiler used for observation. **Implementation and release
-are held** by [S1](../.kiro/specs/sweet-api-framework/mojo-stability.md).
-Check individual API markers even on the stable channel. Preserve the current pin
-until a separate migration is reviewed.
+The [bootstrap](../.kiro/specs/sweet-api-framework/native-migration.md) is
+available for observation on Linux x86-64. It uses nonblocking sockets, a
+monotonic clock and level-triggered epoll. Other platforms are unverified.
+[S1](../.kiro/specs/sweet-api-framework/mojo-stability.md) holds implementation
+and release pending review of each required API.
 
-The [N1 decision](../.kiro/specs/sweet-api-framework/native-migration.md) governs the current linux-64 build. The bootstrap uses Linux x86-64, nonblocking sockets, a monotonic clock and level-triggered epoll. Other platforms are unverified. There is no production readiness claim. Optional io_uring requires direct Mojo OS bindings, kernel tests and measured improvement over the same epoll workload.
+The [server design](../.kiro/specs/sweet-server/design.md#42-accept-strategies)
+separates the epoll baseline from optional io_uring features. The latter need
+direct Mojo OS bindings, kernel capability checks and a measured comparison
+against the same workload on epoll. A kernel version alone cannot establish
+whether the host permits a particular operation.
 
-## 2. sweet ↔ Mojo Version-Coupling Matrix
+## 2. Sweet and Mojo compatibility matrix
 
-sweet is tightly coupled to the Mojo compiler: memory-lifetime APIs (`Layout`-based `alloc`/`dealloc`, unified `Pointer`), typed `raises`, closure/thin-function semantics, and `std.*` module layout all change across compiler releases (docs/research/10). The matrix below is the authoritative coupling table for the current release.
+Read the following files at the revision you intend to use. A release tag and
+a moving branch can select different compiler builds.
 
-| sweet version | Mojo requirement | Channel | Locked toolchain |
-|---|---|---|---|
-| **0.1.x** | **`>=1.3.0,<1.4.0`** | stable (`conda.modular.com/max`) | `mojo 1.3.0 (421b1046)` |
+| Question | Where to look |
+|---|---|
+| Which platform, stable channel and compiler range does Sweet request? | [Pixi workspace and dependencies](../pixi.toml) |
+| Which packages and exact build does that revision resolve? | [Pixi lockfile](../pixi.lock) |
+| Which compiler is running locally? | `pixi run --locked mojo --version` from the checkout root |
+| Which APIs have been reviewed for that build? | [S1 admission and migration record](../.kiro/specs/sweet-api-framework/mojo-stability.md) |
 
-- **Single source of truth for the current requirement:** [`pixi.toml`](../pixi.toml) sets the range. [`pyproject.toml`](../pyproject.toml) and the [README](../README.md) must match it. The lock selects Mojo 1.3.0 (421b1046). DR-01 records the owner's historical decision on 2026-11-28 to use the stable channel for the then-current `>=1.2.0,<1.3.0` pin. It does not ratify the current range. The S1 implementation and release hold remains in force.
-- **The Mojo compiler is a compatibility-breaking surface.** A Mojo upgrade inside the pin range is treated as a toolchain migration and validated by `mojo precompile src/sweet` plus the test suite before release (method and watch items: docs/research/10 §2, §8).
-- **This matrix updates per release.** Every sweet release MUST publish the refreshed coupling row as part of its release notes and migration notes (see the Release & Compatibility principle in `sweet/.specify/memory/constitution.md`). Do not treat the row above as permanent; check it against the release you are installing.
-
-**Amended:** stress-test D1 + D6 / owner-ratified 2026-11-28.
-
----
+Changes to memory lifetimes, pointer operations, typed errors and standard
+library imports can affect compatibility even within the declared range.
+For compiler changes, see [S1](../.kiro/specs/sweet-api-framework/mojo-stability.md)
+and [the release policy](../sweet/.specify/memory/constitution.md#xiii-release--compatibility-policy).
 
 ## 3. Packaging
 
-Use `pixi install --locked` and the local source tree. Application packaging must account for the compiler runtime and system ABI. Distribution, portable binaries and the full link audit remain open. See [the verification guide](../verification/README.md) for optional external tools.
+Use `pixi install --locked` for a source checkout or follow the
+[local setup guide](getting-started.md) to build the CLI. Running the CLI
+locally establishes no portability guarantee. The [N1 release audit](../.kiro/specs/sweet-api-framework/native-migration.md#release-audit)
+covers shipped dependencies, the compiler runtime and system ABI. See the
+[verification guide](../verification/README.md) for optional external tools.

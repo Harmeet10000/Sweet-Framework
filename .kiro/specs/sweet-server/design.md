@@ -4,7 +4,9 @@
 
 **Status:** Normative architecture design; implementation held by S1.
 **Toolchain target:** Mojo `>=1.3.0,<1.4.0`.
-**Authority:** Sweet Constitution; [Requirements](requirements.md); [Research](research.md); [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md); [Execution Model](../sweet-api-framework/execution-model.md); [Canonical Operation IR](../sweet-api-framework/operation-ir.md); [Sweet Lifecycle](../sweet-lifecycle/requirements.md); [Sweet Memory](../sweet-memory/design.md).
+**Evidence.** [Server research](research.md) records design alternatives.
+
+**Authority:** Sweet Constitution; [Requirements](requirements.md); [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md); [Execution Model](../sweet-api-framework/execution-model.md); [Canonical Operation IR](../sweet-api-framework/operation-ir.md); [Sweet Lifecycle](../sweet-lifecycle/requirements.md); [Sweet Memory](../sweet-memory/design.md).
 **Runtime scope:** Listener, transport, connection slot, deadline, connection feature pipeline, protocol dispatch, drain, worker supervision, server diagnostics.
 
 ## 1. Overview
@@ -518,6 +520,11 @@ before promotion. No kTLS claim for QUIC or full TCP offload.
 > **Finalized · 2026-12-19 · Decision 4.** The server owns authorized file leases, `sendfile` and bounded fallback.
 > Routing selects the resource. Auth and Guard decide access. Applications
 > or external tools own asset builds, transformations and CDN delivery.
+>
+> [Requirement 13.7](requirements.md#static-file-transfer-requirement-137)
+> still needs a partial send followed by buffered fallback. The
+> [`INV-WRITE`](../../../verification/registry/invariants.json) progress
+> model alone cannot establish that the file resumes at the correct offset.
 
 Accept only authorized regular-file leases rooted beneath a configured asset
 directory. Reject traversal, symlink escapes and mutable sources. Publish

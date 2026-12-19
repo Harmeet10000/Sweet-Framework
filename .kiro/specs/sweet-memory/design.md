@@ -491,7 +491,9 @@ socket optimization. Loopback and veth runs establish correctness only.
 ### Capacity and evidence plan
 
 > **Finalized · 2026-12-19 · Decision 5.** Budget for 4 KiB pages. Treat transparent huge pages as an optional
-> optimization. A stronger backing or performance claim requires E8 results.
+> optimization. [Requirement 6.2](requirements.md#requirement-6-backpressure-and-budgeting)
+> owns the capacity ledger. E8 below still needs per-slab backing observations
+> and a matched 4 KiB baseline before any stronger performance claim.
 
 At 100,000 reuses/s of one slot, (2³²−1)/100,000 gives about 11.93 hours.
 That interval alone cannot prove safety. Exercise reduced-width wrap with

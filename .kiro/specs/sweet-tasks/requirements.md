@@ -290,6 +290,11 @@ completion, durable transfer or explicit loss within the owning budget.
 > **Finalized · 2026-12-19 · Decision 10.** Applications choose notification
 > content, recipients and preferences. Sweet supplies durable scheduling,
 > deduplication, rate limits and reconciliation for uncertain delivery.
+>
+> [`INV-TK3`](../../../verification/registry/invariants.json) covers the
+> lease check on acknowledgement. The [Requirement 3 provider replay](tasks.md#external-effects-expiry-and-queue-alarms-requirements-3-93-and-13911)
+> still needs to show reconciliation after a lost acknowledgement when the
+> provider lacks deduplication.
 
 **Payloads.** Reject payloads exceeding the queue's byte cap before commit. An
 application may explicitly replace a larger payload with a bounded immutable

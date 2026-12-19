@@ -231,7 +231,7 @@ the actual backend and reason. A diff flags new OS requirements or lost capabili
 
 ## Design limits
 
-The [original design](history/design.md) retains historical sketches from `2efae77`. Its WebSocket and SSE drafts are now superseded by the dedicated protocol specifications under the [constitution](../../../sweet/.specify/memory/constitution.md) — [sweet-http2](../sweet-http2/design.md), [sweet-http3](../sweet-http3/design.md), [sweet-websocket](../sweet-websocket/design.md), and [sweet-sse](../sweet-sse/design.md). Its sample code, property numbers, and stale 0.26 syntax are retired. Package requirements, [philosophy.md](philosophy.md), [operation-ir.md](operation-ir.md), and [active gates](tasks.md) govern implementation.
+The [original design](../../../docs/history/sweet-api-framework/design.md) retains historical sketches from `2efae77`. Its WebSocket and SSE drafts are now superseded by the dedicated protocol specifications under the [constitution](../../../sweet/.specify/memory/constitution.md) — [sweet-http2](../sweet-http2/design.md), [sweet-http3](../sweet-http3/design.md), [sweet-websocket](../sweet-websocket/design.md), and [sweet-sse](../sweet-sse/design.md). Its sample code, property numbers, and stale 0.26 syntax are retired. Package requirements, [philosophy.md](philosophy.md), [operation-ir.md](operation-ir.md), and [active gates](tasks.md) govern implementation.
 
 ## Public module review
 

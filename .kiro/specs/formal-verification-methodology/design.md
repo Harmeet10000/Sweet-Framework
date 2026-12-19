@@ -2,12 +2,12 @@
 
 [Architectural review](requirements.md#architectural-review)
 
-[Run a pilot](../formal/README.md) · [Find a target](../formal/verification-status.md) ·
+[Run a pilot](../../../verification/README.md) · [Find a target](../../../verification/verification-status.md) ·
 [Read the requirements](requirements.md) · [Choose a task](tasks.md)
 
 The unit of evidence is **one named property under stated assumptions**. A component
 can have passing model checks, an incomplete implementation and no refinement proof
-simultaneously. Preserve all three facts. The [archived draft](history/design.md)
+simultaneously. Preserve all three facts. The [archived draft](../../../docs/history/formal-verification-methodology/design.md)
 contains superseded CI flags and illustrative proofs that can give false positives.
 Use the runnable files linked below as templates.
 
@@ -23,7 +23,7 @@ Use the runnable files linked below as templates.
 
 Keep these facts independent. A bounded TLC pass counts for that configuration only.
 The [requirements matrix](requirements.md#component-verification-assignment) describes
-the required methods. The [status index](../formal/verification-status.md) reports
+the required methods. The [status index](../../../verification/verification-status.md) reports
 what is available today.
 
 Store source mappings with each claim. Pin model assumptions, finite bounds, named implementation revision, dependency digest and command. Distinguish isolated fixture replay from production observations. Require non-vacuity and a deliberately broken counterpart.
@@ -31,8 +31,8 @@ Store source mappings with each claim. Pin model assumptions, finite bounds, nam
 ## Select a method
 
 * **Z3** checks [fixed-width allocation](../../../verification/smt/allocation.smt2) for an aligned base, 16-byte alignment and eight-byte elements. Compare with widened arithmetic, require a real padded success and a wrapping witness. This is a solver result about a formula. It establishes no compiler correspondence.
-* **Request ownership first.** [Request](../formal/tla/Request.tla) checks a single generation change. Actions 1–4 are finish, disconnect, timeout and shutdown. Actions 5–8 are write, release, broker confirmation and cancellation acknowledgement. The [fixture](../formal/replay/request.mojo) independently computes seven observations after every reachable prefix. Logical cleanup ends the waiter. Buffer retirement has a distinct guard.
-* **Jobs and timers.** [Jobs](../formal/tla/Jobs.tla) assumes eventual authoritative transaction recovery and a live worker. Confirm stale acknowledgement after a discarded session. [Timer](../formal/tla/Timer.tla) requires dispatch under fairness and a bounded stall. Change that assumption before generalizing lateness.
+* **Request ownership first.** [Request](../../../verification/tla/Request.tla) checks a single generation change. Actions 1–4 are finish, disconnect, timeout and shutdown. Actions 5–8 are write, release, broker confirmation and cancellation acknowledgement. The [fixture](../../../verification/replay/request.mojo) independently computes seven observations after every reachable prefix. Logical cleanup ends the waiter. Buffer retirement has a distinct guard.
+* **Jobs and timers.** [Jobs](../../../verification/tla/Jobs.tla) assumes eventual authoritative transaction recovery and a live worker. Confirm stale acknowledgement after a discarded session. [Timer](../../../verification/tla/Timer.tla) requires dispatch under fairness and a bounded stall. Change that assumption before generalizing lateness.
 
 
 * **TLA+ and TLC** for interleavings, temporal obligations, crash boundaries and
@@ -61,14 +61,14 @@ connects TLC to an isolated Mojo fixture. Its result cannot promote the producti
 
 ## Queue replay
 
-**Task 6 · Req 2.4–6.** [Ring.tla](../formal/tla/Ring.tla) and
-[Ring.cfg](../formal/tla/Ring.cfg) are the executable sequential specification.
+**Task 6 · Req 2.4–6.** [Ring.tla](../../../verification/tla/Ring.tla) and
+[Ring.cfg](../../../verification/tla/Ring.cfg) are the executable sequential specification.
 Each attempt is put(1), put(2) or take. Explore all prefixes of length zero through
 eight. There are 1 + 3 + … + 3⁸ = 9,841 histories. The terminal self-loop is allowed
-only when the history budget is exhausted. An intentional [deadlock](../formal/tla/Deadlock.tla)
+only when the history budget is exhausted. An intentional [deadlock](../../../verification/tla/Deadlock.tla)
 in a separate model must still fail.
 
-| Abstract observable | [Mojo adapter](../formal/replay/queue.mojo) over [LogQueue](../../../src/sweet/logging/queue.mojo) |
+| Abstract observable | [Mojo adapter](../../../verification/replay/queue.mojo) over [LogQueue](../../../src/sweet/logging/queue.mojo) |
 |---|---|
 | `fifo` | Contents of `slots[(read + i) % capacity]` in order, values "1" and "2", plus `size()` |
 | Accepted put / rejected put | `enqueue` returns true / false, encoded 3 / 0 |
@@ -93,7 +93,7 @@ and shared storage require their own evidence.
 
 ### Publication and progress
 
-[Publication.tla](../formal/tla/Publication.tla) removes the bounded history and
+[Publication.tla](../../../verification/tla/Publication.tla) removes the bounded history and
 explores a cyclic graph for two slots and two values. The producer writes before
 publishing. The consumer observes before releasing. An unread or observed slot stays
 owned until release. The model assumes atomic, ordered state transitions. Demonstrate
@@ -113,35 +113,35 @@ proving progress by assuming the very response or cleanup being checked.
 
 ## HTTP boundary
 
-**Task 7 · Req 3.1–4.** [HttpBoundary.tla](../formal/tla/HttpBoundary.tla) chooses
+**Task 7 · Req 3.1–4.** [HttpBoundary.tla](../../../verification/tla/HttpBoundary.tla) chooses
 a wire fixture and nondeterministically exposes more bytes. `cursor` advances through
 available bytes only. A four-state prefix length plus a terminal match is compared
 with direct subsequence search. A split immediately after CR exercises the lost-prefix
 control. The model stops at the first terminator. This covers delimiter preservation,
 leaving start lines, lengths, chunking, trailers, EOF policy, pipelining and buffer
-leases open. The [header model](../formal/tla/Headers.tla) separately explores pairs of framing tokens. The [projection](../formal/replay/http.mojo) expands L into Content-Length and T into chunked transfer coding. Seven field sequences and eighteen fixed-body read boundaries are compared to the native decoder. A header is one atomic model token. Compare only at suspension and completion, since feed steps inside a single read are unobservable to the caller.
+leases open. The [header model](../../../verification/tla/Headers.tla) separately explores pairs of framing tokens. The [projection](../../../verification/replay/http.mojo) expands L into Content-Length and T into chunked transfer coding. Seven field sequences and eighteen fixed-body read boundaries are compared to the native decoder. A header is one atomic model token. Compare only at suspension and completion, since feed steps inside a single read are unobservable to the caller.
 Check full input against arbitrary splits and compare the precise unread suffix.
 
 ## Arena theorems
 
-**Task 8 · Req 4.1–3.** [Sweet.Arena](../formal/lean/Sweet/Arena.lean) models
+**Task 8 · Req 4.1–3.** [Sweet.Arena](../../../verification/lean/Sweet/Arena.lean) models
 successful reservation and reset of one abstract block. `reserve_live` relates the
 returned range to the new cursor and capacity. `reset_invalidates` and
 `reuse_invalidates` rule out stale views even if identical offsets are allocated again.
-Review the signatures and [axiom inventory](../formal/lean/Audit.lean). Quantification
+Review the signatures and [axiom inventory](../../../verification/lean/Audit.lean). Quantification
 over natural numbers excludes machine overflow. No raw pointers or deinitializers occur
 in this model. Add a reset cost recurrence over returned blocks and cleanup actions
 before claiming a complexity bound. The [Mojo cursor](../../../src/sweet/memory/arena.mojo) checks arithmetic, owner, arena identity and epoch. The owning pool must supply distinct identities. It has no backing allocator.
 
 ## Readiness and lifecycle
 
-[Readiness](../formal/tla/Readiness.tla) models two pending bytes at epoch 42. One stale epoch 41 event and one transient refusal can occur in either order. [The projection](../formal/replay/readiness.mojo) calls the same generation predicate and write cursor as [epoll](../../../src/sweet/reactor/epoll.mojo). Each prefix must have the same offset and pending, closed or completed state. Stale acceptance and premature completion must each fail their own invariant. This correspondence excludes kernel scheduling, socket creation, real cancellation and allocation.
+[Readiness](../../../verification/tla/Readiness.tla) models two pending bytes at epoch 42. One stale epoch 41 event and one transient refusal can occur in either order. [The projection](../../../verification/replay/readiness.mojo) calls the same generation predicate and write cursor as [epoll](../../../src/sweet/reactor/epoll.mojo). Each prefix must have the same offset and pending, closed or completed state. Stale acceptance and premature completion must each fail their own invariant. This correspondence excludes kernel scheduling, socket creation, real cancellation and allocation.
 
-[Lifecycle](../formal/tla/Lifecycle.tla) checks two providers, a possible interruption during boot, one dependent caller, an inherited deadline and a one-shot payload. Its four controls independently break release order, drain safety, deadline propagation and retry eligibility. A weak fairness assumption enables progress. Matching implementation transitions are still required.
+[Lifecycle](../../../verification/tla/Lifecycle.tla) checks two providers, a possible interruption during boot, one dependent caller, an inherited deadline and a one-shot payload. Its four controls independently break release order, drain safety, deadline propagation and retry eligibility. A weak fairness assumption enables progress. Matching implementation transitions are still required.
 
 ## Route lookup
 
-[Sweet.Router](../formal/lean/Sweet/Router.lean) models an uncompressed trie keyed by bytes. `registered` covers any byte list, `sibling_preserved` protects other branches and `lookup_bound` bounds node visits by path length plus one. Each child access costs one abstract edge traversal. The theorem excludes the cost of implementing a child map, allocating the trie and decoding paths. The [audit](../formal/lean/RouterAudit.lean) rejects any reported axiom dependency. Reversing the chosen branch invalidates the registered handler theorem. Counting two visits per edge invalidates the bound. Apply the proofs to a concrete router only after establishing the corresponding representation and cost relation.
+[Sweet.Router](../../../verification/lean/Sweet/Router.lean) models an uncompressed trie keyed by bytes. `registered` covers any byte list, `sibling_preserved` protects other branches and `lookup_bound` bounds node visits by path length plus one. Each child access costs one abstract edge traversal. The theorem excludes the cost of implementing a child map, allocating the trie and decoding paths. The [audit](../../../verification/lean/RouterAudit.lean) rejects any reported axiom dependency. Reversing the chosen branch invalidates the registered handler theorem. Counting two visits per edge invalidates the bound. Apply the proofs to a concrete router only after establishing the corresponding representation and cost relation.
 
 ## Evidence record
 

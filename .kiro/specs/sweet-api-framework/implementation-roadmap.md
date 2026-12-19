@@ -6,10 +6,11 @@
 external verification only** until an individual slice is admitted. Start with runtime
 ownership and the [socket-free protocol](execution-model.md), then framework contracts
 and finally application ergonomics. No milestone depends on experimental syntax.
-The product sequence below preserves acceptance criteria for admitted work. The [older timeline](history/implementation-roadmap.md)
-preserves the original estimates, library evaluations and sequencing rationale. Keep the
-[research gates](../../../docs/research/11-synthesis-spec-merge-proposal.md) wherever an
-optimization depends on them, subject to [N1 and its cutover checklist](native-migration.md).
+Use the [build order](tasks.md#build-order) to identify dependencies within each milestone.
+The [older timeline](../../../docs/history/sweet-api-framework/implementation-roadmap.md)
+and [research synthesis](../../../docs/research/11-synthesis-spec-merge-proposal.md)
+record the original estimates and rationale. The owning specifications and
+[N1 cutover checklist](native-migration.md) govern promotion.
 The clean-build audit gates release. Keep old libraries out of every fallback.
 
 ## Milestones
@@ -23,7 +24,9 @@ The clean-build audit gates release. Keep old libraries out of every fallback.
 | 4. Scale on evidence | Per-core ownership and bounded queues, independent io_uring adapter, accept and dispatch comparisons | Mixed-load gate below, no cross-core frees, no missed completions, recorded overload recovery |
 | Later | Alternative protocols, backends and compiler work | Each proposal names a current bottleneck, compatibility test, fallback and measurable win |
 
-**Dependencies.** After migration and S1 admission, follow [DR-19](../sweet-logger/tasks.md) starting with D4 file append and D5 UDP socket lifetime and size limits. Finish memory ownership
+**Dependencies.** After S1 admission, migration and a working basic client,
+follow [DR-19](../sweet-logger/tasks.md) starting with D4 file append and D5
+UDP socket lifetime and size limits. Finish memory ownership
 before enabling borrowed parser views. Start with minimal lifecycle, clocks and telemetry
 in the first slice, then finish the package contracts as their consumers land. Use
 nonblocking sockets with level-triggered epoll as the first Mojo reactor. Direct Linux
@@ -31,6 +34,12 @@ io_uring requires operation and flag probes, buffer discipline, epoll fallback a
 on the same worker. The V1.3 accept comparison includes SO_REUSEPORT and shared-listener
 EPOLLEXCLUSIVE on a compatible backend. Record per-core imbalance and burst tails before
 choosing. A result from a different server cannot determine Sweet's winner.
+
+### Deferred listener options
+
+- DR-29 defers SQPOLL to explicit opt-in under [server requirement 3.11](../sweet-server/requirements.md#requirement-3-listener-binding-accept-strategies-and-accept-failure-handling).
+- DR-29 keeps `SO_INCOMING_CPU` outside the baseline. Measure it independently of accept strategy under [server requirement 3.10](../sweet-server/requirements.md#requirement-3-listener-binding-accept-strategies-and-accept-failure-handling).
+- DR-29 defers selecting optional kernel features until runtime probes succeed. Use the [server kernel version table](../sweet-server/design.md#42-accept-strategies) to plan probes.
 
 ### Freeze gates and choices
 

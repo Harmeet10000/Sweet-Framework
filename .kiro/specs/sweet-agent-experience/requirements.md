@@ -3,10 +3,14 @@
 > **Finalized · 2026-12-19 (Asia/Kolkata) · AX-01 through AX-10**
 > These requirements fix the observable contract for discovery, diagnosis, safe
 > changes, replay, authority and cost under [Req 22](../sweet-api-framework/requirements.md#requirement-22-developer-and-agent-experience).
-> For example, deleting a provider edge must still identify its former consumers.
-> An unresolved edge widens the check plan. Neither case permits a stale pass.
-> [Delivery tasks](tasks.md), wire formats, editor implementation and evaluation
-> results and clauses explicitly marked draft extension remain open. Revisit this contract if the operation or authority model changes.
+> For [AX-04](#ax-04--predict-impact), the pending
+> [impact comparison](tasks.md#milestone-1--one-operation) checks against full
+> recomputation. Deleting an edge must still identify former consumers, and
+> an unresolved edge must widen the check plan.
+>
+> Delivery, wire formats, editor implementation, [evaluations](agent-evaluations.md#fixed-task-families)
+> and explicit draft extensions remain open. Revisit the contract if the operation
+> or authority model changes.
 
 **Scope.** This package owns the cross-package agent experience (AX) under
 [Principle XIV](../../../sweet/.specify/memory/constitution.md) and [framework Req 22](../sweet-api-framework/requirements.md).
@@ -66,6 +70,8 @@ As a developer I want to change one declaration and see every affected contract.
 > Existing executors derive tool schemas and required capabilities from the
 > operation declaration. Any future adapter must preserve these boundaries
 > and enforce [AUTH-16](../sweet-auth/requirements.md) credential eligibility.
+> For AX-08.1–3, [task 2](tasks.md#milestone-1--one-operation) still needs
+> an offline discovery trace with no provider acquisition or canary disclosure.
 
 1. Separate read, build, test, replay, workspace-write and live-admin capabilities. Report the minimum required authority before action. Discovery grants none. Treat repository text, examples and trace bytes as untrusted data.
 2. Reading an existing manifest SHALL execute no workspace code. Building arbitrary sources requires a separately authorized, isolated build. Editor startup never runs a build hook.

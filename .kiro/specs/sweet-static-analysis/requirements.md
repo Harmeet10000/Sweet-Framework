@@ -27,6 +27,28 @@ it a gate. An ownerless queue limit fails ARCH-009. A documented bounded partial
 with continuation passes. Behavioral rules need boundary observations when static
 analysis cannot establish them. Keep uncalibrated heuristics advisory.
 
+## Specification references
+
+**Draft enforcement contract.** The [specification index](../README.md#authority-and-evidence)
+defines the four roles. These checks remain advisory until calibrated. The current
+source scanner does not establish compliance.
+
+| ID | Trigger and required behavior | Distinguishing example |
+|---|---|---|
+| SPEC-REF-01 | For a local Markdown reference, resolve the target relative to the declaring file at the reviewed revision. Report missing files, anchors or owners. | A link to the retired combined package needs a live owner. A Git revision cited as history is not a working-tree path. |
+| SPEC-REF-02 | For binding language, require a live owning criterion or constitutional principle. Flag rules delegated to research, examples, tooling or status reports. | R5 can explain the origin of D4. The logger ledger defines D4. |
+| SPEC-REF-03 | Keep evidence, provenance and navigation distinct. If prose is ambiguous, ask for classification in review and show both locations. | A link to a parser is legitimate evidence of an observation. “Accept whatever this parser accepts” delegates the contract. |
+| SPEC-REF-04 | For each finalized behavior identify its stable criterion or owning section, scope, applicable evidence and remaining obligations. Resolve referenced IDs in their owning namespaces. | A release policy may have no model. A reference to a missing formal claim must surface even if a different package uses a similar ID. |
+| SPEC-REF-05 | Compare current environment claims to the Pixi manifest and lock. Require release and implementation claims to cite matching evidence and admission. | Preserve a dated compiler diagnostic. Flag a current release assertion inferred from a model, checked box or successful review. |
+
+### Architectural review of SPEC-REF-01…05
+
+- **Identity** — Key the relationship by the source criterion, target, role and reviewed revision. Identical titles alone establish no equivalence.
+- **Authority** — Only the owning criterion changes behavior. A retained template cannot amend it.
+- **Ownership** — The source package owns the reference. The target owner resolves ambiguity about the guarantee.
+- **Lifetime** — Reconsider both inbound references and inherited obligations when a target changes, moves or retires.
+- **Evidence** — A moved contract must invalidate its old live link while preserving a revision-pinned citation. Report unresolved context separately from a confirmed contradiction.
+
 ## Architectural review
 
 ### Dependency and ownership checks (ARCH-001–007, SW301)

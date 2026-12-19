@@ -3,7 +3,7 @@
 **Status:** Normative design target; implementation is held by S1 and N1.
 **Scope:** Sweet Runtime, Offline CLI, and Admin UDS.
 **Authority:** Sweet Constitution; [Canonical Operation IR](../sweet-api-framework/operation-ir.md); [Request Lifecycle Performance](../sweet-api-framework/request-lifecycle-perf.md); [Sweet Memory](../sweet-memory/design.md); [Deterministic Replay](../sweet-agent-experience/deterministic-replay.md).
-**Evidence precedence:** Sweet research and established `.kiro` specifications take precedence over generic defaults. The five primary books named in Evidence & Traceability ground design choices; the book citations are not claims of independent benchmark results.
+**Evidence.** The owning specifications define behavior. Research records rationale. The five primary books named in Evidence & Traceability ground design choices; the book citations are not claims of independent benchmark results.
 
 ## 1. Purpose, Scope, and Normative Language
 

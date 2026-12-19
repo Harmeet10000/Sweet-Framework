@@ -5,6 +5,10 @@
 > Sweet Webhooks is a standalone package. It owns provider signature profiles,
 > durable inbound acceptance and outbound delivery. A successful acknowledgement
 > confirms recoverable inbox acceptance. It carries no promise of business completion.
+>
+> For WH-03–06, the [crash matrix](tasks.md#required-acceptance-scenarios)
+> still needs to show that losing the reply after commit permits a fresh
+> acknowledgement without repeating the business effect.
 
 Draft for Mojo 1.3.0. [N1](../sweet-api-framework/native-migration.md) applies.
 All implementation work waits for [S1](../sweet-api-framework/mojo-stability.md)
@@ -127,8 +131,10 @@ jitter, retry budget), `sweet-state` (`MachineSpec`, `ST-08` `@durable` workflow
   record `kid` + verification/delivery outcome only.
 - **WH-09 · Finalized scope · 2026-12-19 · Decision 10.** Applications own
   billing and entitlement policy. Sweet provides versioned durable state, event
-  recovery and reconciliation primitives. In the following draft application
-  example, entitlement lifecycles
+  recovery and reconciliation primitives.
+  [Scenario 5](tasks.md#required-acceptance-scenarios) still needs to show
+  that an older renewal cannot undo a newer revocation in the application.
+  In this draft application example, entitlement lifecycles
   (`pending_payment | active | past_due | grace_period | suspended | revoked |
   expired | pending_reconciliation`) SHALL execute as a pure, freeze-verified
   `sweet-state` `MachineSpec` (`ST-01`, `ST-04`, `ST-05`) persisted via version- and

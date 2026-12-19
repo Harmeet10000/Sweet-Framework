@@ -1,6 +1,6 @@
 # Formal verification requirements
 
-Start with the [agent guide](../formal/README.md) and [implementation plan](tasks.md).
+Start with the [agent guide](../../../verification/README.md) and [implementation plan](tasks.md).
 
 ## Introduction
 
@@ -61,7 +61,7 @@ model check alone cannot establish correctness of compiled code.
 1. WHEN the WebSocket_Manager specification is created, THE TLA+_Specification SHALL model connection lifecycle states including: HANDSHAKE_WAITING, HANDSHAKE_SENT, HANDSHAKE_COMPLETE, ACTIVE, CLOSING, CLOSED
 2. Check handshake state ordering in TLC. Use independent RFC 6455 vectors to test the implementation's header, key and accept bytes.
 3. Require no unintended deadlocks under the declared environment. Mark legitimate terminal states explicitly. Demonstrate a successful handshake and an interrupted close.
-4. Model SPSC slot reuse, publication, observation and reclamation separately. State the memory ordering and finite cursor assumptions. Treat the [atomic queue pilot](../formal/tla/Ring.tla) as the sequential contract.
+4. Model SPSC slot reuse, publication, observation and reclamation separately. State the memory ordering and finite cursor assumptions. Treat the [atomic queue pilot](../../../verification/tla/Ring.tla) as the sequential contract.
 5. Check occupancy against an independent sequence of accepted values. Verify FIFO contents and dequeue results, full and empty distinction, no silent overwrite and repeated wrap. A modulo-capacity-only cursor mutation must fail.
 6. For drop-on-full, reject exactly once, count the rejection and preserve queued values. For blocking mode require off-reactor use, bounded waiting and explicit cancellation. Check each mode independently.
 7. WHEN the SSE_Broadcaster specification is created, THE TLA+_Specification SHALL model the hashed timing wheel for keep-alive scheduling
@@ -174,7 +174,7 @@ model check alone cannot establish correctness of compiled code.
 4. THE Verification_Repository SHALL organize verification reports in `verification/reports/` subdirectory
 5. WHEN a verification artifact is created, THE Verification_Repository SHALL include a README.md documenting the artifact's purpose and status
 6. WHEN a verification artifact is updated, THE Verification_Repository SHALL update the README.md with modification date and summary
-7. Track each component's evidence and next missing obligation in [verification-status.md](../formal/verification-status.md). A checked model, theorem, mapping, replay and checked refinement are distinct records.
+7. Track each component's evidence and next missing obligation in [verification-status.md](../../../verification/verification-status.md). A checked model, theorem, mapping, replay and checked refinement are distinct records.
 
 ---
 
@@ -310,7 +310,7 @@ A mapping is metadata. A replay validates only the compared histories and code. 
 
 ## Component verification assignment
 
-Use the following order even where older task numbers differ. The [index](../formal/verification-status.md) describes current evidence. These methods specify work still required.
+Use the following order even where older task numbers differ. The [index](../../../verification/verification-status.md) describes current evidence. These methods specify work still required.
 
 | Order | Target | Methods and release obligation |
 |---|---|---|

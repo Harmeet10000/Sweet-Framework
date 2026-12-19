@@ -2,8 +2,8 @@
 
 **Status:** Normative design target; implementation is held by S1 and N1.
 **Scope:** Outbound HTTP client runtime, its offline frozen endpoint descriptors, and diagnostic projections.
-**Authority:** [Sweet Constitution](../../../sweet/.specify/memory/constitution.md); [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md); [Canonical Operation IR](../sweet-api-framework/operation-ir.md); [Request Lifecycle Performance](../sweet-api-framework/request-lifecycle-perf.md); [Sweet Memory](../sweet-memory/design.md); [N1 native migration](../sweet-api-framework/native-migration.md); the ratified HTTP transport requirements carried forward from the historical [http-client-and-logger-enhancement](../http-client-and-logger-enhancement/requirements.md) and mapped in the traceability table below.
-**Evidence precedence:** Sweet research and established `.kiro/specs/` contracts take precedence over generic defaults. References to Undici, fasthttp, libcurl, Hyper/Reqwest, and Flare are design-study anchors, not runtime dependencies or proof of Sweet performance.
+**Authority:** [Sweet Constitution](../../../sweet/.specify/memory/constitution.md); [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md); [Canonical Operation IR](../sweet-api-framework/operation-ir.md); [Request Lifecycle Performance](../sweet-api-framework/request-lifecycle-perf.md); [Sweet Memory](../sweet-memory/design.md); [N1 native migration](../sweet-api-framework/native-migration.md). Historical origins are listed in the traceability table below.
+**Evidence.** The owning specifications define behavior. Research records rationale. References to Undici, fasthttp, libcurl, Hyper/Reqwest, and Flare are design-study anchors, not runtime dependencies or proof of Sweet performance.
 
 ## 1. Purpose, Scope, and Normative Language
 
@@ -299,7 +299,7 @@ The stable caller-facing interface is conceptually `request(ClientEndpointSpec, 
 | Evidence | Design use | Trace |
 |---|---|---|
 | [Sweet Constitution](../../../sweet/.specify/memory/constitution.md), Principles I–IX and XIV | Verified vocabulary, S1, memory law, variance gate, N1, explicit knobs, evidence, AX | CLI-01..12; design §§4–10 |
-| [Historical HTTP client requirements](../http-client-and-logger-enhancement/requirements.md), Req 1–9, 16, 18, 19, 21, 23, 25 | Ratified pool, pipeline, H2, streaming, timeout, DNS, retry, interface, benchmark, lifecycle, concurrency, property, integration, and memory obligations | CLI-02..11 |
+| [Historical HTTP client requirements](../../../docs/history/http-client-and-logger-enhancement/requirements.md), Req 1–9, 16, 18, 19, 21, 23, 25 | Ratified pool, pipeline, H2, streaming, timeout, DNS, retry, interface, benchmark, lifecycle, concurrency, property, integration, and memory obligations | CLI-02..11 |
 | [N1 native migration](../sweet-api-framework/native-migration.md) | Pure-Mojo DNS/reactor, nonblocking I/O, explicit unsupported capabilities, no foreign runtime dependency | CLI-04, CLI-06, CLI-10; design §9 |
 | [Canonical Operation IR](../sweet-api-framework/operation-ir.md), §§3.3–3.4.1, 4, 6–9 | Typed operation metadata, effects, replay safety, budgets, S1 hold, `SW302` | CLI-01, CLI-08, CLI-12 |
 | [Request Lifecycle Performance](../sweet-api-framework/request-lifecycle-perf.md), §§2–5 | TimerWheel, 128-byte headroom TX, detached `PendingSlot`, coalescing, measurement discipline | CLI-02, CLI-06, CLI-09, CLI-11 |

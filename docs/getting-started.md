@@ -1,20 +1,39 @@
 # Getting started with Sweet
 
-Use Linux x86-64 and Pixi. The repository lockfile supplies Mojo 1.3.0 (421b1046), with the `pixi.toml` requirement `>=1.3.0,<1.4.0`. Run from the project root.
+Use Linux x86-64 with Pixi installed. Run the commands from the repository
+root. The installer uses the [Pixi manifest](../pixi.toml) and
+[lockfile](../pixi.lock), prints the Mojo version and builds `build/sweet`.
 
 ```sh
 ./scripts/install-deps.sh
 ```
 
-## Start a local server
+These examples let you observe the existing bootstrap. [S1](../.kiro/specs/sweet-api-framework/mojo-stability.md)
+holds implementation and release. See [supported environments](supported-environments.md)
+for the platform assumptions.
 
-The [HTTP example](../examples/week2-http-server/main.mojo) serves the root path on port 8000. It binds 127.0.0.1 by default. Optional positional arguments select a different IPv4 address and port.
+## Start a local server
 
 ```sh
 pixi run --locked mojo run -I src examples/week2-http-server/main.mojo
 ```
 
-From another shell run `curl -i http://127.0.0.1:8000/`. Expect a 200 response with the body `Hello from Sweet!`. A missing path returns 404. Stop the process with Ctrl+C. If binding fails check port availability. The worker serves one response at a time, preserves unread requests and renews a ten-second deadline after each persistent reply. A request owns its body bytes. Call `request.text()` only for text payloads. A non-GET method other than HEAD on the example route returns 405. Read [the supported profile](../.kiro/specs/sweet-api-framework/native-migration.md) before using it for other traffic.
+In another terminal, request the root route and then an unknown route.
+
+```sh
+curl -i http://127.0.0.1:8000/
+curl -i http://127.0.0.1:8000/missing
+```
+
+Expect `200` with the body `Hello from Sweet!` followed by `404` for the missing
+path. The root route accepts GET and HEAD. Other methods on that route return
+`405`. Stop the server with Ctrl+C.
+
+If the port is busy, append `127.0.0.1 8001` to the server command and change
+the port in both requests. The [example](../examples/week2-http-server/main.mojo)
+takes an IPv4 address and port in that order. Keep the loopback address for
+local experiments. For request ownership and connection limits see the
+[bootstrap profile](../.kiro/specs/sweet-api-framework/native-migration.md).
 
 ## Explore the compiled example
 
@@ -22,24 +41,47 @@ From another shell run `curl -i http://127.0.0.1:8000/`. Expect a 200 response w
 build/sweet discover --json
 build/sweet check --json
 build/sweet inspect users.get --json
-verification/sweet effects users.get
 ```
 
-This offline command projects an example declaration. It does not inspect arbitrary applications. For verification profiles, counterexamples, external tool setup and testing see [the runbook](../verification/README.md). For implementation work see [the spec index](../.kiro/specs/README.md).
+`inspect` displays a built-in example declaration. Its output describes only
+that example. For a one-off source invocation use
+`pixi run --locked sweet check --json`. To rebuild the CLI use
+`pixi run --locked build-sweet`.
 
-## Native build and capability checks
-
-The installer builds `build/sweet`. Rebuild after editing sources with `pixi run --locked build-sweet`. For a one-off invocation use `pixi run --locked sweet check --json`. Run from the checkout root. The command scans direct imports and OS calls in the framework source. SW301 reports the file and line for a prohibited dependency. `build/sweet check --require tls --json` deliberately returns a nonzero status and SW302. Read JSON on stdout. Compiler or runtime messages can appear on stderr.
+The dependency scan reports prohibited direct imports and OS calls with
+`SW301` and a source location. To see how an unavailable capability is
+reported, try `build/sweet check --require tls --json`. Expect a nonzero exit
+and `SW302`. Read JSON from stdout and compiler or runtime messages from
+stderr. The [verification guide](../verification/README.md) covers external
+tools and evidence limits.
 
 ## Standalone outbound diagnostics
 
-Build once and use the running HTTP example from another shell.
+With the local HTTP example running, open a second shell in the checkout.
 
 ```sh
 pixi run --locked mojo build -I src tools/transport/main.mojo -o build/transport
 build/transport get http://127.0.0.1:8000/
 ```
 
-Use `build/transport dns RESOLVER_IP A HOST` or `AAAA` with an explicitly chosen recursive server. For HTTP names pass its IPv4 address after the URL. Only plain HTTP with one fixed body, no automatic redirects, no automatic retries and no connection reuse is available. The synchronous driver waits on epoll and must run outside the worker. Use `exchange` in [protocol.mojo](../src/sweet/client/protocol.mojo) for arbitrary response bytes. The high-level client returns UTF-8 text.
+- **DNS.** For a named host, use `build/transport dns RESOLVER_IP A HOST`
+  or replace `A` with `AAAA`. Supply the recursive resolver's IPv4 address
+  after the URL when using `get` with a hostname.
+- **HTTP.** The synchronous driver waits on epoll outside the worker.
+  It handles one fixed body over plain HTTP without redirects, retries or
+  connection reuse. The high-level client expects UTF-8 text. See
+  [`exchange`](../src/sweet/client/protocol.mojo) for arbitrary response bytes.
+- **PostgreSQL.** `build/transport pg-trusted-loopback PORT USER DATABASE`
+  queries the current database name on an existing peer at `127.0.0.1`.
+  This diagnostic lacks credentials and TLS. Use only a disposable development
+  peer that already permits the connection. Leave access controls in place.
 
-`build/transport pg-trusted-loopback PORT USER DATABASE` sends a read-only current-database query to an explicitly trusted PostgreSQL development peer at 127.0.0.1. There is no credential or TLS support. Keep existing database access controls in place. Only use a disposable peer that already permits the connection. These diagnostics never start a peer themselves.
+## Before relying on background tasks
+
+**A locally accepted task can be lost before commit.** The [draft enqueue
+contract](../.kiro/specs/sweet-tasks/requirements.md#requirement-2-enqueue-and-the-durability-window)
+calls this the at-most-once window. A crash can discard work still in the
+in-memory intent ring. A task staged in a transaction becomes durable only
+when the transaction commits. Where durability matters, the design calls
+for a confirmed receipt. A timeout can leave the commit outcome unknown.
+This example server does not measure that window.

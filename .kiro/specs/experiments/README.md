@@ -1,5 +1,7 @@
 # Reproduce the design checks
 
+**Evidence only.** These pilots illustrate the [owning requirements](../sweet-api-framework/requirements.md). Their results apply only to the exercised inputs and build.
+
 Run from the repository root on the project's Linux x86-64 target. Use the locked Pixi
 environment and system `cc`, `nm` and GNU `objdump`. The runner uses Python's standard
 library, creates compiler artifacts in a temporary directory and opens no sockets.

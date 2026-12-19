@@ -116,5 +116,8 @@ so their citations stay as written. Nine reports still name a removed file 34
 times, twenty of them in reports 02 and 04. Read a removed file at its last
 revision with `git show 1109985:docs/<path>`, for example
 `git show 1109985:docs/rough_plan_blitz.md`. Such a citation records where a lead
-came from. It is not support for a specification. `docs/todo.md` exists again as a
-redirect; its content is in the root `TODO.md`.
+came from. It is not support for a specification. For report 06, recover the original backlog
+with `git show 1109985:docs/todo.md`. The former redirect and root plan are
+retired. Use the [unscheduled backlog](../../.kiro/specs/porting-backlog.md).
+The [archive index](../history/README.md) maps older specifications and
+preserves the revision for the three original OKF package proposals.

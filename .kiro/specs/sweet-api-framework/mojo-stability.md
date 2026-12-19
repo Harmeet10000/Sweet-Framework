@@ -88,6 +88,38 @@ continue to describe acceptance after admission.
 | Application services | Specify ORM session ownership, task receipts, scheduler, cancellation and trustworthy retries | Model ambiguous commits, duplicate delivery, stale leases, deadline races and shutdown. Preserve transaction ownership across disconnect |
 | Later protocols and scale | Specify WebSocket/SSE and separate HTTP/2, QUIC, io_uring, SIMD and worker scaling criteria | Keep existing protocol, OS and measurement gates. These also require S1 before implementation |
 
+## First slice candidate
+
+**Design only. Admitted scope is empty.** The `sweet-api-framework` owner
+proposes one worker on Linux x86-64 at the locked build above. Limit the
+candidate to scalar HTTP/1.1 message boundaries, conflicting length rejection,
+slot generations and write progress under epoll readiness semantics. Keep
+socket integration, TLS, SIMD and completion backends outside the candidate.
+
+These four [registry](../../../verification/registry/invariants.json) rows select
+observations of the [parser](../../../src/sweet/http/parser.mojo) and
+[readiness decisions](../../../src/sweet/reactor/progress.mojo). Requirement numbers
+refer to the [framework](requirements.md) unless marked [server](../sweet-server/requirements.md).
+
+| Criterion | Claim and predicate | Observed symbol | Witness | Failing control |
+|---|---|---|---|---|
+| 1.1 | `INV-FRAME` · `HttpFraming.Boundary` | `RequestParser.consume` | `body_then_suffix` | `StopAtHead` |
+| 1.4 | `INV-HTTP` · `Headers.Unique` | `RequestParser.field` | `rejected_conflict` | `AcceptConflict` |
+| 20.9, server 5.1 and 6.7 | `INV-READY` · `Readiness.NoStale` | `current` | stale between partial sends | `AcceptStale` |
+| 8.4 | `INV-WRITE` · `Readiness.Complete` | `WriteProgress.advance` | partial send then EAGAIN | `SkipTail` |
+
+**Admission gap.** The [reopening procedure](#how-to-reopen-one-slice) still
+requires the full per-symbol marker inventory, including implicit and transitive
+operations. Each entry needs its exact overload, consumer, released marker,
+target, source revision and disposition. The reviewed decision remains open.
+
+**Refinement gap.** All four rows record `implementation_validated` with
+`implementation_proved: false`. A future refinement argument must map each
+concrete step to a model step or justified stutter, including unread suffix,
+slot generation and sent offset. Preserve the revision, input digest, first
+divergence and evidence that each control fails for its intended reason.
+Neither replay nor admission alone establishes that correspondence.
+
 ## Deferred capabilities
 
 | Dependency | Hold | Design independently |
@@ -149,13 +181,10 @@ preserved ownership behavior.
 ### Migration record for the 1.3 draft
 
 The previous 1.2 lock is historical. The current range and selected build are recorded
-above. Keep `pixi.toml` as the range authority. The package metadata must agree and
-the stable lock must resolve inside that range. Require drift detection before a
-release. The comment-only `mojoproject.toml` was retired on 2026-12-19.
-The CI obligation remains open. Compare the parsed Mojo ranges in Pixi and
-Python metadata, require the selected compiler and package versions to agree,
-and reject nightly channels, a missing lock entry or a selection outside the
-declared range. Report the offending file and values before any build.
+above. Keep `pixi.toml` as the range authority and `pixi.lock` as the selected
+build. Before any build, require the selected compiler and package versions
+to agree and reject nightly channels, missing lock entries or a selection
+outside the declared range. Report the offending file and values.
 
 Carry forward three unanswered probes. Can a stored function type use an unbound
 `_` origin without weakening its lifetime? Does an interior view held across reset

@@ -1,7 +1,7 @@
 # Research findings follow-up · 2026-12-19
 
-Of the [baseline audit](FINDINGS-AUDIT.md)’s 283 NO rows, **192 have a
-disposition and 91 still need evidence or action**. The 431 historical YES rows
+Of the [baseline audit](FINDINGS-AUDIT.md)’s 283 NO rows, **196 have a
+disposition and 87 still need evidence or action**. The 431 historical YES rows
 were outside this review. Counts refer to source rows. A priority, its underlying
 finding and its owner decision can describe the same change.
 
@@ -10,8 +10,8 @@ finding and its owner decision can describe the same change.
 | OKF | 148 | 113 | 8 | 27 | 0 | 0 |
 | Experiments | 54 | 0 | 0 | 0 | 6 | 48 |
 | Logger | 14 | 0 | 0 | 0 | 0 | 14 |
-| Other | 67 | 23 | 6 | 9 | 0 | 29 |
-| Total | 283 | 136 | 14 | 36 | 6 | 91 |
+| Other | 67 | 23 | 6 | 13 | 0 | 25 |
+| Total | 283 | 136 | 14 | 40 | 6 | 87 |
 
 **Covered** means the current draft or policy already addresses the request.
 **Added** means this pass supplied missing text, a repository change or a
@@ -33,7 +33,6 @@ The [spec index](../../.kiro/specs/README.md) owns current contracts.
 | 583–594, 1023–1024 | 14 | [R5 D1–12](../../.kiro/specs/sweet-logger/design.md#12-dr-19-regression-ledger) and the first two [DR-19 waves](../../.kiro/specs/sweet-logger/tasks.md). Wave 1 covers D4/D5, wave 2 covers D1–3 and D9–12, wave 3 covers D6–8. The wave rows overlap the defect rows. |
 | 193, 195, 206–207, 253, 960 | 6 | Pin enforcement, upgrade evidence and compiler probes. Two rows concern the same reset question. |
 | 394, 396–397 | 3 | Client pool key, retry execution and configuration. |
-| 927, 929, 931–932 | 4 | Spec Kit upgrade checks and supervised pilots. |
 | 1057, 1059, 1063–1064, 1066–1074, 1076, 1102, 1105 | 16 | Review services, historical PR evidence and account decisions. See the R12/R13 rows below. |
 
 **Six retired rows.** Line 438 mislabels R4 amendment groups as spikes.
@@ -261,17 +260,17 @@ remain in the original audit.
 
 | Audit line | ID | Status | Evidence or remaining action |
 |---:|---|---|---|
-| 179 | R1 §1.3.3 | Covered | [README.md](../../README.md) — Quick start uses def and names the 1.3.0 lock. |
+| 179 | R1 §1.3.3 | Covered | [Quick start](../../README.md#quick-start) uses the checked-in server example and locked Pixi environment. |
 | 180 | R1 §1.3.4 | Added | [sweet-api-framework/mojo-stability.md](../../.kiro/specs/sweet-api-framework/mojo-stability.md) §Migration record for the 1.3 draft — Retired the empty mojoproject.toml stub. Pixi supplies the range. |
 | 181 | R1 §3.1 | Covered | [sweet/.specify/memory/constitution.md](../../sweet/.specify/memory/constitution.md) §I — Current signatures distinguish default imm, mut and transfer. Historical sketches retain old syntax. |
 | 183 | R1 §3.3 | Covered | [sweet/.specify/memory/constitution.md](../../sweet/.specify/memory/constitution.md) §I — Layout-based allocation and unified Pointer govern current examples. Prohibited forms remain in diagnostic text. |
 | 184 | R1 §3.4 | Covered | [sweet/.specify/memory/constitution.md](../../sweet/.specify/memory/constitution.md) §I — Current contracts use immutable StringSpan, Array and length. Historical comparisons remain labelled. |
 | 185 | R1 §3.5 | Covered | [sweet-api-framework/design.md](../../.kiro/specs/sweet-api-framework/design.md) §Hybrid .rodata Router — Ordered List[RouteDecl] plus Dict[RouteKey, Int] duplicate index freeze into contiguous records. |
 | 188 | R1 §3.8 | Decision | [sweet-api-framework/native-migration.md](../../.kiro/specs/sweet-api-framework/native-migration.md) §N1 — OS bindings replace the proposed vendored reactor libraries. |
-| 190 | R1 §3.10 | Covered | [pixi.toml](../../pixi.toml), [pyproject.toml](../../pyproject.toml), [pixi.lock](../../pixi.lock), [README.md](../../README.md) — Stable 1.3 range and selected 1.3.0 build agree across checkout and documentation. |
-| 191 | R1 §3.11 | Covered | [README.md](../../README.md) — Replaced obsolete minimum with the bounded range and locked build. |
+| 190 | R1 §3.10 | Covered | [Pixi](../../pixi.toml) and [the lock](../../pixi.lock) now supply the only range and selected build. The metadata mirror was retired. |
+| 191 | R1 §3.11 | Covered | The [README](../../README.md) links the environment guide and uses the lock instead of repeating a version. |
 | 192 | R1 §3.12 | Covered | [sweet-api-framework/mojo-stability.md](../../.kiro/specs/sweet-api-framework/mojo-stability.md) §Toolchain syntax and upgrade obligations — Current examples exclude legacy @parameter syntax. Historical and diagnostic references remain. |
-| 193 | R1.1 | Pending | [sweet-api-framework/mojo-stability.md](../../.kiro/specs/sweet-api-framework/mojo-stability.md) §Migration record for the 1.3 draft — Pixi owns the range. Automated CI detection of metadata and lock drift remains outstanding. |
+| 193 | R1.1 | Pending | [sweet-api-framework/mojo-stability.md](../../.kiro/specs/sweet-api-framework/mojo-stability.md) §Migration record for the 1.3 draft — Pixi owns the range. The existing consistency check now targets the manifest and lock. CI drift evidence for the revised configuration remains pending. |
 | 195 | R1.3 | Pending | [sweet-api-framework/mojo-stability.md](../../.kiro/specs/sweet-api-framework/mojo-stability.md) §Migration record for the 1.3 draft — Retrospective release review recorded. The upgrade still needs the instantiated API inventory and build evidence. |
 | 200 | R1.8 | Decision | [sweet-api-framework/native-migration.md](../../.kiro/specs/sweet-api-framework/native-migration.md) §N1 — The OS boundary survives. Vendored reactor dependencies are excluded. |
 | 206 | R1 §5.4 | Pending | [sweet-api-framework/mojo-stability.md](../../.kiro/specs/sweet-api-framework/mojo-stability.md) §Migration record for the 1.3 draft — Static route materialization and compile cost await a probe. Retain deterministic boot construction. |
@@ -307,11 +306,11 @@ remain in the original audit.
 
 | Audit line | ID | Status | Evidence or remaining action |
 |---:|---|---|---|
-| 927 | R9 §6.4 | Pending | [sweet/.specify/README.md](../../sweet/.specify/README.md) §Spec Kit CLI — Checklist comparison and override preservation are required. No upgrade recheck recorded. |
-| 928 | R9 §6.5 | Covered | [sweet/.specify/README.md](../../sweet/.specify/README.md) §Spec Kit CLI — Record exact release and source revision in the feature plan. Select the first baseline under supervision. |
-| 929 | R9 §7.1 | Pending | [sweet/.specify/README.md](../../sweet/.specify/README.md) §Spec Kit CLI — No-change constitution pass required before adoption. No run recorded. |
-| 931 | R9 §7.3 | Pending | [sweet/.specify/README.md](../../sweet/.specify/README.md) §Spec Kit cycle — First bounded supervised cycle still needs feature artifacts and review evidence. |
-| 932 | R9 §7.4 | Pending | [sweet/.specify/README.md](../../sweet/.specify/README.md) §Spec Kit cycle — Apply the same cycle to a systems feature after the bounded pilot. Both executions remain open. |
+| 927 | R9 §6.4 | Decision | The owner retired the generator. Review the [retained checklist](../../sweet/.specify/templates/checklist-template.md) directly on policy changes. No upgrade recheck was run. |
+| 928 | R9 §6.5 | Covered | The earlier CLI version policy is preserved at `ba1a108:sweet/.specify/README.md`. [Current drafting](../../sweet/.specify/README.md) uses no generator. |
+| 929 | R9 §7.1 | Decision | The retired generator will no longer rewrite the constitution. No automated no-change pass is claimed. |
+| 931 | R9 §7.3 | Decision | The [owner-approved workflow](../../sweet/.specify/README.md) replaces the supervised Spec Kit pilot with package-local drafting. No pilot ran. |
+| 932 | R9 §7.4 | Decision | Use the same retained templates and the [constitution](../../sweet/.specify/memory/constitution.md) for systems features. No generator cycle ran. |
 | 960 | R10 §8.1 | Pending | [sweet-api-framework/mojo-stability.md](../../.kiro/specs/sweet-api-framework/mojo-stability.md) §Migration record for the 1.3 draft — Retry unbound origins in stored function signatures on 1.3. Retain concrete origins until evidence exists. |
 | 985 | DR-04 | Decision | [sweet-api-framework/native-migration.md](../../.kiro/specs/sweet-api-framework/native-migration.md) §N1 — Native parser replaces vendored transport dependency choices in DR-04. |
 | 1007 | DR-15 A7 | Covered | [mojo-orm/requirements.md](../../.kiro/specs/mojo-orm/requirements.md) §A7 / DR-15 — ORM vocabulary and locked compiler requirement updated. Historical language reports retain original spellings. |
@@ -352,7 +351,7 @@ or add rows to the baseline audit.
 | [10](https://github.com/Harmeet10000/Sweet-Framework/pull/2#discussion_r4728865279) | The retired combined client's Properties 4 and 14 cite obsolete criteria. The [live client](../../.kiro/specs/sweet-http-client/requirements.md) uses CLI-02.10 for idle expiry and CLI-06 for timeouts. |
 | [11](https://github.com/Harmeet10000/Sweet-Framework/pull/2#discussion_r4728865281) | [Observability](../../.kiro/specs/sweet-observability/requirements.md) uses `INV-OBS-M*` and `P-OBS-M*`. Memory keeps `INV-M*` and `P-M*`. |
 | [12](https://github.com/Harmeet10000/Sweet-Framework/pull/2#discussion_r4728865286) | [Validator performance](../../.kiro/specs/sweet-validator/requirements.md#performance) compares identical scalar and SIMD workloads. [ORM §55.7](../../.kiro/specs/mojo-orm/requirements.md) limits 15× to an unmeasured parsing target for a specified batch. No protocol speedup is claimed. |
-| [13](https://github.com/Harmeet10000/Sweet-Framework/pull/2#discussion_r4728865294) | [Pixi](../../pixi.toml) and [Python metadata](../../pyproject.toml) both constrain Mojo to `>=1.3.0,<1.4.0`. |
+| [13](https://github.com/Harmeet10000/Sweet-Framework/pull/2#discussion_r4728865294) | At `ba1a108` the two ranges agreed. [Pixi](../../pixi.toml) now owns the range and [the lock](../../pixi.lock) pins the build. The Python mirror was retired. |
 | [14](https://github.com/Harmeet10000/Sweet-Framework/pull/2#discussion_r4728865306) | The following correction supplies the missing assumptions for [R2 D9](02-memory-architecture.md). |
 
 **R2 D9 correction.** Suppose each positive payload of size `s` gets its own

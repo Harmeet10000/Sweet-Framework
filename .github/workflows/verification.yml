@@ -21,9 +21,9 @@ jobs:
         run: |
           pixi install --locked
           bash verification/setup.sh all
-          python3 verification/check.py doctor
+          pixi run --locked python verification/check.py doctor
       - name: Run verification with controls
-        run: verification/sweet verify --pr
+        run: pixi run --locked python verification/sweet verify --pr
       - name: Preserve verification reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

@@ -1,6 +1,6 @@
 # Authorization Research: Porting Ideas, Not Products
 
-**Status:** Research synthesis feeding `sweet-auth` requirements `AUTH-11`..`AUTH-18` and design §5..§12.
+**Evidence only.** [Requirements](requirements.md) govern this package. Research synthesis feeding `sweet-auth` requirements `AUTH-11`..`AUTH-18` and design §5..§12.
 **Scope:** Authorization models and enforcement mechanisms worth porting into Sweet's pure-Mojo `sweet-auth` package. Authentication primitives (passwords, JWT/JWKS, OAuth2/OIDC, PASETO, sessions, revocation) remain owned by `AUTH-01`..`AUTH-10`.
 **Constraint:** Sweet Constitution N1 and `AUTH-10` require a pure-Mojo implementation with no linked foreign runtime. External authorization services are allowed only as optional HTTP adapters behind the `Authorizer` trait.
 

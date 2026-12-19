@@ -2,7 +2,7 @@
 
 **Status:** Normative specification (Draft pending owner review) · **Toolchain:** Mojo `>=1.3.0,<1.4.0` ([S1](../sweet-api-framework/mojo-stability.md) holds Mojo implementation; [N1](../sweet-api-framework/native-migration.md) requires pure-Mojo runtime and libraries).
 **Authority:** Conforms to [Sweet Constitution](../../../sweet/.specify/memory/constitution.md), [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md), [Canonical Operation IR](../sweet-api-framework/operation-ir.md), [Execution Model](../sweet-api-framework/execution-model.md), and [Sweet Memory](../sweet-memory/design.md).
-**Supersession:** Supersedes Component 13 ("WebSocket Manager") in [history/design.md](../sweet-api-framework/history/design.md) (§Component 13, lines 809–1009) and retires all 0.26-era spellings (`@value`, `fn`, `inout`, `alias`, `DTypePointer`, unbounded `Dict[String, List[Int]]` topic registries, connection-lifespan heap arenas, `raises` hot paths, and unvalidated separate-pass unmasking).
+**Supersession:** Supersedes Component 13 ("WebSocket Manager") in [archived design](../../../docs/history/sweet-api-framework/design.md) (§Component 13, lines 809–1009) and retires all 0.26-era spellings (`@value`, `fn`, `inout`, `alias`, `DTypePointer`, unbounded `Dict[String, List[Int]]` topic registries, connection-lifespan heap arenas, `raises` hot paths, and unvalidated separate-pass unmasking).
 
 ---
 
@@ -167,7 +167,7 @@ Under [S1](../sweet-api-framework/mojo-stability.md):
 
 **User Story:** As an architect building high-fan-out real-time systems (chat rooms, order books, collaborative editing, telemetry), I want topic broadcasts to encode the server WebSocket frame once per core into a shared read-only slab, fan out linearly across flat subscriber arrays without `Dict` pointer chasing, and wake remote cores without `eventfd` syscall storms.
 
-**Source:** [philosophy.md](../sweet-api-framework/philosophy.md) Law L5, Law L8; [sweet-sse/requirements.md](../sweet-sse/requirements.md) Req 8; [sweet-http2/requirements.md](../sweet-http2/requirements.md) Req 6.6; [history/design.md](../sweet-api-framework/history/design.md) §Component 13.
+**Source:** [philosophy.md](../sweet-api-framework/philosophy.md) Law L5, Law L8; [sweet-sse/requirements.md](../sweet-sse/requirements.md) Req 8; [sweet-http2/requirements.md](../sweet-http2/requirements.md) Req 6.6; [archived design](../../../docs/history/sweet-api-framework/design.md) §Component 13.
 
 #### Acceptance Criteria
 
@@ -188,7 +188,7 @@ Under [S1](../sweet-api-framework/mojo-stability.md):
 
 **User Story:** As an operator, I want every WebSocket connection protected by hard outbound queue limits, explicit slow-consumer overflow policies, per-connection message/byte rate limits, and bounded fan-out batches, so that slow or abusive peers cannot exhaust worker memory or starve healthy connections.
 
-**Source:** [philosophy.md](../sweet-api-framework/philosophy.md) Law L9; Elysia 1.4.31 hardening; [history/design.md](../sweet-api-framework/history/design.md) §Component 13.
+**Source:** [philosophy.md](../sweet-api-framework/philosophy.md) Law L9; Elysia 1.4.31 hardening; [archived design](../../../docs/history/sweet-api-framework/design.md) §Component 13.
 
 #### Acceptance Criteria
 
@@ -378,7 +378,7 @@ All measurements obey **Constitution Principle IV**: open-loop load generation (
 2. **Unidirectional server-only text streams:** Handled by `sweet-sse` (`ServerStream`).
 3. **WebTransport / HTTP/3 Datagrams:** Separate future capability requiring its own spec (`sweet-http3` non-goal).
 4. **Proprietary RPC framing (Socket.IO, GraphQL-WS) baked into core:** Belong as optional user-space subprotocol adapters layered cleanly on top of `Duplex[InSchema, OutSchema]` and `Sec-WebSocket-Protocol`.
-5. **Distributed multi-node broker (Redis/NATS pub/sub) in core V1:** `TopicRegistry` and `WsBroker` own single-node multi-core fan-out (`INV-M3`); multi-node pub/sub adapters (superseding `history/design.md`'s `RedisPubSubAdapter`) are opt-in external service adapters cleanly decoupled from core framing.
+5. **Distributed multi-node broker (Redis/NATS pub/sub) in core V1:** `TopicRegistry` and `WsBroker` own single-node multi-core fan-out (`INV-M3`); multi-node pub/sub adapters (superseding `docs/history/sweet-api-framework/design.md`'s `RedisPubSubAdapter`) are opt-in external service adapters cleanly decoupled from core framing.
 6. **Mojo implementation, test suites, or TLA+/Lean formal proofs in this specification package:** Held under [S1](../sweet-api-framework/mojo-stability.md).
 
 ---
@@ -387,7 +387,7 @@ All measurements obey **Constitution Principle IV**: open-loop load generation (
 
 - **Governing repository contracts:** [Constitution](../../../sweet/.specify/memory/constitution.md) (Principles I–XIV); [philosophy.md](../sweet-api-framework/philosophy.md) (Laws L1–L12); [operation-ir.md](../sweet-api-framework/operation-ir.md) (§3–§8); [execution-model.md](../sweet-api-framework/execution-model.md); [sweet-memory/design.md](../sweet-memory/design.md) (`INV-M1..M8`); [sweet-sse/design.md](../sweet-sse/design.md) (shared `TopicRegistry`, `HeadroomSlab`, `sleeping`-flag-gated `eventfd`); [sweet-http2/design.md](../sweet-http2/design.md) (RFC 8441 & immutable broadcast 2-entry `iovec`); [sweet-http3/design.md](../sweet-http3/design.md) (RFC 9220 Extended CONNECT & crypto/`SW302` gate); [sweet-scheduler/design.md](../sweet-scheduler/design.md) (`TimerWheel`); [sweet-lifecycle/design.md](../sweet-lifecycle/design.md) (3-budget shutdown); [sweet-observability/design.md](../sweet-observability/design.md) (`CoreMetrics`, `CardinalityGuard`, `INV-L1..L6`, `T1..T9`); [mojo-stability.md](../sweet-api-framework/mojo-stability.md) (S1); [native-migration.md](../sweet-api-framework/native-migration.md) (N1).
 - **Research corpus:** `docs/research/01-mojo-toolchain-verification.md` (original 1.2.0 pin and vocabulary); `docs/research/02-memory-architecture.md` (`INV-M1..M8`, budget formula); `docs/research/04-http-transport.md` (Amendment S5 3-phase shutdown & uWS CVE-2021-45945 custom-parser risk); `docs/research/05-observability.md`; `docs/research/06-runtime-services.md`; `docs/research/07-flare-foundation-evaluation.md` (DR-02 Flare study, `flare/ws/` heap-per-frame analysis, APP-48 TLS cleartext audit finding); `docs/research/08b-platformatic-perf-engineering.md` (3% stdev & two-point memory growth gates).
-- **Superseded historical artifact:** [history/design.md](../sweet-api-framework/history/design.md) Component 13 (lines 809–1009).
+- **Superseded historical artifact:** [archived design](../../../docs/history/sweet-api-framework/design.md) Component 13 (lines 809–1009).
 - **External standards & primary references:** RFC 6455 (The WebSocket Protocol); RFC 8441 (Bootstrapping WebSockets with HTTP/2); RFC 9220 (Bootstrapping WebSockets with HTTP/3); RFC 7692 (Compression Extensions for WebSocket); RFC 1951 (DEFLATE); RFC 3629 (UTF-8); FIPS 180-4 (SHA-1, handshake framing only); RFC 9110 / RFC 9112 / RFC 9113 / RFC 9114 / RFC 9457; Keiser & Lemire ("Validating UTF-8 in Less Than One Instruction Per Byte", *Software: Practice and Experience*, 2021); Elysia v2 (`2.0.0-rc.4`) `.ws()` ergonomics & Elysia 1.4.31 hardening.
 
 ## Architectural review

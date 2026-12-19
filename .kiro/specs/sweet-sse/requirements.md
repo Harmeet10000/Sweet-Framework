@@ -2,7 +2,7 @@
 
 **Status:** Normative specification (Draft pending owner review) · **Toolchain:** Mojo `>=1.3.0,<1.4.0` ([S1](../sweet-api-framework/mojo-stability.md) holds Mojo implementation; [N1](../sweet-api-framework/native-migration.md) requires pure-Mojo runtime and libraries).
 **Authority:** Conforms to [Sweet Constitution](../../../sweet/.specify/memory/constitution.md), [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md), [Canonical Operation IR](../sweet-api-framework/operation-ir.md), [Execution Model](../sweet-api-framework/execution-model.md), and [Sweet Memory](../sweet-memory/design.md).
-**Supersession:** Supersedes Component 14 ("Server-Sent Events (SSE) Manager") in [history/design.md](../sweet-api-framework/history/design.md) (§Component 14, lines 1010–1200) and retires all 0.26-era spellings (`@value`, `fn`, `inout`, `DTypePointer`, unbounded `Dict`/`List` state, `raises` hot paths, and naive `\n`-only splitting).
+**Supersession:** Supersedes Component 14 ("Server-Sent Events (SSE) Manager") in [archived design](../../../docs/history/sweet-api-framework/design.md) (§Component 14, lines 1010–1200) and retires all 0.26-era spellings (`@value`, `fn`, `inout`, `DTypePointer`, unbounded `Dict`/`List` state, `raises` hot paths, and naive `\n`-only splitting).
 
 ---
 
@@ -178,7 +178,7 @@ Under [S1](../sweet-api-framework/mojo-stability.md):
 
 **User Story:** As a backend architect building real-time fan-out (dashboards, notifications, market ticks), I want topic broadcasts to format each SSE wire record once per core rather than once per subscriber, so that 10,000-subscriber fan-out stays CPU- and memory-bandwidth-efficient across H1, H2, and H3 clients.
 
-**Source:** [philosophy.md](../sweet-api-framework/philosophy.md) Law L5, Law L8; [history/design.md](../sweet-api-framework/history/design.md) §Component 14 (`TopicRegistry` sharing).
+**Source:** [philosophy.md](../sweet-api-framework/philosophy.md) Law L5, Law L8; [archived design](../../../docs/history/sweet-api-framework/design.md) §Component 14 (`TopicRegistry` sharing).
 
 #### Acceptance Criteria
 
@@ -327,7 +327,7 @@ All targets follow **Constitution Principle IV** (open-loop load generation, ≥
 
 - **Governing contracts:** [Constitution](../../../sweet/.specify/memory/constitution.md) (Principles I–XIV), [philosophy.md](../sweet-api-framework/philosophy.md) (Laws L1–L12), [operation-ir.md](../sweet-api-framework/operation-ir.md) (§3–§8), [execution-model.md](../sweet-api-framework/execution-model.md) (level-triggered epoll disarm & sans-I/O parser contract), [sweet-memory/design.md](../sweet-memory/design.md) (`INV-M1..M8`), [sweet-scheduler/design.md](../sweet-scheduler/design.md) (`TimerWheel`), [sweet-lifecycle/design.md](../sweet-lifecycle/design.md) (3-budget shutdown), [sweet-observability/design.md](../sweet-observability/design.md) (`CoreMetrics`, `CardinalityGuard`, `INV-LOG-1..10`, `T1..T9`), [mojo-stability.md](../sweet-api-framework/mojo-stability.md) (S1), [native-migration.md](../sweet-api-framework/native-migration.md) (N1).
 - **Standards & external references:** WHATWG HTML Living Standard §9.2 (Server-Sent Events); RFC 9112 (HTTP/1.1); RFC 9113 (HTTP/2 §8.2.2); RFC 9114 (HTTP/3 §4.2); RFC 9457 (Problem Details); Flare design-study reference (DR-02, `flare/http/sse.mojo` cross-wire streaming, lone-CR hardening, and documented `EPOLLOUT` idle-spin ceiling); Elysia 1.4.28/2.0 pull-based streaming backpressure.
-- **Historical continuity:** Supersedes [history/design.md](../sweet-api-framework/history/design.md) Component 14 (lines 1010–1200).
+- **Historical continuity:** Supersedes [archived design](../../../docs/history/sweet-api-framework/design.md) Component 14 (lines 1010–1200).
 
 ## Architectural review
 

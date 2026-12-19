@@ -1,6 +1,11 @@
 {
   "files": [
     {
+      "path": ".kiro/specs/sweet-static-analysis/requirements.md",
+      "description": "SPEC-REF-01 through 05 guide review of reference roles, missing owners, stale links and unsupported status claims.",
+      "scope": [".kiro/specs/**", "sweet/.specify/**", "README.md", "CONTRIBUTING.md"]
+    },
+    {
       "path": "sweet/.specify/memory/constitution.md",
       "description": "Binding principles I–XIV, ratification history and amendment rules. Check later decisions before applying research recommendations."
     },
@@ -27,7 +32,7 @@
       "description": "Linux bootstrap, packaging limits and release matrix. Cross-check compiler claims against pixi.toml and pixi.lock."
     },
     {
-      "path": ".kiro/specs/grok-session-transcript.md",
+      "path": "docs/research/grok-session-transcript.md",
       "description": "Unverified leads requiring primary-source confirmation.",
       "scope": ["docs/research/**", ".kiro/specs/**"]
     },

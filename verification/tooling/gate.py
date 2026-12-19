@@ -17,6 +17,7 @@ from tooling.stability import audit as audit_stability
 
 HERE = ROOT / "verification"
 REPORTS = HERE / "reports"
+SNAPSHOT_MARKER = "<!-- CURRENT-EVIDENCE -->"
 PYTHON = sys.executable
 TARGETS = (
     "arena",
@@ -200,16 +201,18 @@ def fingerprint():
                 or p.name == "lake-manifest.json"
             ):
                 continue
+            data = p.read_bytes()
+            if p == HERE / "verification-status.md":
+                # Publishing the generated result must not change its own inputs.
+                data = data.partition(SNAPSHOT_MARKER.encode())[0]
             h.update(
                 str(p.relative_to(ROOT)).encode()
                 + b"\0"
-                + hashlib.sha256(p.read_bytes()).digest()
+                + hashlib.sha256(data).digest()
             )
     for name in [
         "pixi.lock",
         "pixi.toml",
-        "pyproject.toml",
-        "uv.lock",
         "scripts/install-deps.sh",
     ]:
         h.update((ROOT / name).read_bytes())

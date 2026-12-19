@@ -5,11 +5,14 @@ description: "Task list template for feature implementation"
 
 # Tasks: [FEATURE NAME]
 
-**Input**: Design documents from `/specs/[###-feature-name]/`
+**Input**: Design documents from `.kiro/specs/<package>/`
 
-**Prerequisites**: plan.md (required), spec.md (required for user stories), research.md, data-model.md, contracts/
+**Prerequisites** — Link the owning requirements and design. Reference research, schemas and other artifacts only where relevant.
 
-**Tests**: The examples below include test tasks. Tests are OPTIONAL - only include them if explicitly requested in the feature specification. EXCEPTION (sweet constitution XI): allocation-counting, fault-injection, and property tests on error/cancellation paths are part of verification standards, not optional extras, for runtime-touching features.
+**Evidence obligations** — For each criterion, describe the failure and adjacent
+behavior to preserve. Include targeted unit and integration tests where the risk
+requires them. Add applicable model, fault and measurement tasks. Explain exclusions.
+Keep execution pending during drafting. S1 applies to all implementation tasks.
 
 **S1 work selection** — Generate active tasks for design, external verification and
 explicitly admitted implementation only. Put every other proposal in a separate
@@ -19,13 +22,11 @@ required, affected tasks and link to the admission review. No nightly spikes.
 **Organization**: Tasks are grouped by user story to enable independent implementation and testing of each story.
 
 <!--
-  SWEET OVERRIDE (constitution v2.0.0): extends the core tasks-template.
-  Format and phase structure are UNCHANGED (the /speckit.tasks command
-  validates the `- [ ] T### [P?] [US?] Description with file path` format and
-  the Setup → Foundational → User Stories → Polish phase order). What is added:
+  SWEET OVERRIDE: extends the core tasks-template.
+  Keep stable task IDs and tailor each phase to its obligations.
   - Foundational phase includes memory-infrastructure tasks when the plan's
     allocation strategy requires them (arenas/pools/budget constants).
-  - Each user-story phase includes an observability task (INV-L/M/T conformance)
+  - Each user-story phase includes an observability task (logger and observability contracts)
     and a memory-ownership verification task (INV-M conformance) when the
     story touches runtime behavior.
   - Polish phase includes the sweet regression gates: allocation counting,
@@ -40,16 +41,16 @@ required, affected tasks and link to the admission review. No nightly spikes.
 
 ## Path Conventions
 
-- **Sweet (single Mojo project)**: modules under `src/sweet/` (reactor/, http/, server/, client/, orm/, memory/, logging/), tests per plan.md structure
-- Paths shown below use sweet's layout - adjust based on plan.md structure
+- **Sweet (single Mojo project)**: modules under `src/sweet/` (reactor/, http/, server/, client/, orm/, memory/, logging/), tests per design.md structure
+- Paths shown below use sweet's layout - adjust based on design.md structure
 
 <!--
   ============================================================================
   IMPORTANT: The tasks below are SAMPLE TASKS for illustration purposes only.
 
-  The /speckit.tasks command MUST replace these with actual tasks based on:
-  - User stories from spec.md (with their priorities P1, P2, P3...)
-  - Feature requirements from plan.md
+  Replace these with actual tasks based on:
+  - User stories from requirements.md (with their priorities P1, P2, P3...)
+  - Feature requirements from design.md
   - Entities from data-model.md
   - Endpoints from contracts/
 
@@ -80,10 +81,10 @@ required, affected tasks and link to the admission review. No nightly spikes.
 
 Examples of foundational tasks (adjust based on your project):
 
-- [ ] T004 Implement/extend allocation tier wiring per plan.md Allocation & Zero-Copy Strategy (arena/pool/budget constants — constitution Principle II)
-- [ ] T005 [P] Implement error handling and logging infrastructure conforming to INV-L1..L6 (constitution Principle V)
+- [ ] T004 Implement/extend allocation tier wiring per design.md Allocation & Zero-Copy Strategy (arena/pool/budget constants — constitution Principle II)
+- [ ] T005 [P] Implement error handling and logging infrastructure conforming to sweet-logger INV-LOG-1..10 (constitution Principle V)
 - [ ] T006 [P] Setup metric registration with CardinalityGuard-valid label schema (constitution Principle V)
-- [ ] T007 Create base entities/models that all stories depend on (with ownership table rows from plan.md)
+- [ ] T007 Create base entities/models that all stories depend on (with ownership table rows from design.md)
 - [ ] T008 Setup environment/configuration management with declared defaults (constitution Principle VI)
 
 **Checkpoint**: Foundation ready - user story implementation can now begin in parallel
@@ -96,7 +97,7 @@ Examples of foundational tasks (adjust based on your project):
 
 **Independent Test**: [How to verify this story works on its own]
 
-### Tests for User Story 1 (OPTIONAL - only if tests requested) ⚠️
+### Tests for User Story 1
 
 > **NOTE: Write these tests FIRST, ensure they FAIL before implementation**
 
@@ -115,7 +116,7 @@ Examples of foundational tasks (adjust based on your project):
 
 **Memory & Ownership Verification for User Story 1** (constitution Principle II — required for runtime-touching stories):
 
-- [ ] T019 [US1] Verify every new value's owner/tier/free point matches plan.md ownership table; confirm error/cancellation paths reclaim identically (INV-M2/M7)
+- [ ] T019 [US1] Verify every new value's owner/tier/free point matches design.md ownership table; confirm error/cancellation paths reclaim identically (INV-M2/M7)
 - [ ] T020 [P] [US1] Verify zero-copy views stay within documented scope (INV-M5) and no pointer crosses a core boundary (INV-M3)
 
 **Checkpoint**: At this point, User Story 1 should be fully functional and testable independently
@@ -128,7 +129,7 @@ Examples of foundational tasks (adjust based on your project):
 
 **Independent Test**: [How to verify this story works on its own]
 
-### Tests for User Story 2 (OPTIONAL - only if tests requested) ⚠️
+### Tests for User Story 2
 
 - [ ] T021 [P] [US2] Contract test for [endpoint] in tests/[path]
 - [ ] T022 [P] [US2] Integration test for [user journey] in tests/[path]
@@ -139,7 +140,7 @@ Examples of foundational tasks (adjust based on your project):
 - [ ] T024 [US2] Implement [Service] in src/sweet/[area]/[file].mojo
 - [ ] T025 [US2] Implement [endpoint/feature] in src/sweet/[location]/[file].mojo
 - [ ] T026 [US2] Integrate with User Story 1 components (if needed — note boundary ownership in data-model.md)
-- [ ] T027 [US2] Add observability for user story 2 operations (INV-L/M/T conformance)
+- [ ] T027 [US2] Add observability for user story 2 operations (logger and observability contracts)
 
 **Memory & Ownership Verification for User Story 2**:
 
@@ -155,7 +156,7 @@ Examples of foundational tasks (adjust based on your project):
 
 **Independent Test**: [How to verify this story works on its own]
 
-### Tests for User Story 3 (OPTIONAL - only if tests requested) ⚠️
+### Tests for User Story 3
 
 - [ ] T029 [P] [US3] Contract test for [endpoint] in tests/[path]
 - [ ] T030 [P] [US3] Integration test for [user journey] in tests/[path]
@@ -165,7 +166,7 @@ Examples of foundational tasks (adjust based on your project):
 - [ ] T031 [P] [US3] Create [Entity] in src/sweet/[area]/[file].mojo
 - [ ] T032 [US3] Implement [Service] in src/sweet/[area]/[file].mojo
 - [ ] T033 [US3] Implement [endpoint/feature] in src/sweet/[location]/[file].mojo
-- [ ] T034 [US3] Add observability for user story 3 operations (INV-L/M/T conformance)
+- [ ] T034 [US3] Add observability for user story 3 operations (logger and observability contracts)
 
 **Memory & Ownership Verification for User Story 3**:
 
@@ -196,7 +197,7 @@ See `.kiro/specs/sweet-agent-experience/requirements.md`.
 - [ ] TXXX Run allocation-counting harness on reference workload — confirm budget claims (constitution III; regression gate)
 - [ ] TXXX Run variance-gated benchmark validation — median AND variance (stdev %) AND p99.999 reported; 3% stdev publication gate; no hello-world results (constitution IV)
 - [ ] TXXX Verify evidence citations: every plan decision traces to .kiro specs or docs/research (constitution IX)
-- [ ] TXXX [P] Additional unit tests (if requested) in tests/
+- [ ] TXXX [P] Targeted unit tests for uncovered local failure modes in tests/
 - [ ] TXXX Security hardening
 - [ ] TXXX Run quickstart.md validation
 
@@ -221,7 +222,7 @@ See `.kiro/specs/sweet-agent-experience/requirements.md`.
 
 ### Within Each User Story
 
-- Tests (if included) MUST be written and FAIL before implementation
+- Specify the expected failure before implementation. Require a distinguishing control for each obligation before claiming evidence.
 - Models before services
 - Services before endpoints
 - Core implementation before integration
@@ -243,7 +244,7 @@ See `.kiro/specs/sweet-agent-experience/requirements.md`.
 ## Parallel Example: User Story 1
 
 ```bash
-# Launch all tests for User Story 1 together (if tests requested):
+# Launch all tests for User Story 1 together:
 Task: "Contract test for [endpoint] in tests/[path]"
 Task: "Property/fault-injection test for error and cancellation paths in tests/[path]"
 
@@ -288,14 +289,14 @@ With multiple developers:
 
 - [P] tasks = different files, no dependencies
 - [Story] label maps task to specific user story for traceability
-- **Constitution Alignment** (sweet constitution v2.0.0):
-  - Every new value MUST have an owner, tier, free point, and error/cancellation path matching plan.md's ownership table (Principle II — NON-NEGOTIABLE).
+- **Constitution Alignment**:
+  - Every new value MUST have an owner, tier, free point, and error/cancellation path matching design.md's ownership table (Principle II — NON-NEGOTIABLE).
   - Hot-path tasks MUST respect the plan's allocation budget; the allocation-counting harness is the regression gate (Principle III).
-  - Observability tasks MUST conform to INV-L1..L6 / M1–M10 / T1–T9; heavy tiers subscriber-gated (Principle V).
+  - Observability tasks MUST conform to sweet-logger INV-LOG-1..10 and sweet-observability metric and trace requirements; heavy tiers subscriber-gated (Principle V).
   - New automatic behaviors MUST land with their named knob + standing metric (Principle VI).
   - All code uses verified Mojo 1.x vocabulary (Principle I).
   - Tests MUST be proven to pass before task completion (Principle XI).
-  - Claims in task descriptions referencing behavior/budgets MUST be traceable to plan.md evidence citations (Principle IX).
+  - Claims in task descriptions referencing behavior/budgets MUST be traceable to design.md evidence citations (Principle IX).
 - Each user story should be independently completable and testable
 - Verify tests fail before implementing
 - Commit after each task or logical group

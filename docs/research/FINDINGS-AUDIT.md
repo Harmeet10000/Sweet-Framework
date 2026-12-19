@@ -12,7 +12,7 @@ a document later removed from the checkout.
 > changed since this count. The original totals remain a snapshot. No runtime
 > defect, experiment or S1 admission is claimed closed by these edits.
 > The [current disposition](FINDINGS-DISPOSITION.md) accounts for all 283 original NO rows.
-> As of 2026-12-19, 192 have a disposition and 91 still need evidence or action.
+> As of 2026-12-19, 196 have a disposition and 87 still need evidence or action.
 
 ## What this answers
 

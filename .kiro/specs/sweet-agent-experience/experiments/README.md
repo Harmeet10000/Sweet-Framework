@@ -1,13 +1,15 @@
 # Run the Sweet AX experiments
 
+**Evidence only.** These pilots illustrate the [owning requirements](../requirements.md). Their results apply only to the exercised inputs and build.
+
 Use Python 3.11+, the locked Linux x86-64 Pixi environment, GNU binutils and the
-[formal TLC setup](../../formal/README.md). Run from the repository root. No vendor
+[formal TLC setup](../../../../verification/README.md). Run from the repository root. No vendor
 build, database, production service, API keys, model calls or application startup.
 Python orchestrates test fixtures only. No product CLI has been installed.
 
 ```sh
 pixi install --locked
-bash .kiro/specs/formal/setup.sh tlc
+bash verification/setup.sh tlc
 python3 .kiro/specs/sweet-agent-experience/experiments/verify.py
 ```
 

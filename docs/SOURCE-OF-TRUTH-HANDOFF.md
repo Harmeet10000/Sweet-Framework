@@ -1,21 +1,23 @@
-# Source-of-truth handoff: one authority, everything else derived
+# Source-of-truth handoff · historical assessment
 
-**Written:** 2026-12-19, 02:35 (Asia/Kolkata) · **For:** the agent that executes the cleanup
-**Status:** proposal, partly executed on 2026-12-19. §2 lists what is already done; nothing
-outside it has been executed.
-**Base:** commit `1109985` plus an uncommitted working tree (26 deleted, 77 modified, 5 untracked
-files at 02:35).
+**2026-12-19 · Superseded instructions.** The original inventory describes a
+moving checkout before `ba1a108`. Keep it as evidence of the conflicts.
+Do not execute the old checklist as a current plan.
 
-> **Read this first.** Another session was still editing this tree while the report was
-> written (files changed between 02:18 and 02:31; it calls its work a "drafting follow-up").
-> Line numbers were read during that window. Re-locate every quote with `grep` before acting,
-> and do not start until `git status` has been stable for a full pass of
-> `verification/sweet verify --quick`.
+- The [constitution](../sweet/.specify/memory/constitution.md) records the five
+  approved decisions. The [spec index](../.kiro/specs/README.md) owns reading order.
+  Use [the retained templates](../sweet/.specify/README.md) and Pixi.
+- Use [the archive](history/README.md) to recover old locations, and the
+  [framework tasks](../.kiro/specs/sweet-api-framework/tasks.md#build-order)
+  for sequencing. Existing artifacts remain observations.
+- The [reference contract](../.kiro/specs/sweet-static-analysis/requirements.md#specification-references)
+  replaces the proposed path allow-list and mandatory claim ID for every
+  decision. Implementation and calibration are pending.
+- [The first slice](../.kiro/specs/sweet-api-framework/mojo-stability.md#first-slice-candidate)
+  is a design candidate. No implementation, verification or admission follows
+  from this cleanup. Unrelated housekeeping proposals below remain proposals.
 
-**Exit:** delete this file when every row of §8 is closed. It is a handoff, not a document
-to keep.
-
----
+## Original inventory · written 02:35 Asia/Kolkata
 
 ## 1. The rule
 

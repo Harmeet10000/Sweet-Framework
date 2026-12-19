@@ -2,12 +2,13 @@
 
 **Branch**: `[###-feature-name]` | **Date**: [DATE] | **Spec**: [link]
 
-**Input**: Feature specification from `/specs/[###-feature-name]/spec.md`
+**Input**: Feature specification from `.kiro/specs/<package>/requirements.md`
 
-**Note**: This template is filled in by the `/speckit.plan` command. See `.specify/templates/overrides/plan-template.md` for the execution workflow.
+**Decision trace** — [Owning criterion, finalized scope, affected evidence,
+uncovered obligations and the S1 dependency closure for the selected target.]
 
 <!--
-  SWEET OVERRIDE (constitution v2.0.0): extends the core plan-template with
+  SWEET OVERRIDE: extends the core plan-template with
   sweet-mandated design sections. The plan is where implementation reality is
   decided — memory ownership, allocation strategy, interactions, and
   measurement are MANDATORY here (constitution Principles II–IV, IX). All code
@@ -57,13 +58,13 @@ update the owning specification and identify affected evidence.
 
 ## Constitution Check
 
-*GATE: Must pass before Phase 0 research. Re-check after Phase 1 design. `/speckit.analyze` treats violations of NON-NEGOTIABLE principles as CRITICAL.*
+*GATE: Must pass before Phase 0 research. Re-check after Phase 1 design. Escalate any conflict with a non-negotiable principle during review.*
 
 - [ ] **I. Verified Toolchain**: Does the plan target the verified Mojo version and use current 1.x vocabulary (def, (imm)/mut/var/out/deinit/ref, Pointer, StringSpan, alloc(Layout))? Does every implementation task have complete S1 evidence? Are blocked tasks excluded from active work?
 - [ ] **II. Memory Ownership (NON-NEGOTIABLE)**: Does every new value have an owner, tier, free point, and error/cancellation path? Are INV-M1..M8 respected (allocation core == free core; no cross-core pointers; SQE liveness; view scoping)?
 - [ ] **III. Performance & Allocation Budgets (NON-NEGOTIABLE)**: Are allocation/latency/memory budgets stated with numbers, workload, and measurement method?
 - [ ] **IV. Variance-First Measurement**: Does the measurement plan meet A8b-8 rules (per-op timing, ≥10^5 ops or calibrated-peak rounds, median + variance + p99.999, 3% stdev gate)? Are hello-world benchmarks absent?
-- [ ] **V. Observability (NON-NEGOTIABLE)**: Do new operations conform to INV-L1..L6 / M1–M10 / T1–T9 contracts? CardinalityGuard-valid labels? Subscriber-gated heavy tiers?
+- [ ] **V. Observability (NON-NEGOTIABLE)**: Do new operations conform to sweet-logger INV-LOG-1..10 and sweet-observability metric and trace requirements contracts? CardinalityGuard-valid labels? Subscriber-gated heavy tiers?
 - [ ] **VI. Explicit Control**: Are new automatic behaviors exposed as named knobs with standing metrics? Any hidden allocation path or ambient state?
 - [ ] **VII. Mojo Runtime and Libraries (NON-NEGOTIABLE)**: Are all features and fallbacks Mojo? Enumerate OS calls and show how the N1 clean build, static link, dynamic load and subprocess checks detect forbidden dependencies.
 - [ ] **VIII. Protocol-Level Performance and Mojo Fallbacks**: Which Mojo baseline defines correctness? Which tests and measured gates admit an optimization?
@@ -78,13 +79,10 @@ update the owning specification and identify affected evidence.
 ### Documentation (this feature)
 
 ```text
-specs/[###-feature]/
-├── plan.md              # This file (/speckit.plan command output)
-├── research.md          # Phase 0 output (/speckit.plan command)
-├── data-model.md        # Phase 1 output (/speckit.plan command)
-├── quickstart.md        # Phase 1 output (/speckit.plan command)
-├── contracts/           # Phase 1 output (/speckit.plan command)
-└── tasks.md             # Phase 2 output (/speckit.tasks command - NOT created by /speckit.plan)
+.kiro/specs/<package>/
+├── requirements.md      # Criteria and architectural questions
+├── design.md            # This plan, evidence and open issues
+└── tasks.md             # Held and admitted work
 ```
 
 ### Source Code (repository root)

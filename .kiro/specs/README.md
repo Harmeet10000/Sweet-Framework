@@ -41,23 +41,47 @@ authorizes implementation or certifies a working release.
 | 11 | Keep OKF external. Require a verified content digest before relying on the bundle. | [Research and tooling](#research-and-tooling) |
 | 12 | Keep the Bun rewrite skill in Git as a local skill. | [Research and tooling](#research-and-tooling) |
 
+## Authority and evidence
+
+> **Finalized · 2026-12-19 · Governance and workflow only**
+> The [constitution](../../sweet/.specify/memory/constitution.md) governs principles.
+> Edit product contracts here, in the package that owns the behavior. Use
+> [the templates](../../sweet/.specify/README.md) directly. Pixi owns the environment.
+> Select [evidence by failure mode](sweet-verification/requirements.md#evidence-by-failure-mode).
+> The bootstrap remains an observation under [S1](sweet-api-framework/mojo-stability.md).
+> Automated enforcement and the first slice's admission remain open.
+
+Classify a reference by its role. **Authority** identifies the live criterion
+or principle that can change behavior. **Evidence** identifies an observation,
+model, implementation or result and its limits. **Provenance** records the
+history of a decision. **Navigation** helps find a guide, example or tool.
+Only the first role can supply a binding Sweet requirement. When a protocol
+standard applies, specify the adopted behavior, version and scope in its owner.
+
+For a finalized decision link its stable criterion or owning section, the
+applicable evidence and the obligations still open. A registry ID is useful
+where a formal claim exists. Do not invent one to fill a field. Compare the
+[proposed checks](sweet-static-analysis/requirements.md#specification-references)
+with [the trace contract](sweet-verification/requirements.md#contract-trace).
+Use [the archive index](../../docs/history/README.md) for historical material.
+
 ## Start here
 
-**Toolchain.** [Pixi](../../pixi.toml) and [uv](../../pyproject.toml) require Mojo
-`>=1.3.0,<1.4.0`. The [lock](../../pixi.lock) selects 1.3.0. Check the actual build
+**Toolchain.** Use [Pixi](../../pixi.toml) alone. The manifest declares the Mojo
+range and [the lock](../../pixi.lock) selects the build. Check the actual build
 with `pixi run --locked mojo --version`. Measurements and compiler observations
 from 1.2.0 describe that build only. Reproduce them on the lock before relying on them.
 
 **Current priority · design and formal verification.** Apply [S1](sweet-api-framework/mojo-stability.md)
 first. All Mojo implementation is held pending per-API stable markers. Start with the
 [execution model](sweet-api-framework/execution-model.md) and [active work](sweet-api-framework/tasks.md#active-design-and-formal-work).
-Run `bash verification/setup.sh tlc && python3 verification/check.py pipeline` for a socket-free model.
+The [verification guide](../../verification/README.md) owns setup and run instructions.
 
-1. Read the **[Master Implementation Order & Agent Handoff Guide](../../IMPLEMENTATION-ORDER.md)** first if you are choosing what to build next or delegating work to coding agents (Waves 0 → 7, placing `sweet-state` at Wave 1 below every protocol/lifecycle/workflow subsystem).
+1. Consult [Build order](sweet-api-framework/tasks.md#build-order) for prerequisites. Existing code is an observation while S1 holds. Use the owning task list for progress.
 2. Read Sweet's [engineering philosophy](sweet-api-framework/philosophy.md) (anchored in the systems literature canon + Axum, Actix-web, Elysia v2, EffectTS, Seastar, Flare, and Platformatic), the [10-stage request-lifecycle performance & Flare adoption blueprint](sweet-api-framework/request-lifecycle-perf.md), and the [Mojo-only runtime decision and migration plan](sweet-api-framework/native-migration.md).
 3. Read the [Canonical Operation IR](sweet-api-framework/operation-ir.md) — **the single source of truth** uniting routes, schemas, `Outcome[A, E]`, Applicative validation, `Pull` streams, providers, Profile-Stratified Hybrid Lowering, OpenAPI 3.1, AX graphs, and derived obligations — alongside the [worked operation and runtime design](sweet-api-framework/design.md).
 4. Read the [agent experience contract](sweet-agent-experience/design.md) for the shared semantic graph, offline tools and [runnable AX experiments](sweet-agent-experience/experiments/README.md).
-5. Run `pixi run python .kiro/specs/experiments/verify.py` from the repository root. See [what this proves](experiments/README.md).
+5. Treat [the experiments](experiments/README.md) as scoped evidence. Inspect their limits before citing them.
 6. After S1 admission, pick a cleared item from the [implementation sequence](sweet-api-framework/tasks.md). Check the [master requirements](sweet-api-framework/requirements.md) and the relevant owner below. Use the [roadmap](sweet-api-framework/implementation-roadmap.md) for performance gates and deferrals.
 
 | Question | Owning spec | First invariant to check |
@@ -67,7 +91,7 @@ Run `bash verification/setup.sh tlc && python3 verification/check.py pipeline` f
 | What is the single source of truth for an operation? | [Canonical Operation IR](sweet-api-framework/operation-ir.md) | One `OperationSpec` + `SchemaNode` + closed 3-exit `Outcome[A, E]`, zero shadow manifests |
 | How do engineers & agents debug production hangs, crashes, and tail spikes? | [Debugging & Diagnostics](sweet-debugging/requirements.md) and [design](sweet-debugging/design.md) | Cockburn use cases, Agans 9 rules, Vostokov tagged dumps/flight recorder, Sites `<1%` timeline, Nasser detectors (`SW401..SW411`) |
 | How can an agent understand, change and verify this operation? | [Agent experience](sweet-agent-experience/requirements.md) | One source of facts, versioned diagnostics, conservative impact analysis and replay |
-| What has actually been verified? | [Verification pilots](formal/README.md) and [target index](formal/verification-status.md) | Match evidence to the exact property, bounds and implementation |
+| What has actually been verified? | [Verification pilots](../../verification/README.md) and [target index](../../verification/verification-status.md) | Match evidence to the exact property, bounds and implementation |
 | What may this operation do? | [Framework](sweet-api-framework/design.md) | Declared success, failures and required ports agree with the implementation |
 | How do HTTP/2 streams, HPACK and flow control work? | [HTTP/2](sweet-http2/requirements.md) and [design](sweet-http2/design.md) | Pure-Mojo sans-I/O, ring-buffered HPACK, parity-shifted `StreamSlab`, coalesced `WINDOW_UPDATE(0)`, Rapid-Reset defense |
 | How do QUIC v1, QPACK and HTTP/3 work? | [HTTP/3](sweet-http3/requirements.md) and [design](sweet-http3/design.md) | Sans-I/O QUIC/H3, eBPF SCID steering, `recvmmsg`/GSO/`SO_TXTIME`, zero-blocked QPACK default |
@@ -88,7 +112,7 @@ Run `bash verification/setup.sh tlc && python3 verification/check.py pipeline` f
 | Can I retain this row? | [ORM](mojo-orm/requirements.md) | Cursor view or owned copy, Direct-to-Wire read projection, sans-I/O `PgPoolLedger` |
 | Was this job committed? | [Tasks](sweet-tasks/requirements.md) | Local acceptance and confirmed commit have different receipts |
 | What time is it? | [Scheduler (APScheduler parity)](sweet-scheduler/requirements.md) and [design](sweet-scheduler/design.md) | Intrusive `TimerWheel` + bitmask bucket skipping, full APScheduler trigger algebra, monotonic waits & civil cron |
-| What libraries are queued for 1-to-1 Mojo porting? | [Porting Backlog (`TODO.md`)](../../TODO.md) | `msgspec`, `asyncpg`, `alembic`, `celery`, `faststream`, `flower`, `crawl4ai`, `docling` |
+| What libraries are queued for 1-to-1 Mojo porting? | [Porting backlog](porting-backlog.md) | `msgspec`, `asyncpg`, `alembic`, `celery`, `faststream`, `flower`, `crawl4ai`, `docling` |
 | What can we explain after cancellation or unknown-unknown failures? | [Observability](sweet-observability/requirements.md) and [design](sweet-observability/design.md) | Low-cardinality `CoreMetrics` + high-cardinality `WideEventSlot`, local tail-biased sampling, `sweet analyze` BubbleUp |
 | Which tenant may see this object or execute this job? | [Tenancy](sweet-tenancy/requirements.md) · [design](sweet-tenancy/design.md) · [tasks](sweet-tenancy/tasks.md) | Derive identity from verified input, preserve scope and reauthorize before effects |
 | Can a caller reuse a read result? | [Cache](sweet-cache/requirements.md) · [design](sweet-cache/design.md) · [tasks](sweet-cache/tasks.md) | Recheck disclosure per reader. Evicting a result preserves the durable effect claim. |
@@ -112,7 +136,7 @@ Run `bash verification/setup.sh tlc && python3 verification/check.py pipeline` f
    A move preserves identity, including its original namespace. Append new criteria,
    tombstone removals, never reuse or renumber IDs, and map split criteria to their
    predecessor. Give anonymous list items explicit local anchors before reuse.
-   A normative change invalidates linked evidence under V-SPEC-02.
+   A normative change invalidates linked evidence under V-SPEC-02. Trace coverage and invalidation controls remain open in the [evidence tasks](sweet-verification/tasks.md#evidence-selection-and-coverage).
 5. **SPEC-RULE-5.** Distinguish a proposal, an adopted draft, a finalized decision,
    implementation and evidence. A checked task or generated document cannot promote a
    claim. [V-SPEC-01…03](sweet-verification/requirements.md) defines the trace contract.
@@ -122,7 +146,7 @@ Run `bash verification/setup.sh tlc && python3 verification/check.py pipeline` f
    Identify what stays the same, who can act, who owns resources, when retirement
    is safe and what observation would disprove the contract. Link shared answers,
    explain inapplicable dimensions and resolve open answers before finalization.
-   See [the cache example](sweet-cache/requirements.md#architectural-review).
+   See [the cache example](sweet-cache/requirements.md#architectural-review). Review answers against CHK023–024 of the [checklist](../../sweet/.specify/templates/checklist-template.md) for each change.
 7. **SPEC-RULE-7.** Choose the [requirement language](../../sweet/.specify/templates/overrides/spec-template.md#requirement-language-mandatory)
    that fits the obligation. Use EARS+ for behavior under a trigger or condition.
    Use RFC-style BCP 14 for conformance and interoperability. Declare the choice
@@ -147,7 +171,7 @@ another owner is explicitly named.
 | Tooling and developer experience | [Agent experience](sweet-agent-experience/requirements.md#architectural-review) · [Agent tooling](sweet-agent-tooling/requirements.md#architectural-review) · [Static analysis](sweet-static-analysis/requirements.md#architectural-review) · [Style](sweet-style/requirements.md#architectural-review) |
 | Evidence and simulation | [Formal methodology](formal-verification-methodology/requirements.md#architectural-review) · [Verification](sweet-verification/requirements.md#architectural-review) · [Simulation](sweet-simulation/requirements.md#architectural-review) |
 
-The [superseded combined spec](http-client-and-logger-enhancement/requirements.md)
+The [superseded combined spec](../../docs/history/http-client-and-logger-enhancement/requirements.md)
 remains historical. Use the HTTP client and logger reviews above for live obligations.
 
 <a id="ownership-of-draft-extensions"></a>
@@ -190,7 +214,7 @@ planned product capabilities. [Formal verification](formal-verification-methodol
 owns the meaning of evidence. Use the master roadmap for release scope, then the active task
 lists. A sketch, a benchmark goal or a checked box is insufficient evidence of shipped behavior.
 Earlier package examples using pre-1.2 syntax are pseudocode. For working syntax use compiled
-fixtures. The [prior master drafts](sweet-api-framework/history/design.md), [Grok transcript](grok-session-transcript.md)
+fixtures. The [prior master drafts](../../docs/history/sweet-api-framework/design.md), [Grok transcript](../../docs/research/grok-session-transcript.md)
 and [research synthesis](../../docs/research/11-synthesis-spec-merge-proposal.md) preserve reasoning and alternatives.
 Do not implement their superseded checklists. The [constitution](../../sweet/.specify/memory/constitution.md)
 still governs project work. This revision retains DR-01 (pinned Mojo), DR-02 (Flare as a study),
@@ -200,6 +224,6 @@ research and checklists. All runtime fallbacks must also be Mojo.
 ## Execution guides
 
 - [Verification and gates](sweet-verification/requirements.md) · [Simulation](sweet-simulation/requirements.md) · [Architecture checks](sweet-static-analysis/requirements.md) · [Agent tooling](sweet-agent-tooling/requirements.md)
-- [Validator and Settings port](sweet-validator/design.md) · [Session audit](session-audit.md)
+- [Validator and Settings port](sweet-validator/design.md) · [Active obligations](sweet-api-framework/tasks.md#active-design-and-formal-work)
 
-**Current evidence.** The Linux bootstrap uses a [Mojo request parser](../../src/sweet/http/parser.mojo), [epoll worker](../../src/sweet/reactor/epoll.mojo) and exact path dictionary. The response owns its bytes. One response can be pending per connection. Persistent connections retain unread input across writes. See [the native migration](sweet-api-framework/native-migration.md) for the remaining protocol and release work.
+**Bootstrap observation under S1.** The Linux bootstrap uses a [Mojo request parser](../../src/sweet/http/parser.mojo), [epoll worker](../../src/sweet/reactor/epoll.mojo) and exact path dictionary. The response owns its bytes. One response can be pending per connection. Persistent connections retain unread input across writes. See [the native migration](sweet-api-framework/native-migration.md) for the remaining protocol and release work.

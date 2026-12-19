@@ -4,7 +4,7 @@
 
 **Status:** Normative architecture specification (Draft pending owner review) · **Toolchain:** Mojo `>=1.3.0,<1.4.0` ([S1](../sweet-api-framework/mojo-stability.md) holds Mojo implementation; [N1](../sweet-api-framework/native-migration.md) requires pure-Mojo runtime and libraries).
 **Authority:** Realizes [sweet-websocket/requirements.md](requirements.md) under [Sweet Constitution](../../../sweet/.specify/memory/constitution.md), [Sweet Engineering Philosophy](../sweet-api-framework/philosophy.md), [Canonical Operation IR](../sweet-api-framework/operation-ir.md), [Execution Model](../sweet-api-framework/execution-model.md), and [Sweet Memory](../sweet-memory/design.md).
-**Supersession:** Replaces Component 13 in [history/design.md](../sweet-api-framework/history/design.md) (lines 809–1009).
+**Supersession:** Replaces Component 13 in [archived design](../../../docs/history/sweet-api-framework/design.md) (lines 809–1009).
 
 ---
 
@@ -14,7 +14,7 @@
 
 `sweet-websocket` implements Sweet's pure-Mojo, sans-I/O, full-duplex WebSocket server and client engine across **HTTP/1.1 Upgrade** (RFC 6455), **HTTP/2 Extended CONNECT** (RFC 8441), **HTTP/3 Extended CONNECT** (RFC 9220), and gated pure-Mojo **`permessage-deflate`** (RFC 7692).
 
-The architecture is engineered explicitly to eliminate structural bottlenecks present in both Flare's `flare/ws/` design-study reference (DR-02) and the superseded Sweet 0.26 historical sketch (`history/design.md` lines 809–1009):
+The architecture is engineered explicitly to eliminate structural bottlenecks present in both Flare's `flare/ws/` design-study reference (DR-02) and the superseded Sweet 0.26 historical sketch (`docs/history/sweet-api-framework/design.md` lines 809–1009):
 
 | Dimension | Legacy History Sketch (0.26) | Flare Reference (`flare/ws/`, DR-02) | Sweet WebSocket (`sweet-websocket`) |
 |---|---|---|---|
@@ -475,7 +475,7 @@ HeadroomSlab (core-local BlockPool / SlotPool, frozen read-only once broadcast b
 
 #### Shared Cache-Dense Intrusive `TopicRegistry` (Shared with `sweet-sse`)
 
-Replaces `history/design.md`'s pointer-chasing `Dict[String, List[Int]]` with contiguous flat packed arrays for hardware-prefetched linear broadcast scans and O(1) swap-remove on unsubscribe/disconnect:
+Replaces `docs/history/sweet-api-framework/design.md`'s pointer-chasing `Dict[String, List[Int]]` with contiguous flat packed arrays for hardware-prefetched linear broadcast scans and O(1) swap-remove on unsubscribe/disconnect:
 
 ```mojo
 struct TopicSubscriber:                     # 16 bytes -> 4 subscribers per 64-byte cache line
@@ -700,5 +700,5 @@ Under Constitution Principle I and [S1](../sweet-api-framework/mojo-stability.md
 
 - **Internal specifications:** [sweet-websocket/requirements.md](requirements.md); [Constitution](../../../sweet/.specify/memory/constitution.md); [philosophy.md](../sweet-api-framework/philosophy.md) (Laws L1–L12); [operation-ir.md](../sweet-api-framework/operation-ir.md) (§3–§8); [execution-model.md](../sweet-api-framework/execution-model.md); [sweet-memory/design.md](../sweet-memory/design.md) (`INV-M1..M8`); [sweet-sse/design.md](../sweet-sse/design.md) (shared `TopicRegistry`, `HeadroomSlab`, `sleeping`-flag-gated `eventfd`); [sweet-http2/design.md](../sweet-http2/design.md) (RFC 8441 & immutable 2-entry `iovec`); [sweet-http3/design.md](../sweet-http3/design.md) (RFC 9220 & `SW302` crypto gate); [sweet-scheduler/design.md](../sweet-scheduler/design.md) (`TimerWheel`); [sweet-lifecycle/design.md](../sweet-lifecycle/design.md) (3-budget shutdown); [sweet-observability/design.md](../sweet-observability/design.md) (`CoreMetrics`, `CardinalityGuard`, `INV-LOG-1..10`, `T1..T9`); [mojo-stability.md](../sweet-api-framework/mojo-stability.md) (S1); [native-migration.md](../sweet-api-framework/native-migration.md) (N1).
 - **Research corpus:** `docs/research/01-mojo-toolchain-verification.md`; `docs/research/02-memory-architecture.md`; `docs/research/04-http-transport.md` (Amendment S5 Phase 3 WS/SSE shutdown & uWS CVE-2021-45945); `docs/research/05-observability.md`; `docs/research/06-runtime-services.md`; `docs/research/07-flare-foundation-evaluation.md` (DR-02 Flare study, `flare/ws/` 6,253-line audit, APP-48 TLS cleartext defect); `docs/research/08b-platformatic-perf-engineering.md` (3% stdev & two-point memory growth gates).
-- **Superseded historical artifact:** [history/design.md](../sweet-api-framework/history/design.md) Component 13 (lines 809–1009).
+- **Superseded historical artifact:** [archived design](../../../docs/history/sweet-api-framework/design.md) Component 13 (lines 809–1009).
 - **External primary sources:** RFC 6455; RFC 8441; RFC 9220; RFC 7692; RFC 1951; RFC 3629; FIPS 180-4 (SHA-1); RFC 9110 / RFC 9112 / RFC 9113 / RFC 9114 / RFC 9457; Keiser & Lemire ("Validating UTF-8 in Less Than One Instruction Per Byte", *SPE* 2021); Linux `io_uring_prep_send_zc(3)` / `IORING_CQE_F_NOTIF` & `getrandom(2)`; Elysia v2 (`2.0.0-rc.4`) `.ws()` ergonomics & Elysia 1.4.31 hardening.

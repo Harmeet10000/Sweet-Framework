@@ -25,10 +25,10 @@ locally trusted check definitions. Do not evaluate shell strings from a reposito
 
 | Fault | Required signal | Status |
 |---|---|---|
-| Alias full with empty or publish before writing | FIFO agreement or publication failure | [Ring pilots](../formal/README.md) |
-| Drop release fairness | Conditional progress counterexample | [Publication model](../formal/tla/Publication.tla) |
-| Forget a delimiter prefix | Wrong first boundary | [HTTP pilot](../formal/tla/HttpBoundary.tla) |
-| Preserve the epoch through reset | Stale view theorem fails | [Lean pilot](../formal/lean/Sweet/Arena.lean) |
+| Alias full with empty or publish before writing | FIFO agreement or publication failure | [Ring pilots](../../../verification/README.md) |
+| Drop release fairness | Conditional progress counterexample | [Publication model](../../../verification/tla/Publication.tla) |
+| Forget a delimiter prefix | Wrong first boundary | [HTTP pilot](../../../verification/tla/HttpBoundary.tla) |
+| Preserve the epoch through reset | Stale view theorem fails | [Lean pilot](../../../verification/lean/Sweet/Arena.lean) |
 | Ignore waiter generation | OriginalOnly failure and wrong Mojo delivery | [AX replay](experiments/README.md) |
 | Release on cancellation acknowledgement | Premature release | [Lifetime experiment](../experiments/verify.py) |
 | Drop a dependency, mapping or capability check | Missing provider or unmapped failure diagnostic, or failed forbidden-dependency control | Graph fixtures partial, N1 product gate pending |

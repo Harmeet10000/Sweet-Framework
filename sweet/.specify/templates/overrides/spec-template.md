@@ -6,6 +6,13 @@
 
 **Status**: Draft
 
+**Owner** — [Package, stable criterion ID and anchor]
+
+**Finalized · [date] · [criterion, only after approval]** — [Scope and exclusions.
+Link the contract, evidence needed for each failure mode, applicable registry
+claims and remaining work. Distinguish observation, S1 admission and release.
+Omit this block while approval is pending.]
+
 **Input**: User description: "$ARGUMENTS"
 
 <!--
@@ -14,7 +21,7 @@
   capture REQUIREMENT-LEVEL contracts (who owns what, when it is freed, what the
   budgets are, how components interact) — behavioral guarantees, not
   implementation choices. Concrete types, data structures, and algorithms belong
-  in the plan (/speckit.plan). Removal rule: the memory/allocation/interaction/
+  in the package design. Removal rule: the memory/allocation/interaction/
   performance sections MAY be removed ONLY for features that provably touch no
   runtime behavior (docs/tooling-only); the Completion Report MUST state the
   removal justification. Evidence rule: every non-trivial claim MUST cite
@@ -188,7 +195,7 @@ shows clause order. Keep rationale and examples separate from obligations.
 - **NFR-001** (Memory, Principle II): All new request-path state MUST have an explicit owner, allocation tier, and free point; the request hot path MUST draw only from budgeted pools/arenas (INV-M6). No regression against INV-M1..M8 is acceptable.
 - **NFR-002** (Allocation budget, Principle III): The reference hot path MUST NOT exceed the stated allocation budget (target: 0 heap allocations per request; stated exceptions require measurement).
 - **NFR-003** (Latency & memory under load, Principle III): Median and p99 latency under sustained load and worst-case memory MUST stay within the declared budgets; the budget formula MUST remain derivable from configuration.
-- **NFR-004** (Observability, Principle V): Every new operation MUST be observable without breaking the zero-alloc hot path — log records conform to INV-L1..L6, metric record paths are allocation-free with CardinalityGuard-valid labels, and request-path correlation fields (`trace_id`/`span_id`) are carried where applicable.
+- **NFR-004** (Observability, Principle V): Every new operation MUST be observable without breaking the zero-alloc hot path — log records conform to sweet-logger INV-LOG-1..10, metric record paths are allocation-free with CardinalityGuard-valid labels, and request-path correlation fields (`trace_id`/`span_id`) are carried where applicable.
 - **NFR-005** (Testing, Principle XI): The feature MUST be verifiable via property tests / fault injection on its error and cancellation paths, and MUST NOT introduce allocations that the allocation-counting CI gate would catch.
 
 ### Memory Ownership & Lifetime Requirements *(mandatory for runtime-touching features)*
